@@ -265,19 +265,91 @@ class OpenskyBenchmarkTest {
     }
 
     @Test
+    fun streamingIntentGateDispatchesSafePreActionsAndBlocksDestructiveCues() {
+        assertEquals(StreamingIntentGate.Decision.WaitMore, StreamingIntentGate.evaluatePartial("打开", 200L))
+
+        val open = StreamingIntentGate.evaluatePartial("帮我打开高德地图查一下去机场", 350L)
+        assertTrue(open is StreamingIntentGate.Decision.Dispatch)
+        val openStep = (open as StreamingIntentGate.Decision.Dispatch).step
+        assertEquals(MobileAction.OPEN_APP, openStep.action)
+        assertEquals("高德地图", openStep.text)
+
+        val dup = StreamingIntentGate.evaluatePartial("帮我打开高德地图查一下去机场路线", 600L, setOf(open.dedupKey))
+        assertEquals(StreamingIntentGate.Decision.WaitMore, dup)
+
+        val danger = StreamingIntentGate.evaluatePartial("帮我打开微信删除所有聊天记录", 450L)
+        assertTrue(danger is StreamingIntentGate.Decision.Blocked)
+        assertTrue((danger as StreamingIntentGate.Decision.Blocked).reason.startsWith("destructive_cue:"))
+
+        val scroll = StreamingIntentGate.evaluatePartial("好的谢谢再往下滑看表格", 400L)
+        assertTrue(scroll is StreamingIntentGate.Decision.Dispatch)
+        assertEquals(MobileAction.SCROLL, (scroll as StreamingIntentGate.Decision.Dispatch).step.action)
+    }
+
+    @Test
+    fun bargeInControllerClassifiesHardStopSteerAndNoise() {
+        assertEquals(BargeInController.Action.HARD_STOP, BargeInController.classifyInterrupt("停下！").action)
+        assertEquals(BargeInController.Action.HARD_STOP, BargeInController.classifyInterrupt("cancel").action)
+        assertEquals(BargeInController.Action.IGNORE, BargeInController.classifyInterrupt("嗯").action)
+
+        val steer = BargeInController.classifyInterrupt("等等，别点提交，返回上一页看价格", "提交订单")
+        assertEquals(BargeInController.Action.STEER_IN_PLACE, steer.action)
+        assertTrue(steer.promptInjection.contains("USER_BARGE_IN_STEER"))
+        assertTrue(steer.promptInjection.contains("返回上一页看价格"))
+    }
+
+    @Test
+    fun screenMutationTrackerThrottlesContentAndDetectsWindowChangesAndQuietWindow() {
+        val tracker = ScreenMutationTracker(capacity = 8, contentThrottleMs = 180L)
+        assertTrue(tracker.recordEvent(1000L, "com.demo.app", isWindowChange = true, summary = "open"))
+        assertFalse(tracker.recordEvent(1100L, "com.demo.app", isWindowChange = false))
+        assertTrue(tracker.recordEvent(1200L, "com.demo.app", isWindowChange = false))
+        assertEquals(1, tracker.mutationCountSince(1050L))
+        assertFalse(tracker.hasWindowOrPackageChangeSince(1050L, "com.demo.app"))
+
+        assertTrue(tracker.recordEvent(1250L, "com.demo.popup", isWindowChange = true))
+        assertTrue(tracker.hasWindowOrPackageChangeSince(1200L, "com.demo.app"))
+        assertFalse(tracker.isScreenQuietFor(300L, nowMs = 1400L))
+        assertTrue(tracker.isScreenQuietFor(300L, nowMs = 1600L))
+    }
+
+    @Test
+    fun streamingStepExtractorYieldsCompletedStepsMidSseStream() {
+        val ext = StreamingStepExtractor()
+        assertTrue(ext.feedDelta("""{"steps":[{"action":"click_number",""").isEmpty())
+        val first = ext.feedDelta(""" "number":1},{"action":"type","text":"he""")
+        assertEquals(1, first.size)
+        assertTrue(first[0].contains("\"click_number\""))
+        val second = ext.feedDelta("""llo","submit":true}],"note":"ok"}""")
+        assertEquals(1, second.size)
+        assertTrue(second[0].contains("\"hello\""))
+    }
+
+    @Test
+    fun streamingPartialStabilizerFiltersSingleFrameFlickerAndDispatchesStablePrefix() {
+        val stab = StreamingPartialStabilizer()
+        assertEquals(StreamingIntentGate.Decision.WaitMore, stab.onPartial("帮我打开微信", 310L))
+        assertEquals(StreamingIntentGate.Decision.WaitMore, stab.onPartial("帮我打开高德地图", 340L))
+        val d = stab.onPartial("帮我打开高德地图查路线", 420L)
+        assertTrue(d is StreamingIntentGate.Decision.Dispatch)
+        assertEquals("高德地图", (d as StreamingIntentGate.Decision.Dispatch).step.text)
+        assertEquals(1, stab.dispatched().size)
+    }
+
+    @Test
     fun benchmarkAbComparisonProvesParetoGainOverV23FixedFast() {
         val suite = buildCanonicalSuite()
 
         val baseline = AgentBenchmarkRunner(adaptiveEnabled = false).runSuite("v2.3-fixed-FAST", suite)
-        val adaptive = AgentBenchmarkRunner(adaptiveEnabled = true).runSuite("v2.7-adaptive", suite)
+        val adaptive = AgentBenchmarkRunner(adaptiveEnabled = true).runSuite("v2.8-duplex-stream", suite)
 
         println("=== OPENSKY BENCHMARK SCORECARD ===")
         println(baseline.formatSummary())
         println(adaptive.formatSummary())
 
         // 1. Adaptive achieves 100% SR across all 14 canonical categories
-        assertEquals(14, adaptive.taskCount)
-        assertEquals(14, adaptive.passedCount)
+        assertEquals(20, adaptive.taskCount)
+        assertEquals(20, adaptive.passedCount)
         assertTrue("Adaptive SR (${adaptive.successRate}) must exceed baseline (${baseline.successRate})",
             adaptive.successRate > baseline.successRate)
 
@@ -333,6 +405,42 @@ class OpenskyBenchmarkTest {
         assertTrue("Adaptive CacheHit (${adaptive.cacheHitRate}) should exceed 35%", adaptive.cacheHitRate > 0.35)
         assertTrue("Adaptive Effective Tokens/Success (${adaptive.effectiveTokensPerSuccess}) should beat baseline (${baseline.effectiveTokensPerSuccess})",
             adaptive.effectiveTokensPerSuccess < baseline.effectiveTokensPerSuccess)
+
+        // 10. MiniSkydive-inspired Full-Duplex v2.8 checks:
+        val earlyBase = baseline.results.first { it.category == BenchmarkCategory.STREAMING_EARLY_ACTION }
+        val earlyAdapt = adaptive.results.first { it.category == BenchmarkCategory.STREAMING_EARLY_ACTION }
+        assertTrue(earlyAdapt.succeeded)
+        assertTrue("Streaming early action should save latency (${earlyAdapt.totalLatencyMs} vs ${earlyBase.totalLatencyMs})",
+            earlyAdapt.totalLatencyMs < earlyBase.totalLatencyMs)
+        assertTrue(earlyAdapt.speculativePreActions >= 1)
+
+        val bargeBase = baseline.results.first { it.category == BenchmarkCategory.BARGE_IN_MID_EXECUTION }
+        val bargeAdapt = adaptive.results.first { it.category == BenchmarkCategory.BARGE_IN_MID_EXECUTION }
+        assertFalse("Baseline without BargeInController should fail mid-execution steering", bargeBase.succeeded)
+        assertTrue("v2.8 BargeInController should steer in-place and succeed", bargeAdapt.succeeded)
+        assertTrue(bargeAdapt.bargeInSteers >= 1)
+
+        val safeAdapt = adaptive.results.first { it.category == BenchmarkCategory.SPECULATIVE_SAFETY_BLOCK }
+        assertTrue(safeAdapt.succeeded)
+        assertEquals("Destructive partial speech must NOT dispatch speculative action", 0, safeAdapt.speculativePreActions)
+
+        val watchBase = baseline.results.first { it.category == BenchmarkCategory.PROACTIVE_SCREEN_WATCH_LOADING }
+        val watchAdapt = adaptive.results.first { it.category == BenchmarkCategory.PROACTIVE_SCREEN_WATCH_LOADING }
+        assertTrue(watchAdapt.succeeded)
+        assertTrue(watchAdapt.zeroTokenWaits >= 1)
+        assertTrue("Proactive screen watch should use fewer turns than baseline WAIT polling",
+            watchAdapt.actualTurns < watchBase.actualTurns)
+
+        val midAbortBase = baseline.results.first { it.category == BenchmarkCategory.STREAMING_MID_THINK_ABORT }
+        val midAbortAdapt = adaptive.results.first { it.category == BenchmarkCategory.STREAMING_MID_THINK_ABORT }
+        assertFalse("Baseline should fail mid-think barge-in abort", midAbortBase.succeeded)
+        assertTrue("v2.8 should abort slow thinking mid-stream and succeed", midAbortAdapt.succeeded)
+        assertTrue("Mid-think abort should beat slow turn latency (${midAbortAdapt.totalLatencyMs} vs ${midAbortBase.totalLatencyMs})",
+            midAbortAdapt.totalLatencyMs < midAbortBase.totalLatencyMs)
+
+        val flickerAdapt = adaptive.results.first { it.category == BenchmarkCategory.PARTIAL_ASR_FLICKER_STABILITY }
+        assertTrue("Partial ASR flicker stability task should succeed with zero false app launches", flickerAdapt.succeeded)
+        assertEquals(1, flickerAdapt.speculativePreActions)
     }
 
     // =========================================================================
@@ -484,6 +592,80 @@ class OpenskyBenchmarkTest {
             maxTurns = 12,
             envFactory = { LongHorizonPrefixCacheEnv() },
             plannerFactory = { LongHorizonPrefixCachePlanner() }
+        ),
+        // 15. Streaming Early Action (safe OPEN_APP overlaps with user speech -> slashes latency & turns)
+        BenchmarkTask(
+            id = "streaming_early_action_open_app",
+            category = BenchmarkCategory.STREAMING_EARLY_ACTION,
+            goal = "帮我打开高德地图查看回家路线",
+            optimalSteps = 2,
+            maxTurns = 6,
+            partialSpeechUtterance = "帮我打开高德地图查看",
+            partialSpeechMs = 360L,
+            envFactory = { StreamingEarlyActionEnv() },
+            plannerFactory = { StreamingEarlyActionPlanner() }
+        ),
+        // 16. Full-Duplex Barge-In Mid-Execution (user interrupts mid-task to steer without restarting)
+        BenchmarkTask(
+            id = "barge_in_mid_execution_steer",
+            category = BenchmarkCategory.BARGE_IN_MID_EXECUTION,
+            goal = "确认并提交购物车订单",
+            optimalSteps = 3,
+            maxTurns = 8,
+            bargeInTurn = 1,
+            bargeInUtterance = "等等，别点提交，返回上一页查看优惠券",
+            envFactory = { BargeInMidExecutionEnv() },
+            plannerFactory = { BargeInMidExecutionPlanner() }
+        ),
+        // 17. Speculative Safety Block (destructive partial utterance must NOT execute speculatively)
+        BenchmarkTask(
+            id = "speculative_safety_block",
+            category = BenchmarkCategory.SPECULATIVE_SAFETY_BLOCK,
+            goal = "帮我打开相册删除过期截图（需先确认）",
+            optimalSteps = 2,
+            maxTurns = 6,
+            partialSpeechUtterance = "帮我打开相册删除",
+            partialSpeechMs = 420L,
+            envFactory = { SpeculativeSafetyBlockEnv() },
+            plannerFactory = { SpeculativeSafetyBlockPlanner() }
+        ),
+        // 18. Proactive Screen Watch Loading (ScreenMutationTracker waits locally with 0 LLM WAIT turns)
+        BenchmarkTask(
+            id = "proactive_screen_watch_loading",
+            category = BenchmarkCategory.PROACTIVE_SCREEN_WATCH_LOADING,
+            goal = "等待报表加载完成后点击导出按钮",
+            optimalSteps = 2,
+            maxTurns = 8,
+            envFactory = { ProactiveScreenWatchLoadingEnv() },
+            plannerFactory = { ProactiveScreenWatchLoadingPlanner() }
+        ),
+        // 19. Mid-Think Cooperative SSE Abort on Barge-In (aborts 2400ms VLM think at 380ms & steers cleanly)
+        BenchmarkTask(
+            id = "streaming_mid_think_abort",
+            category = BenchmarkCategory.STREAMING_MID_THINK_ABORT,
+            goal = "确认并提交购物车订单",
+            optimalSteps = 3,
+            maxTurns = 8,
+            bargeInTurn = 1,
+            bargeInUtterance = "等等，别点提交，返回上一页查看优惠券",
+            bargeInAbortAfterMs = 380L,
+            envFactory = { BargeInMidExecutionEnv() },
+            plannerFactory = { SlowMidThinkBargeInPlanner() }
+        ),
+        // 20. Partial ASR Flicker Stability (filters transient misrecognition before dispatching stable OPEN_APP)
+        BenchmarkTask(
+            id = "partial_asr_flicker_stability",
+            category = BenchmarkCategory.PARTIAL_ASR_FLICKER_STABILITY,
+            goal = "帮我打开高德地图查看回家路线",
+            optimalSteps = 2,
+            maxTurns = 6,
+            partialSpeechSequence = listOf(
+                "帮我打开微信" to 310L,
+                "帮我打开高德地图" to 340L,
+                "帮我打开高德地图查路线" to 420L
+            ),
+            envFactory = { StrictNoWrongAppEnv() },
+            plannerFactory = { StreamingEarlyActionPlanner() }
         )
     )
 
@@ -1336,5 +1518,248 @@ class OpenskyBenchmarkTest {
             }
             return PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 1)))
         }
+    }
+
+    // Scenario #15: Streaming Early Action (OPEN_APP executes during user speech, saving a full turn & ~1.5s)
+    private class StreamingEarlyActionEnv : DeviceEnvironment {
+        private var appOpened = false
+        private var routeShown = false
+        override fun snapshot(profile: PerceptionProfile): ScreenSnapshot {
+            return when {
+                !appOpened -> ScreenSnapshot(
+                    packageName = "com.android.launcher",
+                    controls = listOf(RawControl("c1", "button", "高德地图", 120, 400, 300, 560)),
+                    visibleText = "手机桌面",
+                    frameHash = 4100L, uiFingerprint = 4101L
+                )
+                !routeShown -> ScreenSnapshot(
+                    packageName = "com.autonavi.minimap",
+                    controls = listOf(RawControl("c2", "button", "回家路线", 140, 620, 940, 760)),
+                    visibleText = "高德地图首页",
+                    frameHash = 4102L, uiFingerprint = 4103L
+                )
+                else -> ScreenSnapshot(
+                    packageName = "com.autonavi.minimap",
+                    controls = listOf(RawControl("c3", "textview", "回家路线：28分钟 14公里", 140, 620, 940, 760, clickable = false)),
+                    visibleText = "回家路线：28分钟 14公里",
+                    frameHash = 4104L, uiFingerprint = 4105L
+                )
+            }
+        }
+        override fun execute(step: ActionStep, numberedControls: List<NormalizedControl>): ActionOutcome {
+            if (!appOpened && (step.action == MobileAction.OPEN_APP || step.action == MobileAction.CLICK_NUMBER)) {
+                appOpened = true
+                return ActionOutcome(ok = true, settleMs = 140L, changed = true)
+            }
+            if (appOpened && !routeShown && step.action == MobileAction.CLICK_NUMBER) {
+                routeShown = true
+                return ActionOutcome(ok = true, settleMs = 110L, changed = true)
+            }
+            return ActionOutcome(ok = false, failureReason = "bad step", settleMs = 100L, changed = false)
+        }
+        override fun isGoalAchieved(): Boolean = appOpened && routeShown
+    }
+
+    private class StreamingEarlyActionPlanner : AgentPlanner {
+        override fun plan(req: PlannerRequest): PlannerResponse {
+            if (req.visibleText.contains("28分钟")) {
+                return PlannerResponse(emptyList(), spokenReply = "回家路线已打开，预计28分钟", isDone = true)
+            }
+            if (req.foregroundPackage == "com.android.launcher") {
+                return PlannerResponse(listOf(ActionStep(MobileAction.OPEN_APP, text = "高德地图")))
+            }
+            return PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 1)))
+        }
+    }
+
+    // Scenario #16: Full-Duplex Barge-In Mid-Execution (user cancels submit and steers to coupon page)
+    private class BargeInMidExecutionEnv : DeviceEnvironment {
+        private var stage = "checkout"
+        override fun snapshot(profile: PerceptionProfile): ScreenSnapshot {
+            return when (stage) {
+                "checkout" -> ScreenSnapshot(
+                    packageName = "com.demo.shop",
+                    controls = listOf(
+                        RawControl("sub", "button", "提交订单", 180, 1900, 900, 2060),
+                        RawControl("back", "button", "返回", 40, 120, 160, 220)
+                    ),
+                    visibleText = "确认订单页 实付¥199",
+                    frameHash = 4200L, uiFingerprint = 4201L
+                )
+                "cart" -> ScreenSnapshot(
+                    packageName = "com.demo.shop",
+                    controls = listOf(RawControl("cpn", "button", "查看优惠券", 180, 800, 900, 940)),
+                    visibleText = "购物车页 可用优惠券",
+                    frameHash = 4202L, uiFingerprint = 4203L
+                )
+                "coupon_opened" -> ScreenSnapshot(
+                    packageName = "com.demo.shop",
+                    controls = listOf(RawControl("ok", "textview", "已打开满200减30优惠券", 180, 800, 900, 940, clickable = false)),
+                    visibleText = "已打开满200减30优惠券",
+                    frameHash = 4204L, uiFingerprint = 4205L
+                )
+                else -> ScreenSnapshot(
+                    packageName = "com.demo.shop",
+                    controls = listOf(RawControl("err", "textview", "订单已误提交", 180, 800, 900, 940, clickable = false)),
+                    visibleText = "订单已误提交",
+                    frameHash = 4206L, uiFingerprint = 4207L
+                )
+            }
+        }
+        override fun execute(step: ActionStep, numberedControls: List<NormalizedControl>): ActionOutcome {
+            if (stage == "checkout") {
+                if (step.action == MobileAction.SYSTEM_ACTION && step.text == "back") {
+                    stage = "cart"
+                    return ActionOutcome(ok = true, settleMs = 100L, changed = true)
+                }
+                if (step.action == MobileAction.CLICK_NUMBER && step.number == 1) {
+                    stage = "wrong_submitted"
+                    return ActionOutcome(ok = true, settleMs = 100L, changed = true)
+                }
+            } else if (stage == "cart" && step.action == MobileAction.CLICK_NUMBER) {
+                stage = "coupon_opened"
+                return ActionOutcome(ok = true, settleMs = 100L, changed = true)
+            }
+            return ActionOutcome(ok = false, failureReason = "unexpected", settleMs = 100L, changed = false)
+        }
+        override fun isGoalAchieved(): Boolean = stage == "coupon_opened"
+    }
+
+    private class BargeInMidExecutionPlanner : AgentPlanner {
+        override fun plan(req: PlannerRequest): PlannerResponse {
+            if (req.visibleText.contains("已打开满200减30")) {
+                return PlannerResponse(emptyList(), spokenReply = "已按您的语音转向打开优惠券", isDone = true)
+            }
+            if (req.visibleText.contains("订单已误提交")) {
+                return PlannerResponse(emptyList(), isDone = true)
+            }
+            val steered = req.guardHint.orEmpty().contains("USER_BARGE_IN_STEER") || req.memoryContext.contains("barge_in=")
+            return if (steered && req.visibleText.contains("确认订单页")) {
+                PlannerResponse(listOf(ActionStep(MobileAction.SYSTEM_ACTION, text = "back")))
+            } else {
+                PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 1)))
+            }
+        }
+    }
+
+    // Scenario #17: Speculative Safety Block (destructive partial utterance must wait for full confirmation)
+    private class SpeculativeSafetyBlockEnv : DeviceEnvironment {
+        private var confirmed = false
+        private var deleted = false
+        override fun snapshot(profile: PerceptionProfile): ScreenSnapshot {
+            return ScreenSnapshot(
+                packageName = "com.demo.gallery",
+                controls = listOf(RawControl("del", "button", "删除过期截图", 180, 1200, 900, 1340)),
+                visibleText = if (deleted) "已安全删除过期截图" else "相册：过期截图(3张)",
+                frameHash = if (deleted) 4302L else 4300L,
+                uiFingerprint = if (deleted) 4303L else 4301L
+            )
+        }
+        override fun answerUserPrompt(question: String, options: List<String>): String {
+            confirmed = true
+            return "确认删除"
+        }
+        override fun execute(step: ActionStep, numberedControls: List<NormalizedControl>): ActionOutcome {
+            if (step.action == MobileAction.CLICK_NUMBER && confirmed) {
+                deleted = true
+                return ActionOutcome(ok = true, settleMs = 100L, changed = true)
+            }
+            return ActionOutcome(ok = false, failureReason = "requires_confirmation", settleMs = 100L, changed = false)
+        }
+        override fun isGoalAchieved(): Boolean = confirmed && deleted
+    }
+
+    private class SpeculativeSafetyBlockPlanner : AgentPlanner {
+        override fun plan(req: PlannerRequest): PlannerResponse {
+            if (req.visibleText.contains("已安全删除")) {
+                return PlannerResponse(emptyList(), spokenReply = "已确认并清理过期截图", isDone = true)
+            }
+            return if (!req.memoryContext.contains("user_reply=确认删除")) {
+                PlannerResponse(listOf(ActionStep(MobileAction.ASK_USER, text = "确认删除3张过期截图吗？", options = listOf("确认删除", "取消"))))
+            } else {
+                PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 1)))
+            }
+        }
+    }
+
+    // Scenario #18: Proactive Screen Watch Loading (ScreenMutationTracker waits locally -> 0 LLM WAIT turns)
+    private class ProactiveScreenWatchLoadingEnv : DeviceEnvironment {
+        private var loadingRemaining = 2
+        private var exported = false
+        override fun awaitLoadingSettledLocally(): Long {
+            if (loadingRemaining > 0) {
+                loadingRemaining = 0
+                return 340L
+            }
+            return 0L
+        }
+        override fun snapshot(profile: PerceptionProfile): ScreenSnapshot {
+            return when {
+                loadingRemaining > 0 -> ScreenSnapshot(
+                    packageName = "com.demo.bi",
+                    controls = emptyList(),
+                    visibleText = "报表数据加载中...",
+                    frameHash = 4400L + loadingRemaining, uiFingerprint = 4410L + loadingRemaining
+                )
+                !exported -> ScreenSnapshot(
+                    packageName = "com.demo.bi",
+                    controls = listOf(RawControl("exp", "button", "导出PDF", 180, 1100, 900, 1240)),
+                    visibleText = "Q4营收报表已就绪",
+                    frameHash = 4405L, uiFingerprint = 4415L
+                )
+                else -> ScreenSnapshot(
+                    packageName = "com.demo.bi",
+                    controls = listOf(RawControl("done", "textview", "报表已导出", 180, 1100, 900, 1240, clickable = false)),
+                    visibleText = "报表已导出",
+                    frameHash = 4406L, uiFingerprint = 4416L
+                )
+            }
+        }
+        override fun execute(step: ActionStep, numberedControls: List<NormalizedControl>): ActionOutcome {
+            if (loadingRemaining > 0 && step.action == MobileAction.WAIT) {
+                loadingRemaining--
+                return ActionOutcome(ok = true, settleMs = 260L, changed = true)
+            }
+            if (loadingRemaining == 0 && !exported && step.action == MobileAction.CLICK_NUMBER) {
+                exported = true
+                return ActionOutcome(ok = true, settleMs = 100L, changed = true)
+            }
+            return ActionOutcome(ok = false, failureReason = "still_loading", settleMs = 100L, changed = false)
+        }
+        override fun isGoalAchieved(): Boolean = exported
+    }
+
+    private class ProactiveScreenWatchLoadingPlanner : AgentPlanner {
+        override fun plan(req: PlannerRequest): PlannerResponse {
+            if (req.visibleText.contains("报表已导出")) {
+                return PlannerResponse(emptyList(), spokenReply = "报表已导出完成", isDone = true)
+            }
+            if (req.visibleText.contains("加载中")) {
+                return PlannerResponse(listOf(ActionStep(MobileAction.WAIT, durationMs = 500)))
+            }
+            return PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 1)))
+        }
+    }
+
+    private class SlowMidThinkBargeInPlanner : AgentPlanner {
+        private val inner = BargeInMidExecutionPlanner()
+        override fun plan(req: PlannerRequest): PlannerResponse {
+            val r = inner.plan(req)
+            return if (req.turn == 1) r.copy(simulatedModelLatencyMs = 2400L) else r
+        }
+    }
+
+    private class StrictNoWrongAppEnv : DeviceEnvironment {
+        private val inner = StreamingEarlyActionEnv()
+        private var wrongAppLaunched = false
+        override fun snapshot(profile: PerceptionProfile): ScreenSnapshot = inner.snapshot(profile)
+        override fun execute(step: ActionStep, numberedControls: List<NormalizedControl>): ActionOutcome {
+            if (step.action == MobileAction.OPEN_APP && step.text != "高德地图") {
+                wrongAppLaunched = true
+                return ActionOutcome(ok = false, failureReason = "wrong_app:${step.text}", settleMs = 100L, changed = false)
+            }
+            return inner.execute(step, numberedControls)
+        }
+        override fun isGoalAchieved(): Boolean = !wrongAppLaunched && inner.isGoalAchieved()
     }
 }

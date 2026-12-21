@@ -88,6 +88,7 @@ class OverlayService : Service(), OverlayCallbacks {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var activeTaskJob: Job? = null
+    private val partialStabilizer = app.opensky.core.StreamingPartialStabilizer()
     @Volatile
     private var isExecutingCompact = false
     @Volatile
@@ -183,7 +184,24 @@ class OverlayService : Service(), OverlayCallbacks {
             onFinalCommand = { text ->
                 setListeningVisual(false)
                 inputField.setText(text)
-                runAgentCommand(text, fromVoice = true)
+                if (activeTaskJob?.isActive == true) {
+                    val bi = orchestrator.steerRunningTask(text)
+                    when (bi.action) {
+                        app.opensky.core.BargeInController.Action.STEER_IN_PLACE -> {
+                            updateStatus("🎙 语音转向：${bi.cleanedDirective.take(28)}", isWorking = true)
+                        }
+                        app.opensky.core.BargeInController.Action.HARD_STOP -> {
+                            activeTaskJob?.cancel()
+                            updateStatus("已按语音指令停止", isWorking = false)
+                        }
+                        app.opensky.core.BargeInController.Action.IGNORE -> Unit
+                    }
+                } else {
+                    val hint = partialStabilizer.formatHint()
+                    if (hint.isNotBlank()) orchestrator.setSpeculativePreActionHint(hint)
+                    partialStabilizer.reset()
+                    runAgentCommand(text, fromVoice = true)
+                }
             },
             onStatus = { msg ->
                 val listening = voiceManager.isListening()
@@ -203,7 +221,18 @@ class OverlayService : Service(), OverlayCallbacks {
                 }
             },
             onAmplitude = { amp -> waveView.setLiveAmplitude(amp) },
-            isTtsSpeaking = { voiceOutput.isSpeakingOrCoolingDown() }
+            isTtsSpeaking = { voiceOutput.isSpeakingOrCoolingDown() },
+            onSpeculativePartial = { partial, elapsedMs ->
+                if (activeTaskJob?.isActive != true) {
+                    val dec = partialStabilizer.onPartial(partial, elapsedMs)
+                    if (dec is app.opensky.core.StreamingIntentGate.Decision.Dispatch) {
+                        updateStatus("⚡ ${dec.displayLabel}", isWorking = true)
+                        agentScope.launch {
+                            orchestrator.executeSpeculativeStep(dec.step)
+                        }
+                    }
+                }
+            }
         )
 
         hyperIsland = HyperIslandNotifier(this)
@@ -1237,7 +1266,26 @@ class OverlayService : Service(), OverlayCallbacks {
         historyScroll.visibility = View.GONE
         activeTaskJob?.cancel()
         activeTaskJob = agentScope.launch {
-            orchestrator.handleInput(command, fromVoice = fromVoice)
+            if (fromVoice || prefs.alwaysReadyVoice) {
+                voiceManager.startActiveTaskBargeInMonitor { interruptText ->
+                    val bi = orchestrator.steerRunningTask(interruptText)
+                    when (bi.action) {
+                        app.opensky.core.BargeInController.Action.STEER_IN_PLACE -> {
+                            updateStatus("🎙 语音打断转向：${bi.cleanedDirective.take(26)}", isWorking = true)
+                        }
+                        app.opensky.core.BargeInController.Action.HARD_STOP -> {
+                            activeTaskJob?.cancel()
+                            updateStatus("已按语音指令停止", isWorking = false)
+                        }
+                        app.opensky.core.BargeInController.Action.IGNORE -> Unit
+                    }
+                }
+            }
+            try {
+                orchestrator.handleInput(command, fromVoice = fromVoice)
+            } finally {
+                voiceManager.stopActiveTaskBargeInMonitor()
+            }
         }
     }
 

@@ -389,7 +389,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         memoryContext: String = "",
         visiblePageText: String = "",
         profile: PerceptionProfile = PerceptionProfile.FAST,
-        onStreamText: ((String) -> Unit)? = null
+        onStreamText: ((String) -> Unit)? = null,
+        onStepPreview: ((ActionStep) -> Unit)? = null
     ): AiPlanResult = withContext(Dispatchers.IO) {
         val key = prefs.apiKey.trim()
         val baseUrl = prefs.apiBaseUrl.trim().trimEnd('/')
@@ -466,7 +467,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 conversationHistory = conversationHistory,
                 adaptiveThink = adaptiveThink,
                 profile = profile,
-                onStreamText = onStreamText
+                onStreamText = onStreamText,
+                onStepPreview = onStepPreview
             )
         }
     }
@@ -588,7 +590,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         conversationHistory: List<ConversationTurn>,
         adaptiveThink: Boolean = false,
         profile: PerceptionProfile = PerceptionProfile.FAST,
-        onStreamText: ((String) -> Unit)?
+        onStreamText: ((String) -> Unit)?,
+        onStepPreview: ((ActionStep) -> Unit)? = null
     ): AiPlanResult {
         val endpoint = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
         val model = prefs.modelName.ifBlank { "qwen3.8-flash" }
@@ -645,7 +648,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                         if (!r2.isSuccessful) error("AI HTTP ${r2.code}: ${r2.body?.string()?.take(240)}")
                         val ct2 = r2.header("Content-Type").orEmpty().lowercase()
                         if (!ct2.contains("text/event-stream")) return parseOpenAiResponse(r2.body?.string().orEmpty())
-                        return readSseStreamCancellable(call2, r2, onStreamText)
+                        return readSseStreamCancellable(call2, r2, onStreamText, onStepPreview)
                     }
                 }
                 error("AI HTTP ${r.code}: ${err.take(240)}")
@@ -654,18 +657,19 @@ class VisionAiClient(private val prefs: PrefsStore) {
             if (!ct.contains("text/event-stream")) {
                 return parseOpenAiResponse(r.body?.string().orEmpty())
             }
-            return readSseStreamCancellable(call, r, onStreamText)
+            return readSseStreamCancellable(call, r, onStreamText, onStepPreview)
         }
     }
 
     private suspend fun readSseStreamCancellable(
         call: Call,
         resp: Response,
-        onStreamText: ((String) -> Unit)?
+        onStreamText: ((String) -> Unit)?,
+        onStepPreview: ((ActionStep) -> Unit)? = null
     ): AiPlanResult {
         val bodyStream = resp.body?.byteStream() ?: error("Empty SSE stream")
         val reader = BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8))
-        val assembler = SseStreamAssembler(onStreamText)
+        val assembler = SseStreamAssembler(onStreamText, onStepPreview)
         val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
             if (cause != null) runCatching { call.cancel() }
         }
@@ -811,9 +815,13 @@ class VisionAiClient(private val prefs: PrefsStore) {
             .put("description", "Execute 1 to 4 next Android UI steps toward the user's goal, zoom in to inspect details, or call done when finished.")
             .put("parameters", buildParamsSchema())
 
-    class SseStreamAssembler(private val onStreamText: ((String) -> Unit)? = null) {
+    class SseStreamAssembler(
+        private val onStreamText: ((String) -> Unit)? = null,
+        private val onStepPreview: ((ActionStep) -> Unit)? = null
+    ) {
         private val textBuf = StringBuilder()
         private val toolArgBuffers = linkedMapOf<Int, StringBuilder>()
+        private val stepExtractors = linkedMapOf<Int, app.opensky.core.StreamingStepExtractor>()
         private var finishedByLength = false
 
         /** Returns true when stream can be closed early (finish_reason or [DONE]). */
@@ -842,6 +850,24 @@ class VisionAiClient(private val prefs: PrefsStore) {
                         val frag = fn.optString("arguments", "")
                         if (frag.isNotEmpty() && frag != "null") {
                             toolArgBuffers.getOrPut(idx) { StringBuilder() }.append(frag)
+                            if (onStepPreview != null) {
+                                val extractor = stepExtractors.getOrPut(idx) { app.opensky.core.StreamingStepExtractor() }
+                                for (stepJson in extractor.feedDelta(frag)) {
+                                    val so = runCatching { JSONObject(stepJson) }.getOrNull() ?: continue
+                                    val act = MobileAction.fromWire(so.optString("action", "")) ?: continue
+                                    onStepPreview.invoke(
+                                        ActionStep(
+                                            action = act,
+                                            x = so.opt("x")?.toString()?.toIntOrNull(),
+                                            y = so.opt("y")?.toString()?.toIntOrNull(),
+                                            dy = so.opt("dy")?.toString()?.toIntOrNull(),
+                                            text = so.optString("text", "").takeIf { it.isNotBlank() },
+                                            number = so.opt("number")?.toString()?.toIntOrNull(),
+                                            submit = so.optBoolean("submit", false)
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                 }

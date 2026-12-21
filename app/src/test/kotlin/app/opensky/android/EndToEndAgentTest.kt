@@ -598,5 +598,12 @@ class EndToEndAgentTest {
         assertEquals(1, okRes.steps.size)
         assertEquals(MobileAction.SYSTEM_ACTION, okRes.steps[0].action)
         assertEquals("back", okRes.steps[0].text)
+
+        val previews = mutableListOf<app.opensky.core.ActionStep>()
+        val live = VisionAiClient.SseStreamAssembler(onStepPreview = { previews.add(it) })
+        assertFalse(live.feedLine("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"mobile_action","arguments":"{\"steps\":[{\"action\":\"click_number\",\"number\":3},"}}]}}]}"""))
+        assertEquals(1, previews.size)
+        assertEquals(MobileAction.CLICK_NUMBER, previews[0].action)
+        assertEquals(3, previews[0].number)
     }
 }

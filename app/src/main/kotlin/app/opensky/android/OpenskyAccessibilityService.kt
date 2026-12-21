@@ -159,8 +159,33 @@ class OpenskyAccessibilityService : AccessibilityService() {
         instance = this
     }
 
+    val screenWatcher = app.opensky.core.ScreenMutationTracker()
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Event-driven lightweight hook
+        if (event == null) return
+        val pkg = event.packageName?.toString().orEmpty()
+        if (pkg.isEmpty() || pkg == packageName) return
+        val type = event.eventType
+        val isWin = type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            type == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        if (isWin || type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            screenWatcher.recordEvent(
+                timestampMs = System.currentTimeMillis(),
+                packageName = pkg,
+                isWindowChange = isWin,
+                summary = event.className?.toString().orEmpty()
+            )
+        }
+    }
+
+    /** Event-driven zero-LLM quiet wait until transient loading mutations settle. */
+    suspend fun waitForUiQuiet(quietMs: Long = 300L, maxWaitMs: Long = 1_400L): Boolean {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            if (screenWatcher.isScreenQuietFor(quietMs, System.currentTimeMillis())) return true
+            kotlinx.coroutines.delay(90L)
+        }
+        return false
     }
 
     override fun onInterrupt() {}

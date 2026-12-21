@@ -47,7 +47,8 @@ class VoiceInputManager(
     private val onFinalCommand: (String) -> Unit,
     private val onStatus: (String) -> Unit,
     private val onAmplitude: ((Float) -> Unit)? = null,
-    private val isTtsSpeaking: () -> Boolean = { false }
+    private val isTtsSpeaking: () -> Boolean = { false },
+    private val onSpeculativePartial: ((String, Long) -> Unit)? = null
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -60,6 +61,8 @@ class VoiceInputManager(
     @Volatile private var recordJob: Job? = null
     @Volatile private var standbyJob: Job? = null
     private val standbyActive = AtomicBoolean(false)
+    @Volatile private var bargeInJob: Job? = null
+    private val bargeInActive = AtomicBoolean(false)
     @Volatile
     private var followUpUntilMs: Long = 0L
     private val manualStopRequested = AtomicBoolean(false)
@@ -78,6 +81,7 @@ class VoiceInputManager(
 
     fun start() {
         stopAlwaysReadyStandby()
+        stopActiveTaskBargeInMonitor()
         if (!hasMicPermission()) {
             onStatus("错误：请先在首页授予麦克风权限后再使用语音")
             return
@@ -151,11 +155,13 @@ class VoiceInputManager(
                 var noiseFloor = 180.0
                 var calibrationFrames = 0
                 var speechStarted = false
+                var speechStartMs = 0L
                 var speechFrames = 0
                 var silenceFramesAfterSpeech = 0
                 var totalFrames = 0
                 val maxFrames = 900 // 18 seconds max
-                val silenceStopFrames = 38 // ~760ms trailing silence after speech
+                var incrementalAsrJob: Job? = null
+                var lastIncrementalFrame = 0
 
                 while (isActive && listening.get() && !manualStopRequested.get() && totalFrames < maxFrames) {
                     val read = rec.read(frameBytes, 0, frameBytes.size)
@@ -187,6 +193,7 @@ class VoiceInputManager(
                         if (rms > threshold) {
                             if (!speechStarted) {
                                 speechStarted = true
+                                speechStartMs = System.currentTimeMillis()
                                 // Flush 280ms pre-speech ring buffer so first syllable is never clipped!
                                 preRing.forEach { pcmOut.write(it) }
                                 preRing.clear()
@@ -194,9 +201,35 @@ class VoiceInputManager(
                             }
                             speechFrames++
                             silenceFramesAfterSpeech = 0
+                            // MiniSkydive-style incremental streaming ASR chunking (non-blocking, zero pile-up)
+                            val incClient = aiClient
+                            if (incClient != null &&
+                                speechFrames >= 22 &&
+                                (speechFrames - lastIncrementalFrame) >= 32 &&
+                                incrementalAsrJob?.isActive != true
+                            ) {
+                                lastIncrementalFrame = speechFrames
+                                val snapPcm = pcmOut.toByteArray()
+                                val elapsedSpeech = (System.currentTimeMillis() - speechStartMs).coerceAtLeast(300L)
+                                incrementalAsrJob = ioScope.launch {
+                                    val partial = runCatching {
+                                        incClient.transcribeAudioWav(encodePcm16ToWav(snapPcm, sampleRate)).trim()
+                                    }.getOrDefault("")
+                                    if (partial.isNotEmpty() && listening.get() && !destroyed) {
+                                        mainHandler.post {
+                                            if (listening.get() && !destroyed) {
+                                                onPartial(partial)
+                                                onSpeculativePartial?.invoke(partial, elapsedSpeech)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         } else if (speechStarted) {
                             silenceFramesAfterSpeech++
-                            if (silenceFramesAfterSpeech >= silenceStopFrames) {
+                            // Adaptive trailing silence: 520ms after substantive speech (>=360ms), 720ms otherwise
+                            val dynamicStopFrames = if (speechFrames >= 18) 26 else 36
+                            if (silenceFramesAfterSpeech >= dynamicStopFrames) {
                                 break
                             }
                         } else if (totalFrames > 250) {
@@ -210,6 +243,7 @@ class VoiceInputManager(
                     preRing.forEach { pcmOut.write(it) }
                 }
 
+                incrementalAsrJob?.cancel()
                 runCatching { rec?.stop() }
                 runCatching { rec?.release() }
                 rec = null
@@ -328,12 +362,18 @@ class VoiceInputManager(
                         }
                     }
 
+                    private var nativeSpeechStartMs = 0L
+
                     override fun onPartialResults(partialResults: Bundle?) {
                         val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()?.trim().orEmpty()
                         if (text.isNotEmpty()) {
+                            if (nativeSpeechStartMs == 0L) nativeSpeechStartMs = System.currentTimeMillis() - 320L
+                            val elapsed = (System.currentTimeMillis() - nativeSpeechStartMs).coerceAtLeast(320L)
                             onPartial(text)
+                            onSpeculativePartial?.invoke(text, elapsed)
                             if (router.route(text) != null) {
+                                nativeSpeechStartMs = 0L
                                 listening.set(false)
                                 stop(cancel = true)
                                 onFinalCommand(text)
@@ -556,6 +596,115 @@ class VoiceInputManager(
                 standbyActive.set(false)
             }
         }
+    }
+
+
+    /**
+     * Full-Duplex Hands-Free Barge-In Monitor:
+     * Runs a zero-token local 16kHz RMS VAD loop while the agent is executing a task
+     * (gating out TTS playback via isTtsSpeaking() to prevent self-interruption).
+     * When the user speaks mid-task ("停一下，别点提交，返回看优惠券"), transcribes the short
+     * interrupt clip immediately and invokes [onBargeIn] to cancel/steer the active VLM call.
+     */
+    @SuppressLint("MissingPermission")
+    fun startActiveTaskBargeInMonitor(onBargeIn: (String) -> Unit) {
+        if (destroyed || !hasMicPermission()) return
+        if (listening.get() || standbyActive.get() || bargeInActive.getAndSet(true)) return
+        val client = aiClient
+        if (client == null || prefs?.apiKey.isNullOrBlank()) {
+            bargeInActive.set(false)
+            return
+        }
+        bargeInJob?.cancel()
+        bargeInJob = ioScope.launch {
+            val sampleRate = 16000
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(3200)
+            var rec: AudioRecord? = null
+            try {
+                rec = runCatching {
+                    AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf * 2, 6400))
+                }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+                    ?: AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf * 2, 6400))
+                if (rec.state != AudioRecord.STATE_INITIALIZED) return@launch
+                rec.startRecording()
+
+                val frameBytes = ByteArray(640) // 20ms
+                val preRing = ArrayDeque<ByteArray>()
+                var noiseFloor = 240.0
+                var calFrames = 0
+                var speaking = false
+                var speechFrames = 0
+                var silenceFrames = 0
+                val pcmOut = ByteArrayOutputStream()
+
+                while (isActive && bargeInActive.get() && !destroyed) {
+                    val read = rec.read(frameBytes, 0, frameBytes.size)
+                    if (read <= 0) continue
+                    if (isTtsSpeaking()) {
+                        speaking = false; speechFrames = 0; silenceFrames = 0; pcmOut.reset(); preRing.clear()
+                        continue
+                    }
+                    val copy = frameBytes.copyOf(read)
+                    val rms = computeRmsPcm16(copy, read)
+                    if (calFrames < 10) {
+                        noiseFloor = (noiseFloor * 0.7) + (rms * 0.3)
+                        calFrames++
+                        continue
+                    }
+                    val thresh = maxOf(noiseFloor * 2.5, 420.0)
+                    if (!speaking) {
+                        preRing.addLast(copy)
+                        while (preRing.size > 12) preRing.removeFirst()
+                        if (rms > thresh) {
+                            speaking = true
+                            speechFrames = 1
+                            silenceFrames = 0
+                            pcmOut.reset()
+                            preRing.forEach { pcmOut.write(it) }
+                            preRing.clear()
+                        } else {
+                            noiseFloor = (noiseFloor * 0.96) + (rms * 0.04)
+                        }
+                    } else {
+                        pcmOut.write(copy)
+                        if (rms > thresh * 0.78) {
+                            speechFrames++
+                            silenceFrames = 0
+                        } else {
+                            silenceFrames++
+                        }
+                        if (silenceFrames >= 21 || speechFrames >= 220) {
+                            val raw = pcmOut.toByteArray()
+                            speaking = false; silenceFrames = 0; pcmOut.reset()
+                            if (speechFrames >= 10 && raw.size >= 8000) {
+                                val text = runCatching {
+                                    client.transcribeAudioWav(encodePcm16ToWav(raw, sampleRate)).trim()
+                                }.getOrDefault("")
+                                if (text.isNotEmpty() && bargeInActive.get() && !destroyed) {
+                                    mainHandler.post { onBargeIn(text) }
+                                }
+                            }
+                            speechFrames = 0
+                        }
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { rec?.stop() }
+                runCatching { rec?.release() }
+                bargeInActive.set(false)
+            }
+        }
+    }
+
+    fun stopActiveTaskBargeInMonitor() {
+        bargeInActive.set(false)
+        bargeInJob?.cancel()
+        bargeInJob = null
     }
 
     fun stopAlwaysReadyStandby() {

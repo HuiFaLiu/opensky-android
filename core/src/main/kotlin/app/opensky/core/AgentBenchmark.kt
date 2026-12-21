@@ -60,6 +60,12 @@ interface DeviceEnvironment {
     fun answerUserPrompt(question: String, options: List<String> = emptyList()): String? = null
     /** Hook called while the VLM is "thinking" to simulate async popups / background transitions. */
     fun onModelThinking(turn: Int) {}
+    /**
+     * Event-driven ScreenMutationTracker local wait hook: if the screen is currently in a
+     * transient loading/skeleton state, settles it locally and returns local wait ms (0 LLM tokens).
+     * Returns 0L when screen is already steady.
+     */
+    fun awaitLoadingSettledLocally(): Long = 0L
     fun isGoalAchieved(): Boolean
 }
 
@@ -81,7 +87,13 @@ enum class BenchmarkCategory {
     UNEXPECTED_APP_EXIT_RECOVERY,
     STALE_FRAME_ASYNC_POPUP,
     VISUAL_TEMPORAL_RECALL,
-    LONG_HORIZON_PREFIX_CACHE
+    LONG_HORIZON_PREFIX_CACHE,
+    STREAMING_EARLY_ACTION,
+    BARGE_IN_MID_EXECUTION,
+    SPECULATIVE_SAFETY_BLOCK,
+    PROACTIVE_SCREEN_WATCH_LOADING,
+    STREAMING_MID_THINK_ABORT,
+    PARTIAL_ASR_FLICKER_STABILITY
 }
 
 data class BenchmarkTask(
@@ -91,6 +103,12 @@ data class BenchmarkTask(
     val optimalSteps: Int,
     val maxTurns: Int = 12,
     val hasInjectedFault: Boolean = false,
+    val partialSpeechUtterance: String = "",
+    val partialSpeechMs: Long = 350L,
+    val partialSpeechSequence: List<Pair<String, Long>> = emptyList(),
+    val bargeInTurn: Int = 0,
+    val bargeInUtterance: String = "",
+    val bargeInAbortAfterMs: Long = 0L,
     val envFactory: () -> DeviceEnvironment,
     val plannerFactory: () -> AgentPlanner
 )
@@ -108,6 +126,9 @@ data class TaskBenchmarkResult(
     val cachedPromptTokens: Int,
     val prefixCompactions: Int,
     val staleFrameIntercepts: Int,
+    val speculativePreActions: Int = 0,
+    val bargeInSteers: Int = 0,
+    val zeroTokenWaits: Int = 0,
     val tierCounts: Map<PerceptionTier, Int>,
     val recoveredFromFault: Boolean
 )
@@ -142,6 +163,9 @@ data class SuiteBenchmarkReport(
         }
     val totalStaleIntercepts: Int get() = results.sumOf { it.staleFrameIntercepts }
     val totalCompactions: Int get() = results.sumOf { it.prefixCompactions }
+    val totalSpeculativePreActions: Int get() = results.sumOf { it.speculativePreActions }
+    val totalBargeInSteers: Int get() = results.sumOf { it.bargeInSteers }
+    val totalZeroTokenWaits: Int get() = results.sumOf { it.zeroTokenWaits }
     val recoveryRate: Double
         get() {
             val recoveryCategories = setOf(
@@ -178,6 +202,9 @@ data class SuiteBenchmarkReport(
         append("EffTok/Succ=${if (effectiveTokensPerSuccess.isFinite()) effectiveTokensPerSuccess.toLong().toString() else "INF"} | ")
         append("CacheHit=${"%.1f".format(cacheHitRate * 100)}% | ")
         append("StaleSaved=$totalStaleIntercepts | ")
+        append("EarlyAct=$totalSpeculativePreActions | ")
+        append("BargeIn=$totalBargeInSteers | ")
+        append("ZeroTokWait=$totalZeroTokenWaits | ")
         append("Tiers=$tierDistribution")
     }
 }
@@ -255,7 +282,41 @@ class AgentBenchmarkRunner(
         var totalLatencyMs = 0L
         var totalRawTokens = 0
         var staleIntercepts = 0
+        var speculativePreActions = 0
+        var bargeInSteers = 0
+        var zeroTokenWaits = 0
         var turnsUsed = 0
+
+        // MiniSkydive-inspired Streaming Early-Action Gate + Partial Stabilizer (0 LLM tokens)
+        val partialSeq = if (task.partialSpeechSequence.isNotEmpty()) {
+            task.partialSpeechSequence
+        } else if (task.partialSpeechUtterance.isNotBlank()) {
+            listOf(task.partialSpeechUtterance to task.partialSpeechMs)
+        } else emptyList()
+
+        if (adaptiveEnabled && partialSeq.isNotEmpty()) {
+            val stabilizer = StreamingPartialStabilizer()
+            for ((pt, ms) in partialSeq) {
+                when (val dec = stabilizer.onPartial(pt, ms)) {
+                    is StreamingIntentGate.Decision.Dispatch -> {
+                        val preOut = env.execute(dec.step, emptyList())
+                        if (preOut.ok) {
+                            speculativePreActions += 1
+                            totalLatencyMs += 60L // overlaps with user speech!
+                        }
+                    }
+                    is StreamingIntentGate.Decision.Blocked -> {
+                        memory.addNote("speculative_blocked=${dec.reason}")
+                    }
+                    StreamingIntentGate.Decision.WaitMore -> Unit
+                }
+            }
+            val hint = stabilizer.formatHint()
+            if (hint.isNotBlank()) memory.addNote(hint)
+        } else if (!adaptiveEnabled && partialSeq.isNotEmpty()) {
+            // Baseline waits for full utterance + trailing silence + cloud STT serial round-trip
+            totalLatencyMs += 950L
+        }
         val tierCounts = linkedMapOf(
             PerceptionTier.FAST to 0,
             PerceptionTier.DETAILED to 0,
@@ -267,6 +328,15 @@ class AgentBenchmarkRunner(
             // 0-token splash-ad pre-dismissal
             if (env.dismissSplashAdIfPresent()) {
                 totalLatencyMs += if (adaptiveEnabled) 140L else 550L
+            }
+
+            // Event-driven ScreenMutationTracker local loading settle (0 LLM WAIT turns!)
+            if (adaptiveEnabled) {
+                val localWaitMs = env.awaitLoadingSettledLocally()
+                if (localWaitMs > 0L) {
+                    zeroTokenWaits += 1
+                    totalLatencyMs += localWaitMs
+                }
             }
 
             // Probe screen at FAST first if adaptive, or fixed FAST if baseline
@@ -350,14 +420,35 @@ class AgentBenchmarkRunner(
                 )
             )
             recalledFramesCtx = ""
-            totalLatencyMs += if (response.simulatedModelLatencyMs > 0L) {
+            val rawModelLat = if (response.simulatedModelLatencyMs > 0L) {
                 response.simulatedModelLatencyMs
             } else {
                 TokenCostEstimator.estimateModelMs(profile, cachedPrefixTokens = stepCacheStats.cachedTokens)
             }
+            val abortedMidThink = adaptiveEnabled &&
+                task.bargeInTurn > 0 &&
+                turn == task.bargeInTurn &&
+                task.bargeInAbortAfterMs > 0L &&
+                task.bargeInUtterance.isNotBlank()
+            totalLatencyMs += if (abortedMidThink) minOf(rawModelLat, task.bargeInAbortAfterMs) else rawModelLat
 
             // Simulate async UI events occurring while VLM was thinking!
             env.onModelThinking(turn)
+
+            // Full-duplex Barge-In interrupt mid-execution (cancels stale pending plan & steers in place)
+            if (adaptiveEnabled && task.bargeInTurn > 0 && turn == task.bargeInTurn && task.bargeInUtterance.isNotBlank()) {
+                val bi = BargeInController.classifyInterrupt(task.bargeInUtterance, task.goal)
+                if (bi.action == BargeInController.Action.STEER_IN_PLACE) {
+                    bargeInSteers += 1
+                    guardHint = bi.promptInjection
+                    memory.addNote("barge_in=${bi.cleanedDirective}")
+                    memory.recordTurn(turn, "barge_in_steer -> ${bi.cleanedDirective}", snap.packageName)
+                    prefixCache.appendCompletedTurn(turn, "T$turn ${snap.packageName}", "barge_in_steer", turnNewTokens)
+                    continue
+                } else if (bi.action == BargeInController.Action.HARD_STOP) {
+                    break
+                }
+            }
 
             if (response.note.isNotBlank()) memory.addNote(response.note)
             if (response.planStatus.isNotBlank()) memory.updatePlanStatus(response.planStatus)
@@ -498,6 +589,9 @@ class AgentBenchmarkRunner(
             cachedPromptTokens = cachedTok,
             prefixCompactions = prefixCache.compactionCount,
             staleFrameIntercepts = staleIntercepts,
+            speculativePreActions = speculativePreActions,
+            bargeInSteers = bargeInSteers,
+            zeroTokenWaits = zeroTokenWaits,
             tierCounts = tierCounts,
             recoveredFromFault = succeeded
         )

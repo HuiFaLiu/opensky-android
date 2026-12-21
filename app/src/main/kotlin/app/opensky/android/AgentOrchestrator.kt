@@ -90,6 +90,45 @@ class AgentOrchestrator(
     @Volatile private var lastStepFailureReason: String = ""
     @Volatile private var lastStepRejectedByUser: Boolean = false
     @Volatile private var lastInputFromVoice: Boolean = false
+    @Volatile private var activeGoalText: String = ""
+    @Volatile private var pendingBargeInHint: String? = null
+    @Volatile private var speculativePreActionHint: String? = null
+    @Volatile private var activePlanJob: kotlinx.coroutines.Job? = null
+
+    fun setSpeculativePreActionHint(hint: String) {
+        speculativePreActionHint = hint.takeIf { it.isNotBlank() }
+    }
+
+    /** Executes a strictly safe speculative pre-action while the user is still speaking. */
+    suspend fun executeSpeculativeStep(step: ActionStep): Boolean {
+        val acc = OpenskyAccessibilityService.instance ?: return false
+        return when (step.action) {
+            MobileAction.OPEN_APP -> acc.openAppByName(step.text.orEmpty())
+            MobileAction.SCROLL -> {
+                val dy = step.dy ?: 600
+                val y1 = if (dy >= 0) 720 else 280
+                val y2 = if (dy >= 0) 280 else 720
+                acc.swipeNormalized(500, y1, 500, y2, 260L)
+            }
+            MobileAction.SYSTEM_ACTION -> if (step.text == "back") acc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) else false
+            else -> false
+        }
+    }
+
+    /** Classifies and applies a mid-execution voice barge-in without discarding active KV-Cache context. */
+    fun steerRunningTask(utterance: String): app.opensky.core.BargeInController.Decision {
+        val dec = app.opensky.core.BargeInController.classifyInterrupt(utterance, activeGoalText)
+        when (dec.action) {
+            app.opensky.core.BargeInController.Action.HARD_STOP -> stopAll()
+            app.opensky.core.BargeInController.Action.STEER_IN_PLACE -> {
+                pendingBargeInHint = dec.promptInjection
+                // Immediately abort in-flight VLM SSE call (<50ms) so steering takes effect without waiting!
+                activePlanJob?.cancel()
+            }
+            app.opensky.core.BargeInController.Action.IGNORE -> Unit
+        }
+        return dec
+    }
 
     private val liveClient = GeminiLiveClient(
         prefs = prefs,
@@ -411,6 +450,12 @@ class AgentOrchestrator(
         var appNotFoundLastTurn = false
         val taskDeadlineMs = System.currentTimeMillis() + maxOf(180_000L, maxTurns * 11_000L)
 
+        activeGoalText = goal
+        pendingBargeInHint = null
+        speculativePreActionHint?.let { hint ->
+            taskMemory.addNote(hint)
+            speculativePreActionHint = null
+        }
         conversationMemory.recordUser(goal)
         val tierController = AdaptiveTierController()
         var peakTier = PerceptionTier.FAST
@@ -524,6 +569,13 @@ class AgentOrchestrator(
                 callbacks.updateStatus("当前页面受安全保护，改用控件树分析...", isWorking = true)
             }
 
+            // Consume any pending mid-execution voice barge-in directive before calling VLM
+            pendingBargeInHint?.let { bi ->
+                guardHint = listOfNotNull(guardHint, bi).joinToString("\n")
+                taskMemory.addNote("barge_in_steer")
+                pendingBargeInHint = null
+            }
+            val thinkStartMs = System.currentTimeMillis()
             val plan = try {
                 val includeApps = (turn == 1 || appNotFoundLastTurn)
                 appNotFoundLastTurn = false
@@ -539,28 +591,48 @@ class AgentOrchestrator(
                         delay(1_000L)
                     }
                     try {
-                        result = withTimeoutOrNull(48_000L) {
-                            aiClient.planStep(
-                                userGoal = goal,
-                                controls = lastNumberedControls,
-                                screenshotBase64 = if (shot?.isLikelySecureBlack == true) null else shot?.base64Jpeg,
-                                stepHistory = historyLogs,
-                                conversationHistory = prefixCache.toConversationTurns(),
-                                turnIndex = turn,
-                                maxTurns = maxTurns,
-                                foregroundPackage = beforePkg,
-                                installedApps = if (includeApps) installedApps else emptyList(),
-                                closeUpMode = activeZoom != null,
-                                returnedFromZoom = returnedFromZoom,
-                                guardHint = listOfNotNull(guardHint, recalledFramesHint.takeIf { it.isNotBlank() }).joinToString("\n").ifBlank { null },
-                                memoryContext = memPrompt,
-                                visiblePageText = visiblePageText,
-                                profile = turnProfile,
-                                onStreamText = { partial ->
-                                    if (partial.isNotBlank()) callbacks.updateStatus(partial.take(44), isWorking = true)
-                                }
-                            )
-                        } ?: throw java.net.SocketTimeoutException("模型单轮响应超过 48 秒超时")
+                        result = coroutineScope {
+                            val planDeferred = async {
+                                withTimeoutOrNull(48_000L) {
+                                    aiClient.planStep(
+                                        userGoal = goal,
+                                        controls = lastNumberedControls,
+                                        screenshotBase64 = if (shot?.isLikelySecureBlack == true) null else shot?.base64Jpeg,
+                                        stepHistory = historyLogs,
+                                        conversationHistory = prefixCache.toConversationTurns(),
+                                        turnIndex = turn,
+                                        maxTurns = maxTurns,
+                                        foregroundPackage = beforePkg,
+                                        installedApps = if (includeApps) installedApps else emptyList(),
+                                        closeUpMode = activeZoom != null,
+                                        returnedFromZoom = returnedFromZoom,
+                                        guardHint = listOfNotNull(guardHint, recalledFramesHint.takeIf { it.isNotBlank() }).joinToString("\n").ifBlank { null },
+                                        memoryContext = memPrompt,
+                                        visiblePageText = visiblePageText,
+                                        profile = turnProfile,
+                                        onStreamText = { partial ->
+                                            if (partial.isNotBlank()) callbacks.updateStatus(partial.take(44), isWorking = true)
+                                        },
+                                        onStepPreview = { stepPreview ->
+                                            callbacks.updateStatus("⚡ 即将：${describeStep(stepPreview)}", isWorking = true)
+                                        }
+                                    )
+                                } ?: throw java.net.SocketTimeoutException("模型单轮响应超过 48 秒超时")
+                            }
+                            activePlanJob = planDeferred
+                            try {
+                                planDeferred.await()
+                            } finally {
+                                activePlanJob = null
+                            }
+                        }
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        // If canceled by mid-execution voice barge-in (not session stop), exit retry cleanly to re-plan!
+                        if (!pendingBargeInHint.isNullOrBlank() && sessionGuard.isCurrent(sessionId)) {
+                            result = AiPlanResult(spokenReply = "", steps = emptyList())
+                            break
+                        }
+                        throw ce
                     } catch (e: Throwable) {
                         lastErr = e
                         val msg = e.message.orEmpty()
@@ -714,9 +786,26 @@ class AgentOrchestrator(
                 )
             )
 
-            // Zero-token pre-execution Stale-Frame Guard: abort stale clicks if screen mutated while VLM was thinking!
-            val livePkgNow = acc.currentPackageName()
-            val liveUiFpNow = acc.fastUiFingerprint()
+            // Check if user barged in with a new voice directive while VLM was thinking!
+            val postThinkBargeIn = pendingBargeInHint
+            if (!postThinkBargeIn.isNullOrBlank()) {
+                pendingBargeInHint = null
+                pills.add(StepPillItem("语音打断转向", StepBadgeState.DONE))
+                historyLogs.add("barge_in_steer_turn_$turn")
+                taskMemory.recordTurn(turn, "barge_in_steer -> re-plan", beforePkg)
+                guardHint = postThinkBargeIn
+                cachedShot = null
+                cachedNumbered = null
+                cachedTier = null
+                prefixCache.appendCompletedTurn(turn, "T$turn pkg=$beforePkg", "barge_in_steer", 80, hadImage = false)
+                continue
+            }
+
+            // Zero-token pre-execution Stale-Frame Guard with Zero-IPC ScreenMutationTracker fast path!
+            val watcherSawMutation = acc.screenWatcher.mutationCountSince(thinkStartMs) > 0 ||
+                acc.screenWatcher.hasWindowOrPackageChangeSince(thinkStartMs, beforePkg)
+            val livePkgNow = if (watcherSawMutation) acc.currentPackageName() else beforePkg
+            val liveUiFpNow = if (watcherSawMutation) acc.fastUiFingerprint() else plannedUiFp
             val staleVerdict = app.opensky.core.StaleFrameGuard.check(
                 plannedPkg = beforePkg,
                 plannedUiFp = plannedUiFp,
