@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 540" width="1200" height="540">
+  <defs>
+    <linearGradient id="bg3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#060B16"/>
+      <stop offset="100%" stop-color="#0B1427"/>
+    </linearGradient>
+    <linearGradient id="bar3" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#818CF8"/>
+      <stop offset="50%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#4FE0B0"/>
+    </linearGradient>
+  </defs>
+
+  <style>
+    .font { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  </style>
+
+  <rect width="1200" height="540" rx="22" fill="url(#bg3)"/>
+  <ellipse cx="420" cy="360" rx="320" ry="120" fill="#38BDF8" opacity="0.05"/>
+
+  <!-- Header -->
+  <text x="36" y="46" class="font" fill="#F8FAFC" font-size="22" font-weight="700">✦ 全双工流式管线耗时对比：v2.8 串行重传 vs v3.0 并发折叠</text>
+  <text x="36" y="70" class="font" fill="#94A3B8" font-size="13">端到端首步落地耗时压缩 ~72% · 语音流量成本下降 80%+ · 中途打断 &lt;50ms 取消并保留 KV-Cache 前缀</text>
+  <rect x="36" y="82" width="1128" height="2" rx="1" fill="url(#bar3)" opacity="0.7"/>
+
+  <!-- Time Axis (0..4500ms mapped to x=220..1150, scale = 930/4500 = 0.2067 px/ms) -->
+  <g stroke="#1E293B" stroke-width="1" stroke-dasharray="4 4">
+    <line x1="220" y1="118" x2="220" y2="508"/>
+    <line x1="427" y1="118" x2="427" y2="508"/>
+    <line x1="633" y1="118" x2="633" y2="508"/>
+    <line x1="840" y1="118" x2="840" y2="508"/>
+    <line x1="1047" y1="118" x2="1047" y2="508"/>
+    <line x1="1150" y1="118" x2="1150" y2="508"/>
+  </g>
+  <g class="mono" fill="#64748B" font-size="12">
+    <text x="220" y="110" text-anchor="middle">0 ms</text>
+    <text x="427" y="110" text-anchor="middle">1000 ms</text>
+    <text x="633" y="110" text-anchor="middle">2000 ms</text>
+    <text x="840" y="110" text-anchor="middle">3000 ms</text>
+    <text x="1047" y="110" text-anchor="middle">4000 ms</text>
+    <text x="1150" y="110" text-anchor="middle">4500 ms</text>
+  </g>
+
+  <!-- v2.8 BLOCK -->
+  <rect x="32" y="128" width="1136" height="96" rx="14" fill="#160F16" stroke="#F43F5E" stroke-opacity="0.35"/>
+  <text x="48" y="158" class="font" fill="#FDA4AF" font-size="14" font-weight="700">v2.8 伪流式串行</text>
+  <text x="48" y="180" class="font" fill="#94A3B8" font-size="12">累计 WAV 重传 5.8×</text>
+  <text x="48" y="200" class="mono" fill="#F43F5E" font-size="12">总耗时 ~4,320 ms</text>
+
+  <!-- v2.8 bars -->
+  <rect x="220" y="142" width="268" height="34" rx="8" fill="#334155" stroke="#64748B"/>
+  <text x="354" y="164" text-anchor="middle" class="font" fill="#F1F5F9" font-size="12">说话 + 520ms 静音判定 (1300ms)</text>
+
+  <rect x="490" y="142" width="165" height="34" rx="8" fill="#3F1522" stroke="#F43F5E"/>
+  <text x="572" y="164" text-anchor="middle" class="font" fill="#FFE4E6" font-size="12">全量 WAV HTTP (800ms)</text>
+
+  <rect x="657" y="142" width="60" height="34" rx="8" fill="#332611" stroke="#F59E0B"/>
+  <text x="687" y="164" text-anchor="middle" class="font" fill="#FEF3C7" font-size="12">抓屏</text>
+
+  <rect x="719" y="142" width="310" height="34" rx="8" fill="#3F1522" stroke="#F43F5E"/>
+  <text x="874" y="164" text-anchor="middle" class="font" fill="#FFE4E6" font-size="12">无缓存 VLM + 等 SSE 整包结束 (1500ms)</text>
+
+  <rect x="1031" y="142" width="84" height="34" rx="8" fill="#14324A" stroke="#38BDF8"/>
+  <text x="1073" y="164" text-anchor="middle" class="font" fill="#E0F2FE" font-size="12">执行 #1</text>
+
+  <rect x="220" y="186" width="268" height="24" rx="6" fill="#2A121A" stroke="#F43F5E" stroke-dasharray="4 3" stroke-opacity="0.7"/>
+  <text x="354" y="202" text-anchor="middle" class="font" fill="#FDA4AF" font-size="11.5">每 640ms 重复上传全量音频，句尾直接 cancel 浪费</text>
+
+  <!-- v3.0 BLOCK -->
+  <rect x="32" y="242" width="1136" height="274" rx="14" fill="#0B1628" stroke="#38BDF8" stroke-opacity="0.4"/>
+  <text x="48" y="270" class="font" fill="#4FE0B0" font-size="14" font-weight="700">✦ v3.0 真全双工管线（5 泳道并发折叠）</text>
+  <rect x="870" y="252" width="280" height="26" rx="13" fill="#0F2C27" stroke="#4FE0B0" stroke-opacity="0.6"/>
+  <text x="1010" y="269" text-anchor="middle" class="mono" fill="#4FE0B0" font-size="12" font-weight="700">首步落地 ~1,180 ms (-72.7%)</text>
+
+  <!-- Lane 1: WSS ASR -->
+  <text x="48" y="314" class="font" fill="#E2E8F0" font-size="12.5" font-weight="600">1. WSS 流式 ASR</text>
+  <rect x="220" y="294" width="228" height="30" rx="8" fill="#1F1D48" stroke="#818CF8"/>
+  <text x="334" y="313" text-anchor="middle" class="font" fill="#E0E7FF" font-size="12">100ms PCM 推流 (1× 流量 · 无重传)</text>
+  <circle cx="265" cy="309" r="4.5" fill="#38BDF8"/>
+  <text x="265" y="288" text-anchor="middle" class="mono" fill="#7DD3FC" font-size="11">220ms 首字</text>
+
+  <!-- Lane 2: Speculative Early Action -->
+  <text x="48" y="362" class="font" fill="#E2E8F0" font-size="12.5" font-weight="600">2. 安全抢跑早行动</text>
+  <rect x="313" y="342" width="135" height="30" rx="8" fill="#0E2E2B" stroke="#4FE0B0"/>
+  <text x="380" y="361" text-anchor="middle" class="font" fill="#CCFBF1" font-size="12">OPEN_APP 重叠启动</text>
+
+  <!-- Lane 3: PrefixCache v3 + VLM SSE -->
+  <text x="48" y="410" class="font" fill="#E2E8F0" font-size="12.5" font-weight="600">3. 真 KV-Cache VLM</text>
+  <rect x="448" y="390" width="24" height="30" rx="6" fill="#1E293B" stroke="#60A5FA"/>
+  <rect x="476" y="390" width="174" height="30" rx="8" fill="#102B46" stroke="#38BDF8"/>
+  <text x="563" y="409" text-anchor="middle" class="font" fill="#E0F2FE" font-size="12">Append-Only SSE (840ms)</text>
+
+  <!-- Lane 4: StreamGuard Pipelined Step -->
+  <text x="48" y="458" class="font" fill="#E2E8F0" font-size="12.5" font-weight="600">4. StreamGuard 管线</text>
+  <rect x="562" y="438" width="130" height="30" rx="8" fill="#0E332C" stroke="#4FE0B0" stroke-width="1.6"/>
+  <text x="627" y="457" text-anchor="middle" class="font" fill="#A7F3D0" font-size="12" font-weight="600">边吐边点 Step #1</text>
+
+  <!-- Lane 5: Event-Driven Quiet Wait & Barge-In -->
+  <text x="48" y="500" class="font" fill="#E2E8F0" font-size="12.5" font-weight="600">5. 事件盯屏 / 打断</text>
+  <rect x="694" y="482" width="96" height="26" rx="7" fill="#19233D" stroke="#60A5FA"/>
+  <text x="742" y="499" text-anchor="middle" class="mono" fill="#93C5FD" font-size="11.5">waitForUiQuiet</text>
+
+  <!-- Callout Box: Mid-Stream Barge-In / Human Priority -->
+  <line x1="550" y1="382" x2="550" y2="474" stroke="#F59E0B" stroke-width="2" stroke-dasharray="4 3"/>
+  <rect x="740" y="330" width="408" height="126" rx="12" fill="#1D1814" stroke="#F59E0B" stroke-opacity="0.65"/>
+  <text x="758" y="356" class="font" fill="#FBBF24" font-size="13.5" font-weight="700">⚡ 全双工抢话 / 物理触控随时可插队</text>
+  <text x="758" y="380" class="font" fill="#E2E8F0" font-size="12">• 任一毫秒开口「等等，改成……」或手指触屏：</text>
+  <text x="758" y="401" class="font" fill="#CBD5E1" font-size="12">  1. &lt;50ms 取消在途 OkHttp SSE Call 与待执行队列；</text>
+  <text x="758" y="422" class="font" fill="#CBD5E1" font-size="12">  2. 补齐已执行步 + [INTERRUPTED_BY_USER] 保护前缀；</text>
+  <text x="758" y="443" class="font" fill="#4FE0B0" font-size="12">  3. 保留完整跨步记忆与 KV-Cache，无缝转向重规划。</text>
+</svg>

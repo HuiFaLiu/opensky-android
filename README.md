@@ -52,48 +52,9 @@ Opensky 浮光围绕 **4 条不可妥协的工程铁律**，重新定义原生�
 
 Opensky 采用严格的 **纯 JVM 核心层（`:core`，零 Android SDK 依赖）** 与 **原生安卓驱动/交互层（`:app`）** 双模块分层，确保核心状态机、前缀缓存、风控与对抗基准可在纯 JVM 毫秒级确定性验证。
 
-```mermaid
-flowchart TB
-    subgraph L_UI["交互与人机优先层 (:app · Pure Views + Compose Settings)"]
-        L1["L1 AmbientCanvasLayer<br/>外圈极光氛围光 · 指针环 · SoM 编号<br/>(优先 TYPE_ACCESSIBILITY_OVERLAY)"]
-        L2["L2 ControlAnchorLayer<br/>顶部挖孔灵动岛 · 65% 高度单手拇指胶囊"]
-        L3["L3 InteractiveSheetLayer<br/>底部互斥浮卡：流式字幕 / 时间轴 / 澄清 / 审批 / 摘要"]
-        HPA["HumanPriorityArbiter (< 50ms 让权)<br/>4 信号融合 · epochId 锁 · 0ms 安全全清窗"]
-    end
-
-    subgraph L_VOICE["全双工流式语音层 (:app)"]
-        HUB["AudioCaptureHub (全局单 AudioRecord 中枢)<br/>16kHz PCM16 · 抢麦自动重开 · 回声泄漏降级"]
-        VAD["本地端点检测<br/>Energy-ZCR (v2.9) / Silero VAD ONNX (v3.0)"]
-        ASR["StreamingAsrClient (纯 OkHttp WSS)<br/>DashScope fun-asr-realtime / OpenAI / 离线 SPI"]
-        VFR["VoiceFocusRouter + VoiceOutputManager<br/>里程碑播报 · 硬件 AEC 抢话 · ASK_USER 语音直答"]
-    end
-
-    subgraph L_CORE["纯 JVM 智能体内核 (:core · 零 Android 依赖)"]
-        PROTO["Protocol-First 路由器<br/>本地零 Token 直达 / 标准 Intent / 通用 MCP Client"]
-        CACHE["PrefixCacheSession v3 (真 KV-Cache)<br/>Append-Only 文本前缀 · 尾部瞬态图像槽 · 85%→50% 压缩"]
-        PIPE["StreamGuard (attempt, offset)<br/>安全流式管线化执行 · 截断无损提交"]
-        PERC["Hybrid Perception & Guards<br/>Tree Health Score · StaleFrameGuard · ActionGuard · RiskClassifier"]
-    end
-
-    subgraph L_SYS["原生 Android 驱动层 (:app)"]
-        ACC["OpenskyAccessibilityService<br/>API 34+ takeScreenshotOfWindow (零闪烁)<br/>ScreenMutationTracker · waitForUiQuiet · 3 级输入级联"]
-        B2["ActionBackend 抽象<br/>Tier 1 零 Root 无障碍 (默认) | Tier 2 可选 Shizuku"]
-        LIVE["系统实时动态同步<br/>Android 16 Notification.ProgressStyle / 小米超级岛"]
-    end
-
-    HUB --> VAD --> ASR --> VFR
-    VFR --> PROTO
-    HPA <--> L1
-    HPA <--> L2
-    HPA <--> L3
-    HPA -.->|瞬时取消/挂起| PIPE
-    PROTO -->|长尾复杂任务| CACHE --> PIPE
-    PERC <--> PIPE
-    PIPE --> B2 --> ACC
-    ACC -->|无障碍事件 & 零闪烁帧| PERC
-    ACC -->|人工触控信号| HPA
-    L2 <--> LIVE
-```
+<div align="center">
+  <img src="./docs/assets/diagram-architecture.svg" alt="Opensky 浮光 v3.0 四层全景架构图" width="100%" />
+</div>
 
 ---
 
@@ -114,27 +75,9 @@ flowchart TB
 
 ### 7 态人机协同状态机
 
-```mermaid
-stateDiagram-v2
-    [*] --> IDLE_ISLAND
-    IDLE_ISLAND --> LISTENING_STREAM: 点击胶囊 / 唤醒词 / 快捷磁贴
-    LISTENING_STREAM --> AGENT_ACTIVE: 指令确认 (或安全 OPEN_APP 抢跑)
-    LISTENING_STREAM --> IDLE_ISLAND: 取消 / 超时无语音
-
-    AGENT_ACTIVE --> HUMAN_YIELDED: 手指触控 / 音量下键 / 切出 App / FLAG_SECURE (< 50ms)
-    AGENT_ACTIVE --> NEED_INPUT_CLARIFY: 模型发起 ASK_USER 追问
-    AGENT_ACTIVE --> HIGH_RISK_APPROVAL: RiskClassifier 命中 PAY / DELETE / SEND
-    AGENT_ACTIVE --> COMPLETED_TOAST: 验证目标达成 (DONE)
-
-    NEED_INPUT_CLARIFY --> AGENT_ACTIVE: 语音直答 / 点击快捷选项 / 文字回复
-    HIGH_RISK_APPROVAL --> AGENT_ACTIVE: 明确授权 (PAY/DELETE 强制手动点击)
-    HIGH_RISK_APPROVAL --> IDLE_ISLAND: 拒绝 / 24s 超时 (超时绝不等于同意)
-
-    HUMAN_YIELDED --> AGENT_ACTIVE: 点击「继续」或说「浮光，继续」(注入重同步上下文)
-    HUMAN_YIELDED --> IDLE_ISLAND: 结束任务 / 挂起超时
-
-    COMPLETED_TOAST --> IDLE_ISLAND: 轻提示自动收起 (保留 10s 免唤醒追问窗)
-```
+<div align="center">
+  <img src="./docs/assets/diagram-state-machine.svg" alt="Opensky 浮光 v3.0 7 态人机优先状态机" width="100%" />
+</div>
 
 ---
 
@@ -142,37 +85,9 @@ stateDiagram-v2
 
 告别 `v2.8` 的「每 640ms 重传整段 WAV（5.8× 流量放大）」与「SSE 等整包结束才点第 1 步」，v3.0 将语音采集、增量转写、安全抢跑、真前缀缓存、流式管线化执行与事件驱动盯屏拉通为一条低延迟流水线：
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor User as 用户
-    participant Hub as AudioCaptureHub (单麦+AEC)
-    participant ASR as WSS 流式 ASR (100ms PCM)
-    participant Gate as StreamingIntentGate
-    participant Brain as PrefixCache v3 + VLM SSE
-    participant Pipe as StreamGuard 管线执行器
-    participant Phone as Android 无障碍 / 屏幕
-
-    User->>Hub: 开口说话「帮我打开高德地图查去机场…」
-    Hub->>ASR: 每 100ms 推 3200B PCM16 (1× 流量)
-    ASR-->>Gate: 220ms 实时增量字幕 (稳定+预测双色)
-    Gate->>Pipe: 命中安全可逆 OPEN_APP (否定前缀已过滤)
-    Pipe->>Phone: 并行提前启动高德地图 (与说话重叠省 ~1s)
-
-    User->>ASR: 说完句尾 (VAD 瞬时截断)
-    Brain->>Brain: 组装 Append-Only 文本前缀 + 尾部单帧图
-    Brain-->>Pipe: SSE 流式吐出第 1 步闭合 JSON (Risk=NONE)
-    Note over Pipe,Phone: 不等整包结束！校验 StaleFrameGuard + (attempt, offset)
-    Pipe->>Phone: 边生成边执行第 1 步，同时后台继续接收流式尾包
-    Phone-->>Pipe: AccessibilityEvent 驱动 waitForUiQuiet (零轮询)
-
-    alt 用户中途抢话「等等，改成去火车站」或手指触屏
-        User->>Hub: 语音打断 / 物理触控 (< 50ms)
-        Hub->>Brain: 立即 cancel() 在途 SSE Call
-        Brain->>Brain: 提交已执行步 + [INTERRUPTED_BY_USER] 保护 KV-Cache
-        Brain->>Pipe: 保留历史记忆，无缝转向重规划
-    end
-```
+<div align="center">
+  <img src="./docs/assets/diagram-streaming-pipeline.svg" alt="Opensky 浮光 v3.0 全双工流式管线耗时对比" width="100%" />
+</div>
 
 ### 核心引擎升级亮点（`v2.8 → v3.0.0`）
 

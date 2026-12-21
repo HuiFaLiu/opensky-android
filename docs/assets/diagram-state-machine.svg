@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" width="1200" height="560">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#060B16"/>
+      <stop offset="100%" stop-color="#0A1426"/>
+    </linearGradient>
+    <linearGradient id="bar2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#4FE0B0"/>
+    </linearGradient>
+    <linearGradient id="nodeDark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#14223B"/>
+      <stop offset="100%" stop-color="#0D1729"/>
+    </linearGradient>
+    <linearGradient id="nodeWarn" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2D2112"/>
+      <stop offset="100%" stop-color="#1B1510"/>
+    </linearGradient>
+    <linearGradient id="nodeErr" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2D151B"/>
+      <stop offset="100%" stop-color="#1A1015"/>
+    </linearGradient>
+    <marker id="mSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1.5 L9 5 L0 8.5 z" fill="#64748B"/>
+    </marker>
+    <marker id="mCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1.5 L9 5 L0 8.5 z" fill="#38BDF8"/>
+    </marker>
+    <marker id="mAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1.5 L9 5 L0 8.5 z" fill="#F59E0B"/>
+    </marker>
+    <marker id="mMint" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1.5 L9 5 L0 8.5 z" fill="#4FE0B0"/>
+    </marker>
+    <marker id="mRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1.5 L9 5 L0 8.5 z" fill="#F43F5E"/>
+    </marker>
+  </defs>
+
+  <style>
+    .font { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  </style>
+
+  <rect width="1200" height="560" rx="22" fill="url(#bg2)"/>
+  <ellipse cx="960" cy="280" rx="220" ry="130" fill="#F59E0B" opacity="0.06"/>
+  <ellipse cx="590" cy="280" rx="200" ry="110" fill="#38BDF8" opacity="0.06"/>
+
+  <!-- Header -->
+  <text x="36" y="46" class="font" fill="#F8FAFC" font-size="22" font-weight="700">✦ 7 态「人类操作永远优先」人机协同状态机</text>
+  <text x="36" y="70" class="font" fill="#94A3B8" font-size="13">Human-First Priority Arbiter · &lt;50ms Yield · 0ms Payment/Secure Full Clearance · Timer Expiry Never Equals Consent</text>
+  <rect x="36" y="82" width="1128" height="2" rx="1" fill="url(#bar2)" opacity="0.7"/>
+
+  <!-- TRANSITIONS -->
+  <!-- IDLE -> LISTENING -->
+  <path d="M276 164 L446 164" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#mCyan)"/>
+  <rect x="308" y="140" width="108" height="20" rx="10" fill="#0E1B30"/>
+  <text x="362" y="154" text-anchor="middle" class="font" fill="#7DD3FC" font-size="12">轻点 / 唤醒词</text>
+
+  <!-- LISTENING -> IDLE (cancel) -->
+  <path d="M446 184 L276 184" stroke="#64748B" stroke-width="1.5" stroke-dasharray="4 4" fill="none" marker-end="url(#mSlate)"/>
+  <text x="362" y="201" text-anchor="middle" class="font" fill="#64748B" font-size="11.5">取消 / 超时无语音</text>
+
+  <!-- LISTENING -> AGENT_ACTIVE -->
+  <path d="M580 218 L580 264" stroke="#38BDF8" stroke-width="2.2" fill="none" marker-end="url(#mCyan)"/>
+  <text x="592" y="246" class="font" fill="#94A3B8" font-size="12">指令确认 / 安全 OPEN_APP 抢跑</text>
+
+  <!-- AGENT_ACTIVE -> HUMAN_YIELDED -->
+  <path d="M724 300 L856 300" stroke="#F59E0B" stroke-width="2.8" fill="none" marker-end="url(#mAmber)"/>
+  <rect x="734" y="274" width="112" height="22" rx="11" fill="#2B1F0F" stroke="#F59E0B" stroke-opacity="0.5"/>
+  <text x="790" y="289" text-anchor="middle" class="font" fill="#FBBF24" font-size="12" font-weight="700">⚡ &lt;50ms 让权</text>
+
+  <!-- HUMAN_YIELDED -> AGENT_ACTIVE -->
+  <path d="M856 334 L724 334" stroke="#4FE0B0" stroke-width="2" stroke-dasharray="6 4" fill="none" marker-end="url(#mMint)"/>
+  <text x="790" y="354" text-anchor="middle" class="font" fill="#4FE0B0" font-size="12">点「继续」/ 说「浮光，继续」</text>
+
+  <!-- HUMAN_YIELDED -> IDLE (top arc) -->
+  <path d="M1010 260 L1010 116 L160 116 L160 124" stroke="#64748B" stroke-width="1.5" stroke-dasharray="5 4" fill="none" marker-end="url(#mSlate)"/>
+  <rect x="650" y="104" width="210" height="22" rx="11" fill="#0E1B30"/>
+  <text x="755" y="119" text-anchor="middle" class="font" fill="#94A3B8" font-size="12">结束任务 / 挂起超时回待命</text>
+
+  <!-- AGENT_ACTIVE -> COMPLETED_TOAST -->
+  <path d="M436 318 L276 318" stroke="#4FE0B0" stroke-width="2.2" fill="none" marker-end="url(#mMint)"/>
+  <text x="356" y="308" text-anchor="middle" class="font" fill="#4FE0B0" font-size="12" font-weight="600">验证目标达成 DONE</text>
+
+  <!-- COMPLETED_TOAST -> IDLE -->
+  <path d="M160 272 L160 220" stroke="#64748B" stroke-width="1.6" stroke-dasharray="4 4" fill="none" marker-end="url(#mSlate)"/>
+  <text x="172" y="250" class="font" fill="#94A3B8" font-size="12">轻提示自动收起</text>
+
+  <!-- AGENT_ACTIVE -> CLARIFY -->
+  <path d="M490 368 L390 434" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#mCyan)"/>
+  <text x="392" y="400" class="font" fill="#7DD3FC" font-size="12">ASK_USER</text>
+
+  <!-- CLARIFY -> AGENT_ACTIVE -->
+  <path d="M424 446 L522 370" stroke="#4FE0B0" stroke-width="1.8" stroke-dasharray="5 4" fill="none" marker-end="url(#mMint)"/>
+  <text x="488" y="424" class="font" fill="#4FE0B0" font-size="11.5">语音直答 / 点选项</text>
+
+  <!-- AGENT_ACTIVE -> HIGH_RISK -->
+  <path d="M640 368 L720 434" stroke="#F43F5E" stroke-width="2" fill="none" marker-end="url(#mRed)"/>
+  <text x="698" y="400" class="font" fill="#FDA4AF" font-size="12">PAY / DELETE / SEND</text>
+
+  <!-- HIGH_RISK -> AGENT_ACTIVE -->
+  <path d="M686 446 L612 370" stroke="#4FE0B0" stroke-width="1.8" stroke-dasharray="5 4" fill="none" marker-end="url(#mMint)"/>
+  <text x="606" y="424" class="font" fill="#4FE0B0" font-size="11.5">人工授权</text>
+
+  <!-- HIGH_RISK -> IDLE (bottom return) -->
+  <path d="M880 490 L1164 490 L1164 536 L96 536 L96 220" stroke="#F43F5E" stroke-width="1.4" stroke-dasharray="5 4" fill="none" marker-end="url(#mRed)" opacity="0.75"/>
+  <text x="580" y="528" text-anchor="middle" class="font" fill="#FDA4AF" font-size="11.5">用户拒绝 / 24s 超时自动取消（超时绝不等于同意）</text>
+
+  <!-- NODES -->
+  <!-- IDLE_ISLAND -->
+  <rect x="44" y="128" width="230" height="90" rx="16" fill="url(#nodeDark)" stroke="#475569" stroke-width="1.8"/>
+  <text x="159" y="158" text-anchor="middle" class="mono" fill="#F8FAFC" font-size="14" font-weight="700">IDLE_ISLAND</text>
+  <text x="159" y="180" text-anchor="middle" class="font" fill="#94A3B8" font-size="12">顶部挖孔灵动岛静默待命</text>
+  <text x="159" y="201" text-anchor="middle" class="mono" fill="#64748B" font-size="11">L2A Only · 0 Token</text>
+
+  <!-- LISTENING_STREAM -->
+  <rect x="448" y="128" width="264" height="90" rx="16" fill="url(#nodeDark)" stroke="#818CF8" stroke-width="2"/>
+  <text x="580" y="158" text-anchor="middle" class="mono" fill="#C7D2FE" font-size="14" font-weight="700">LISTENING_STREAM</text>
+  <text x="580" y="180" text-anchor="middle" class="font" fill="#E2E8F0" font-size="12">底部双色实时字幕 + 安全抢跑徽章</text>
+  <text x="580" y="201" text-anchor="middle" class="mono" fill="#818CF8" font-size="11">WSS 100ms PCM · TTFT ≤250ms</text>
+
+  <!-- AGENT_ACTIVE -->
+  <rect x="438" y="266" width="284" height="100" rx="16" fill="url(#nodeDark)" stroke="#38BDF8" stroke-width="2.5"/>
+  <text x="580" y="296" text-anchor="middle" class="mono" fill="#38BDF8" font-size="15" font-weight="700">✦ AGENT_ACTIVE</text>
+  <text x="580" y="319" text-anchor="middle" class="font" fill="#F1F5F9" font-size="12.5">极光外框 + 顶岛 + 右下 65% 拇指微胶囊</text>
+  <text x="580" y="344" text-anchor="middle" class="mono" fill="#7DD3FC" font-size="11.5">API 34+ 零闪烁抓屏 · StreamGuard 管线</text>
+
+  <!-- HUMAN_YIELDED -->
+  <rect x="858" y="262" width="304" height="108" rx="16" fill="url(#nodeWarn)" stroke="#F59E0B" stroke-width="2.5"/>
+  <text x="1010" y="292" text-anchor="middle" class="mono" fill="#FBBF24" font-size="15" font-weight="700">✋ HUMAN_YIELDED</text>
+  <text x="1010" y="315" text-anchor="middle" class="font" fill="#FEF3C7" font-size="12.5">手指触控 / 音量下键 / 切 App / FLAG_SECURE</text>
+  <text x="1010" y="336" text-anchor="middle" class="font" fill="#FCD34D" font-size="12">同步禁截屏 · 安全页 0ms 全清 L1+L2+L3</text>
+  <text x="1010" y="356" text-anchor="middle" class="mono" fill="#F59E0B" font-size="11">OBSCURED == 0 &amp;&amp; PARTIALLY_OBSCURED == 0</text>
+
+  <!-- COMPLETED_TOAST -->
+  <rect x="44" y="274" width="230" height="90" rx="16" fill="url(#nodeDark)" stroke="#4FE0B0" stroke-width="2"/>
+  <text x="159" y="304" text-anchor="middle" class="mono" fill="#4FE0B0" font-size="14" font-weight="700">COMPLETED_TOAST</text>
+  <text x="159" y="326" text-anchor="middle" class="font" fill="#E2E8F0" font-size="12">非侵入轻提示 + 10s 免唤醒追问窗</text>
+  <text x="159" y="347" text-anchor="middle" class="mono" fill="#4FE0B0" font-size="11">不打断当前应用阅读</text>
+
+  <!-- NEED_INPUT_CLARIFY -->
+  <rect x="190" y="434" width="270" height="82" rx="14" fill="url(#nodeDark)" stroke="#38BDF8" stroke-width="1.8"/>
+  <text x="325" y="462" text-anchor="middle" class="mono" fill="#7DD3FC" font-size="13.5" font-weight="700">NEED_INPUT_CLARIFY</text>
+  <text x="325" y="483" text-anchor="middle" class="font" fill="#CBD5E1" font-size="12">VoiceFocus 语音直答 + 快捷选项芯片</text>
+  <text x="325" y="502" text-anchor="middle" class="mono" fill="#38BDF8" font-size="11">拒绝被 Barge-In 误吞</text>
+
+  <!-- HIGH_RISK_APPROVAL -->
+  <rect x="612" y="434" width="290" height="82" rx="14" fill="url(#nodeErr)" stroke="#F43F5E" stroke-width="1.8"/>
+  <text x="757" y="462" text-anchor="middle" class="mono" fill="#FDA4AF" font-size="13.5" font-weight="700">HIGH_RISK_APPROVAL</text>
+  <text x="757" y="483" text-anchor="middle" class="font" fill="#FFE4E6" font-size="12">7 级风控审批 · PAY / DELETE 强制手点</text>
+  <text x="757" y="502" text-anchor="middle" class="mono" fill="#F43F5E" font-size="11">允许随时语音「取消」</text>
+</svg>
