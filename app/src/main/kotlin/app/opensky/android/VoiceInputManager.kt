@@ -158,7 +158,7 @@ class VoiceInputManager(
                 val silenceStopFrames = 38 // ~760ms trailing silence after speech
 
                 while (isActive && listening.get() && !manualStopRequested.get() && totalFrames < maxFrames) {
-                    val read = rec?.read(frameBytes, 0, frameBytes.size) ?: -1
+                    val read = rec.read(frameBytes, 0, frameBytes.size)
                     if (read <= 0) {
                         if (read < 0) break
                         continue
@@ -234,9 +234,11 @@ class VoiceInputManager(
                     onPartial("正在转写...")
                 }
 
+                val client = aiClient ?: return@launch
                 val wavBytes = encodePcm16ToWav(rawPcm, sampleRate)
-                val transcript = aiClient!!.transcribeAudioWav(wavBytes).trim()
+                val transcript = client.transcribeAudioWav(wavBytes).trim()
                 withContext(Dispatchers.Main) {
+                    if (destroyed) return@withContext
                     if (transcript.isNotEmpty()) {
                         onPartial(transcript)
                         onStatus("识别成功")
@@ -247,11 +249,15 @@ class VoiceInputManager(
                     }
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
-                runCatching { rec?.stop(); rec?.release() }
                 throw ce
             } catch (t: Throwable) {
-                runCatching { rec?.stop(); rec?.release() }
                 finishRecordingWithError("错误：语音识别失败（${t.message ?: "请检查网络或 API Key"}）")
+            } finally {
+                runCatching { rec?.stop() }
+                runCatching { rec?.release() }
+                rec = null
+                listening.set(false)
+                usingCloudRecorder = false
             }
         }
     }
@@ -530,7 +536,7 @@ class VoiceInputManager(
                         } else {
                             // User only called wake word ("浮光") -> switch into active listening for command!
                             standbyActive.set(false)
-                            runCatching { rec?.stop(); rec?.release() }
+                            runCatching { rec?.stop() }; runCatching { rec?.release() }
                             rec = null
                             withContext(Dispatchers.Main) {
                                 onStatus("我在听，请说指令...")

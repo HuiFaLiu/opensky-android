@@ -27,6 +27,33 @@ class VoiceOutputManager(context: Context) {
         return lastSpeechEndMs > 0L && elapsed in 0L..cooldownMs
     }
 
+    private fun configureEngine(engine: TextToSpeech) {
+        runCatching {
+            engine.setSpeechRate(1.08f)
+            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    speaking = true
+                }
+
+                override fun onDone(utteranceId: String?) {
+                    speaking = false
+                    lastSpeechEndMs = System.currentTimeMillis()
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    speaking = false
+                    lastSpeechEndMs = System.currentTimeMillis()
+                }
+
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    speaking = false
+                    lastSpeechEndMs = System.currentTimeMillis()
+                }
+            })
+        }
+    }
+
     private fun ensureInitAndSpeak(text: String) {
         synchronized(this) {
             if (shutDown) return
@@ -38,12 +65,15 @@ class VoiceOutputManager(context: Context) {
             pendingText = text
         }
         runCatching {
+            var createdEngine: TextToSpeech? = null
+            var callbackEngineReady = false
             val engine = TextToSpeech(appContext) { status ->
                 val toSpeak: String?
                 synchronized(this) {
                     initializing = false
+                    val activeEngine = tts ?: createdEngine
                     if (shutDown) {
-                        runCatching { tts?.stop(); tts?.shutdown() }
+                        runCatching { activeEngine?.stop(); activeEngine?.shutdown() }
                         tts = null
                         ready = false
                         pendingText = null
@@ -51,34 +81,15 @@ class VoiceOutputManager(context: Context) {
                     }
                     ready = (status == TextToSpeech.SUCCESS)
                     if (ready) {
-                        runCatching {
-                            tts?.setSpeechRate(1.08f)
-                            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                                override fun onStart(utteranceId: String?) {
-                                    speaking = true
-                                }
-
-                                override fun onDone(utteranceId: String?) {
-                                    speaking = false
-                                    lastSpeechEndMs = System.currentTimeMillis()
-                                }
-
-                                @Deprecated("Deprecated in Java")
-                                override fun onError(utteranceId: String?) {
-                                    speaking = false
-                                    lastSpeechEndMs = System.currentTimeMillis()
-                                }
-
-                                override fun onError(utteranceId: String?, errorCode: Int) {
-                                    speaking = false
-                                    lastSpeechEndMs = System.currentTimeMillis()
-                                }
-                            })
+                        if (activeEngine != null) {
+                            configureEngine(activeEngine)
+                        } else {
+                            callbackEngineReady = true
                         }
                         toSpeak = pendingText
                         pendingText = null
                     } else {
-                        runCatching { tts?.shutdown() }
+                        runCatching { activeEngine?.shutdown() }
                         tts = null
                         pendingText = null
                         toSpeak = null
@@ -86,13 +97,22 @@ class VoiceOutputManager(context: Context) {
                 }
                 if (toSpeak != null) speakNow(toSpeak)
             }
-            synchronized(this) {
+            val deferredSpeak: String? = synchronized(this) {
+                createdEngine = engine
                 if (shutDown) {
                     runCatching { engine.shutdown() }
+                    null
                 } else {
                     tts = engine
+                    if (callbackEngineReady && ready) {
+                        configureEngine(engine)
+                        val p = pendingText
+                        pendingText = null
+                        p
+                    } else null
                 }
             }
+            if (deferredSpeak != null) speakNow(deferredSpeak)
         }.onFailure {
             synchronized(this) {
                 initializing = false
@@ -101,7 +121,7 @@ class VoiceOutputManager(context: Context) {
         }
     }
 
-    private fun trimToSentence(clean: String, maxLen: Int = 180): String {
+    internal fun trimToSentence(clean: String, maxLen: Int = 180): String {
         if (clean.length <= maxLen) return clean
         val slice = clean.take(maxLen)
         val lastPunct = slice.lastIndexOfAny(charArrayOf('。', '！', '？', '.', '!', '?', '；', ';'))
@@ -114,14 +134,19 @@ class VoiceOutputManager(context: Context) {
             val hasCjk = clean.any { it.code in 0x4E00..0x9FFF }
             engine.language = if (hasCjk) Locale.CHINA else Locale.US
             speaking = true
-            engine.speak(
+            val ret = engine.speak(
                 trimToSentence(clean, 180),
                 TextToSpeech.QUEUE_FLUSH,
                 null,
                 "opensky_${System.currentTimeMillis()}"
             )
+            if (ret != TextToSpeech.SUCCESS) {
+                speaking = false
+                lastSpeechEndMs = System.currentTimeMillis()
+            }
         }.onFailure {
             speaking = false
+            lastSpeechEndMs = System.currentTimeMillis()
         }
     }
 

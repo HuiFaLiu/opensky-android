@@ -126,6 +126,8 @@ class OverlayService : Service(), OverlayCallbacks {
     private var floatingResultView: LinearLayout? = null
     private var floatingResultJob: Job? = null
     private var stepTimelineView: LinearLayout? = null
+    private var stepTimelineBadge: TextView? = null
+    private var stepTimelineListCol: LinearLayout? = null
     private val liveStepHistory = mutableListOf<StepPillItem>()
     private var liveCurrentStep = 0
     private var liveTotalSteps = 0
@@ -1466,51 +1468,18 @@ class OverlayService : Service(), OverlayCallbacks {
     private fun dismissStepTimelineDrawer() {
         stepTimelineView?.let { v -> runCatching { wm.removeView(v) } }
         stepTimelineView = null
+        stepTimelineBadge = null
+        stepTimelineListCol = null
     }
 
-    private fun renderStepTimelineDrawer() {
-        val spec = buildIslandSpec(islandState)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpf(20f)
-                setColor(0xF50B0F18.toInt())
-                setStroke(dp(1.2f), 0xAA38BDF8.toInt())
-            }
-            setPadding(dp(14f), dp(12f), dp(14f), dp(10f))
-            elevation = dpf(16f)
-        }
-
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val titleTv = TextView(this).apply {
-            text = "✦ 浮光任务进度"
-            textSize = 13.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val stepBadge = TextView(this).apply {
-            val tTag = tierTagFor(liveTier)
-            val suffix = if (tTag.isNotEmpty()) " · $tTag" else ""
-            text = (if (liveTotalSteps > 0) "第 $liveCurrentStep/$liveTotalSteps 步" else "执行中") + suffix
-            textSize = 11.5f
-            setTextColor(if (liveTier == PerceptionTier.RECOVERY) OpenskyTokens.INT_WARN else OpenskyTokens.INT_ICE)
-        }
-        header.addView(titleTv)
-        header.addView(stepBadge)
-        root.addView(header)
-
-        val scroll = android.widget.ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8f) }
-        }
-        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun updateStepTimelineContent() {
+        val badge = stepTimelineBadge ?: return
+        val listCol = stepTimelineListCol ?: return
+        val tTag = tierTagFor(liveTier)
+        val suffix = if (tTag.isNotEmpty()) " · $tTag" else ""
+        badge.text = (if (liveTotalSteps > 0) "第 $liveCurrentStep/$liveTotalSteps 步" else "执行中") + suffix
+        badge.setTextColor(if (liveTier == PerceptionTier.RECOVERY) OpenskyTokens.INT_WARN else OpenskyTokens.INT_ICE)
+        listCol.removeAllViews()
         val items = if (liveStepHistory.isNotEmpty()) liveStepHistory.toList()
         else listOf(StepPillItem(islandTextView?.text?.toString()?.ifBlank { "正在观察并规划..." } ?: "正在观察并规划...", StepBadgeState.RUNNING))
         for (item in items.takeLast(8)) {
@@ -1530,6 +1499,49 @@ class OverlayService : Service(), OverlayCallbacks {
             }
             listCol.addView(row)
         }
+    }
+
+    private fun renderStepTimelineDrawer() {
+        if (stepTimelineView != null && stepTimelineBadge != null && stepTimelineListCol != null) {
+            updateStepTimelineContent()
+            return
+        }
+        val spec = buildIslandSpec(islandState)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = glassSurface(20f, 0xAA38BDF8.toInt())
+            setPadding(dp(14f), dp(12f), dp(14f), dp(10f))
+            elevation = dpf(16f)
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleTv = TextView(this).apply {
+            text = "✦ 浮光任务进度"
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val stepBadge = TextView(this).apply {
+            textSize = 11.5f
+        }
+        stepTimelineBadge = stepBadge
+        header.addView(titleTv)
+        header.addView(stepBadge)
+        root.addView(header)
+
+        val scroll = android.widget.ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8f) }
+        }
+        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        stepTimelineListCol = listCol
+        updateStepTimelineContent()
         scroll.addView(listCol)
         root.addView(scroll)
 
@@ -1589,7 +1601,6 @@ class OverlayService : Service(), OverlayCallbacks {
             }
         }
 
-        dismissStepTimelineDrawer()
         runCatching {
             wm.addView(root, lp)
             stepTimelineView = root
@@ -1605,16 +1616,35 @@ class OverlayService : Service(), OverlayCallbacks {
         floatingResultView = null
     }
 
+    private fun scheduleFloatingResultAutoDismiss(delayMs: Long) {
+        floatingResultJob?.cancel()
+        floatingResultJob = scope.launch {
+            delay(delayMs)
+            dismissFloatingResultCard()
+        }
+    }
+
     private fun showFloatingResultCard(card: ResponseCardState, autoDismissMs: Long = 16000L) {
         dismissFloatingResultCard()
-        val rootCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpf(20f)
-                setColor(0xF2121826.toInt())
-                setStroke(dp(1.2f), if (card.isError) OpenskyTokens.INT_STOP else 0xAA38BDF8.toInt())
+        val rootCard = object : LinearLayout(this) {
+            override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> floatingResultJob?.cancel()
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> scheduleFloatingResultAutoDismiss(8000L)
+                }
+                return super.onInterceptTouchEvent(ev)
             }
+
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                    dismissFloatingResultCard()
+                    return true
+                }
+                return super.onTouchEvent(event)
+            }
+        }.apply {
+            orientation = LinearLayout.VERTICAL
+            background = glassSurface(20f, if (card.isError) OpenskyTokens.INT_STOP else 0xAA38BDF8.toInt())
             setPadding(dp(16f), dp(14f), dp(16f), dp(12f))
             elevation = dpf(16f)
         }
@@ -1724,10 +1754,7 @@ class OverlayService : Service(), OverlayCallbacks {
             floatingResultView = rootCard
         }
 
-        floatingResultJob = scope.launch {
-            delay(autoDismissMs)
-            dismissFloatingResultCard()
-        }
+        scheduleFloatingResultAutoDismiss(autoDismissMs)
     }
 
     override fun updateLiveVisual(active: Boolean) {
@@ -1964,7 +1991,17 @@ class OverlayService : Service(), OverlayCallbacks {
         return withTimeoutOrNull(clampedTimeout) {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine<String?> { cont ->
-                    val card = LinearLayout(this@OverlayService).apply {
+                    dismissStepTimelineDrawer()
+                    var cancelAction: (() -> Unit)? = null
+                    val card = object : LinearLayout(this@OverlayService) {
+                        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                            if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                                cancelAction?.invoke()
+                                return true
+                            }
+                            return super.dispatchKeyEvent(event)
+                        }
+                    }.apply {
                         orientation = LinearLayout.VERTICAL
                         setPadding(dp(20f), dp(18f), dp(20f), dp(16f))
                         background = glassSurface(24f, OpenskyTokens.INT_ICE)
@@ -2099,18 +2136,31 @@ class OverlayService : Service(), OverlayCallbacks {
                         ).apply { marginEnd = dp(10f) }
                         setOnClickListener { dismissWith(null) }
                     })
-                    buttons.addView(TextView(this@OverlayService).apply {
+                    cancelAction = { dismissWith(null) }
+                    val sendBtn = TextView(this@OverlayService).apply {
                         text = "继续"
                         textSize = 14f
                         typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(OpenskyTokens.INT_ON_LIGHT)
+                        setTextColor(OpenskyTokens.INT_TEXT_HINT)
                         setPadding(dp(22f), dp(10f), dp(22f), dp(10f))
-                        background = pillBg(Color.WHITE, 999f)
+                        background = pillBg(OpenskyTokens.INT_FILL, 999f)
+                        isEnabled = false
                         setOnClickListener {
                             val txt = replyField.text?.toString()?.trim().orEmpty()
                             if (txt.isNotEmpty()) dismissWith(txt)
                         }
+                    }
+                    replyField.addTextChangedListener(object : TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                            val ready = !s.isNullOrBlank()
+                            sendBtn.isEnabled = ready
+                            sendBtn.background = pillBg(if (ready) Color.WHITE else OpenskyTokens.INT_FILL, 999f)
+                            sendBtn.setTextColor(if (ready) OpenskyTokens.INT_ON_LIGHT else OpenskyTokens.INT_TEXT_HINT)
+                        }
+                        override fun afterTextChanged(s: Editable?) {}
                     })
+                    buttons.addView(sendBtn)
                     card.addView(buttons)
 
                     val params = WindowManager.LayoutParams(
@@ -2121,7 +2171,7 @@ class OverlayService : Service(), OverlayCallbacks {
                         PixelFormat.TRANSLUCENT
                     ).apply {
                         gravity = Gravity.CENTER
-                        softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                        softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
                     }
 
                     clarifyView?.let { runCatching { wm.removeView(it) } }

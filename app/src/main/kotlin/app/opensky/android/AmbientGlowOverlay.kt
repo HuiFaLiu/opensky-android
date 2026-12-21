@@ -2,7 +2,6 @@ package app.opensky.android
 
 import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
@@ -22,18 +21,18 @@ import android.view.animation.LinearInterpolator
 import kotlin.math.sin
 
 /**
- * Full-screen outer-edge ambient glow overlay ("手机最外圈氛围光") inspired by
- * Xiaomi Super XiaoAi / Apple Intelligence / Google Gemini.
+ * Full-screen outer-edge ambient glow overlay ("手机最外圈氛围光") — v2.6.0 GPU-friendly edition.
  *
- * - 100% touch pass-through (FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE).
- * - Hugs exact physical screen bezel including cutout & nav bar (LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS + fitInsetsTypes = 0).
- * - Reads real hardware display corner radii via Display/WindowInsets.getRoundedCorner (API 31+).
- * - Pauses animator & hides instantly during VLM screenshot captures so 0 ghost frames leak.
+ * - Replaces heavy full-screen BlurMaskFilter with 4 concentric alpha-layered strokes for smooth GPU rendering.
+ * - Supports semantic GlowMood palettes (WORKING / WAITING_CONFIRM / SUCCESS / ERROR).
+ * - 100% touch pass-through & instant capture-hide (0 animation delay) so 0 ghost frames leak into screenshots.
  */
 class AmbientGlowOverlay(
     private val context: Context,
     private val windowManager: WindowManager
 ) {
+    enum class GlowMood { WORKING, WAITING_CONFIRM, SUCCESS, ERROR }
+
     private var glowView: EdgeGlowView? = null
     private var attached = false
     private var activeRequested = false
@@ -41,19 +40,24 @@ class AmbientGlowOverlay(
 
     fun isVisibleForCapture(): Boolean = attached && activeRequested && glowView?.visibility == View.VISIBLE
 
-    fun show() {
+    fun show(mood: GlowMood = GlowMood.WORKING) {
         activeRequested = true
         ensureAttached()
         val view = glowView ?: return
+        view.setMood(mood)
         if (!tempHiddenForCapture) {
+            view.animate().cancel()
             view.visibility = View.VISIBLE
+            view.alpha = 0f
             view.startFlow()
+            view.animate().alpha(1f).setDuration(180L).start()
         }
     }
 
     fun hide() {
         activeRequested = false
         val view = glowView ?: return
+        view.animate().cancel()
         view.stopFlow()
         view.visibility = View.GONE
     }
@@ -61,10 +65,12 @@ class AmbientGlowOverlay(
     fun setTemporarilyHiddenForCapture(hidden: Boolean) {
         tempHiddenForCapture = hidden
         val view = glowView ?: return
+        view.animate().cancel()
         if (hidden) {
             view.pauseFlow()
             view.visibility = View.INVISIBLE
         } else if (activeRequested) {
+            view.alpha = 1f
             view.visibility = View.VISIBLE
             view.startFlow()
         }
@@ -73,6 +79,7 @@ class AmbientGlowOverlay(
     fun destroy() {
         activeRequested = false
         val view = glowView ?: return
+        view.animate().cancel()
         view.stopFlow()
         if (attached) {
             runCatching { windowManager.removeView(view) }
@@ -125,32 +132,49 @@ class AmbientGlowOverlay(
         private var cornerRadii = FloatArray(8) { 42f * density }
         private var phaseDeg = 0f
         private var pulsePhase = 0f
+        private var currentMood = GlowMood.WORKING
 
-        private val colors = intArrayOf(
-            Color.parseColor("#38BDF8"), // Sky Cyan
-            Color.parseColor("#818CF8"), // Indigo
-            Color.parseColor("#C084FC"), // Violet
-            Color.parseColor("#F472B6"), // Rose Glow
-            Color.parseColor("#60A5FA"), // Azure
-            Color.parseColor("#2DD4BF"), // Teal Aurora
-            Color.parseColor("#38BDF8")  // Seamless wrap
+        private val workingColors = intArrayOf(
+            Color.parseColor("#38BDF8"),
+            Color.parseColor("#818CF8"),
+            Color.parseColor("#C084FC"),
+            Color.parseColor("#F472B6"),
+            Color.parseColor("#60A5FA"),
+            Color.parseColor("#2DD4BF"),
+            Color.parseColor("#38BDF8")
+        )
+        private val confirmColors = intArrayOf(
+            Color.parseColor("#FFC861"),
+            Color.parseColor("#66D7FF"),
+            Color.parseColor("#F59E0B"),
+            Color.parseColor("#38BDF8"),
+            Color.parseColor("#FFC861")
+        )
+        private val successColors = intArrayOf(
+            Color.parseColor("#4FE0B0"),
+            Color.parseColor("#2DD4BF"),
+            Color.parseColor("#38BDF8"),
+            Color.parseColor("#4FE0B0")
+        )
+        private val errorColors = intArrayOf(
+            Color.parseColor("#FF8D85"),
+            Color.parseColor("#F43F5E"),
+            Color.parseColor("#FB923C"),
+            Color.parseColor("#FF8D85")
         )
 
-        private val outerHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 18f * density
-            maskFilter = BlurMaskFilter(14f * density, BlurMaskFilter.Blur.NORMAL)
-        }
-
-        private val midGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 7.5f * density
-            maskFilter = BlurMaskFilter(5f * density, BlurMaskFilter.Blur.NORMAL)
-        }
-
-        private val crispRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 2.4f * density
+        // 4 concentric alpha-layered strokes — smooth hardware-accelerated rendering without BlurMaskFilter overhead
+        private val layerSpecs = listOf(
+            Pair(22f * density, 28),
+            Pair(13f * density, 62),
+            Pair(6.5f * density, 128),
+            Pair(2.4f * density, 235)
+        )
+        private val layerPaints = layerSpecs.map { (sw, _) ->
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = sw
+            }
         }
 
         private val animator = ValueAnimator.ofFloat(0f, 360f).apply {
@@ -166,6 +190,28 @@ class AmbientGlowOverlay(
 
         init {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+
+        fun setMood(mood: GlowMood) {
+            if (currentMood == mood && sweepShader != null) return
+            currentMood = mood
+            if (width > 0 && height > 0) {
+                rebuildShader(width, height)
+                invalidate()
+            }
+        }
+
+        private fun activeColors(): IntArray = when (currentMood) {
+            GlowMood.WORKING -> workingColors
+            GlowMood.WAITING_CONFIRM -> confirmColors
+            GlowMood.SUCCESS -> successColors
+            GlowMood.ERROR -> errorColors
+        }
+
+        private fun rebuildShader(w: Int, h: Int) {
+            val shader = SweepGradient(w / 2f, h / 2f, activeColors(), null)
+            sweepShader = shader
+            layerPaints.forEach { it.shader = shader }
         }
 
         fun startFlow() {
@@ -195,10 +241,7 @@ class AmbientGlowOverlay(
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             super.onSizeChanged(w, h, oldw, oldh)
             if (w <= 0 || h <= 0) return
-            sweepShader = SweepGradient(w / 2f, h / 2f, colors, null)
-            outerHaloPaint.shader = sweepShader
-            midGlowPaint.shader = sweepShader
-            crispRimPaint.shader = sweepShader
+            rebuildShader(w, h)
             updateHardwareCorners(rootWindowInsets)
             rebuildPath(w, h)
         }
@@ -234,17 +277,17 @@ class AmbientGlowOverlay(
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val shader = sweepShader ?: return
+            if (width <= 0 || height <= 0) return
+
             gradientMatrix.setRotate(phaseDeg, width / 2f, height / 2f)
             shader.setLocalMatrix(gradientMatrix)
 
-            val breath = 0.84f + 0.16f * sin(pulsePhase.toDouble()).toFloat()
-            outerHaloPaint.alpha = (115 * breath).toInt().coerceIn(40, 160)
-            midGlowPaint.alpha = (185 * breath).toInt().coerceIn(80, 220)
-            crispRimPaint.alpha = (230 * breath).toInt().coerceIn(130, 255)
-
-            canvas.drawPath(borderPath, outerHaloPaint)
-            canvas.drawPath(borderPath, midGlowPaint)
-            canvas.drawPath(borderPath, crispRimPaint)
+            val breath = 0.80f + 0.20f * sin(pulsePhase.toDouble()).toFloat()
+            layerPaints.forEachIndexed { idx, paint ->
+                val baseAlpha = layerSpecs[idx].second
+                paint.alpha = (baseAlpha * breath).toInt().coerceIn(0, 255)
+                canvas.drawPath(borderPath, paint)
+            }
         }
     }
 }

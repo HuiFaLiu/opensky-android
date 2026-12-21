@@ -174,7 +174,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
         val wm = runCatching { getSystemService(Context.WINDOW_SERVICE) as WindowManager }.getOrNull()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
             runCatching {
-                val b = wm.currentWindowMetrics.bounds
+                val b = wm.maximumWindowMetrics.bounds
                 if (b.width() > 0 && b.height() > 0) return b.width() to b.height()
             }
         } else if (wm != null) {
@@ -222,28 +222,40 @@ class OpenskyAccessibilityService : AccessibilityService() {
      * Ultra-fast (~5ms) UI tree fingerprint for smart settle detection without taking a screenshot.
      */
     fun fastUiFingerprint(): Long {
-        val roots = orderedInteractiveRoots()
-        val root = roots.firstOrNull() ?: rootInActiveWindow ?: return 0L
-        var h = (root.packageName?.toString()?.hashCode()?.toLong() ?: 0L) * 31L + roots.size * 97L
+        val roots = orderedInteractiveRoots().take(2)
+        if (roots.isEmpty()) {
+            val fallback = rootInActiveWindow ?: return 0L
+            return (fallback.packageName?.toString()?.hashCode()?.toLong() ?: 0L) * 31L
+        }
+        var h = (roots.first().packageName?.toString()?.hashCode()?.toLong() ?: 0L) * 31L + roots.size * 97L
         var visited = 0
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > 8 || visited >= 48) return
+            if (node == null || depth > 14 || visited >= 96) return
             visited++
             val t = node.text?.toString()
             val d = node.contentDescription?.toString()
-            if (!t.isNullOrEmpty() || !d.isNullOrEmpty() || node.isClickable || node.isEditable) {
+            if (!t.isNullOrEmpty() || !d.isNullOrEmpty() || node.isClickable || node.isEditable || node.isCheckable) {
                 val r = Rect()
                 node.getBoundsInScreen(r)
-                h = h * 31L + (t?.hashCode() ?: 0)
-                h = h * 31L + (d?.hashCode() ?: 0)
+                val stateBits = (if (node.isChecked) 1 else 0) or
+                    (if (node.isSelected) 2 else 0) or
+                    (if (node.isEnabled) 4 else 0) or
+                    (if (node.isFocused) 8 else 0)
+                val tBrief = if (t != null && t.length > 24) t.take(12) + t.takeLast(12) else t
+                h = h * 31L + (tBrief?.hashCode() ?: 0)
+                h = h * 31L + (d?.take(24)?.hashCode() ?: 0)
+                h = h * 31L + stateBits * 131L
                 h = h * 31L + (r.left / 16) + (r.top / 16) * 7 + (r.right / 16) * 13 + (r.bottom / 16) * 17
             }
             for (i in 0 until node.childCount) {
-                if (visited >= 48) break
+                if (visited >= 96) break
                 walk(node.getChild(i), depth + 1)
             }
         }
-        walk(root, 0)
+        for (r in roots) {
+            if (visited >= 96) break
+            walk(r, 0)
+        }
         return h
     }
 
@@ -379,12 +391,16 @@ class OpenskyAccessibilityService : AccessibilityService() {
         return parts.joinToString(" ").take(96)
     }
 
-    fun captureControls(namedSearch: Boolean = false, maxNodesOverride: Int? = null): List<NormalizedControl> {
+    fun captureControls(
+        namedSearch: Boolean = false,
+        maxNodesOverride: Int? = null,
+        updateTierSignals: Boolean = true
+    ): List<NormalizedControl> {
         val localNodes = HashMap<String, AccessibilityNodeInfo>(128)
         nodeSeq.set(0)
         val (sw, sh) = screenSize()
         val raw = mutableListOf<RawControl>()
-        val seenKeys = HashSet<String>()
+        val seenKeyIdx = HashMap<String, Int>(128)
         val maxNodes = maxNodesOverride ?: if (namedSearch) 420 else 160
         val ownPkg = packageName
 
@@ -432,20 +448,37 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 node.getBoundsInScreen(rect)
                 if (rect.width() >= 4 && rect.height() >= 4 && rect.right > 0 && rect.bottom > 0 && rect.left < sw && rect.top < sh) {
                     val dedupeKey = "${ownLabel.lowercase()}|${(rect.centerX() / 48)}|${(rect.centerY() / 48)}"
-                    if (seenKeys.add(dedupeKey)) {
-                    val id = "n_${nodeSeq.incrementAndGet()}"
-                    localNodes[id] = node
-                    raw += RawControl(
-                        id = id,
-                        role = role,
-                        name = ownLabel,
-                        left = rect.left,
-                        top = rect.top,
-                        right = rect.right,
-                        bottom = rect.bottom,
-                        clickable = isClickable || isEditable,
-                        checked = if (isCheckable) node.isChecked else null
-                    )
+                    val prevIdx = seenKeyIdx[dedupeKey]
+                    val shouldReplace = if (prevIdx != null) {
+                        val prev = raw[prevIdx]
+                        val prevArea = (prev.right - prev.left).toLong() * (prev.bottom - prev.top).toLong()
+                        val newArea = rect.width().toLong() * rect.height().toLong()
+                        (prev.role == "container" && role != "container") ||
+                            (prev.role == role && newArea < prevArea)
+                    } else false
+                    if (prevIdx == null || shouldReplace) {
+                        val id = "n_${nodeSeq.incrementAndGet()}"
+                        localNodes[id] = node
+                        val item = RawControl(
+                            id = id,
+                            role = role,
+                            name = ownLabel,
+                            left = rect.left,
+                            top = rect.top,
+                            right = rect.right,
+                            bottom = rect.bottom,
+                            clickable = isClickable || isEditable,
+                            checked = if (isCheckable) node.isChecked else null,
+                            enabled = node.isEnabled,
+                            selected = node.isSelected
+                        )
+                        if (prevIdx != null) {
+                            localNodes.remove(raw[prevIdx].id)
+                            raw[prevIdx] = item
+                        } else {
+                            seenKeyIdx[dedupeKey] = raw.size
+                            raw += item
+                        }
                     }
                     // If we aggregated a clickable container's children, still recurse in case there's a nested button inside (e.g. "购买" button inside product card)
                 }
@@ -465,8 +498,10 @@ class OpenskyAccessibilityService : AccessibilityService() {
         }
 
         cachedNodes = localNodes
-        lastCaptureRawCount = raw.size
-        lastCaptureTruncated = (raw.size >= maxNodes)
+        if (updateTierSignals) {
+            lastCaptureRawCount = raw.size
+            lastCaptureTruncated = (raw.size >= maxNodes)
+        }
         return ControlNormalizer.normalize(raw, sw, sh, namedSearch)
     }
 

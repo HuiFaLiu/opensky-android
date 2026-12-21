@@ -11,7 +11,9 @@ data class RawControl(
     val right: Int,
     val bottom: Int,
     val clickable: Boolean = true,
-    val checked: Boolean? = null
+    val checked: Boolean? = null,
+    val enabled: Boolean = true,
+    val selected: Boolean = false
 )
 
 data class NormalizedControl(
@@ -25,7 +27,9 @@ data class NormalizedControl(
     val centerX: Int,
     val centerY: Int,
     val clickable: Boolean = true,
-    val checked: Boolean? = null
+    val checked: Boolean? = null,
+    val enabled: Boolean = true,
+    val selected: Boolean = false
 )
 
 object ControlNormalizer {
@@ -36,7 +40,8 @@ object ControlNormalizer {
     const val MAX_HINTS = 32
     const val MAX_HINTS_CEILING = 64
     const val MAX_SNAPSHOT = 320
-    private val POPUP_PRIORITY_WORDS = Regex("""(跳过广告|跳过|我知道了|暂不更新|以后再说|仅在使用中允许|允许|关闭|取消|skip|close|dismiss|allow)""", RegexOption.IGNORE_CASE)
+    private val SPLASH_SKIP_WORDS = Regex("""(跳过广告|跳过|skip ad|skip)""", RegexOption.IGNORE_CASE)
+    private val MODAL_DISMISS_WORDS = Regex("""(我知道了|暂不更新|以后再说|仅在使用中允许|dismiss)""", RegexOption.IGNORE_CASE)
 
     private val CONTROL_CHARS = Regex("""[\p{Cc}\p{Cf}]""")
     private val SECRET_PREFIX = Regex("""\b(?:sk-|gh[pousr]_|xox[baprs]-|bearer\s+\S|AIza[0-9A-Za-z_-]{20}|rc-[0-9a-f]{16,})""", RegexOption.IGNORE_CASE)
@@ -97,21 +102,60 @@ object ControlNormalizer {
                 centerX = Math.round(left + w / 2.0).toInt().coerceIn(0, 1000),
                 centerY = Math.round(top + h / 2.0).toInt().coerceIn(0, 1000),
                 clickable = c.clickable,
-                checked = c.checked
+                checked = c.checked,
+                enabled = c.enabled,
+                selected = c.selected
             )
         }
         return out
     }
 
-    fun selectNumbered(controls: List<NormalizedControl>, maxCount: Int = MAX_HINTS): List<NormalizedControl> {
-        val picked = mutableListOf<NormalizedControl>()
-        // Prioritize splash-ad skip/popup dismissal, editable inputs, and clickable controls first
-        val sorted = controls.sortedByDescending {
-            (if (POPUP_PRIORITY_WORDS.containsMatchIn(it.name)) 5 else 0) +
-                (if (it.role == "edittext") 4 else 0) +
-                (if (it.clickable) 2 else 0) +
-                (if (it.name != "(icon)") 1 else 0)
+    private fun extractGoalTokens(goalHint: String): List<String> {
+        val g = goalHint.trim().lowercase()
+        if (g.isEmpty()) return emptyList()
+        val tokens = LinkedHashSet<String>()
+        Regex("[a-z0-9]{2,}|[\u4e00-\u9fa5]{2,}").findAll(g).forEach { m ->
+            val w = m.value
+            if (w.length <= 6) tokens.add(w)
+            else {
+                for (i in 0..(w.length - 2) step 2) {
+                    tokens.add(w.substring(i, minOf(i + 2, w.length)))
+                }
+            }
         }
+        return tokens.take(12)
+    }
+
+    fun selectNumbered(
+        controls: List<NormalizedControl>,
+        maxCount: Int = MAX_HINTS,
+        goalHint: String = ""
+    ): List<NormalizedControl> {
+        val goalTokens = extractGoalTokens(goalHint)
+        val picked = mutableListOf<NormalizedControl>()
+        fun score(c: NormalizedControl): Int {
+            val lower = c.name.lowercase()
+            val goalBoost = if (goalTokens.isNotEmpty() && goalTokens.any { lower.contains(it) }) 3 else 0
+            val roleScore = when (c.role) {
+                "edittext" -> 4
+                "switch", "checkbox", "radio", "tab" -> 3
+                "button", "menuitem", "link" -> 2
+                "container" -> 0
+                else -> 1
+            }
+            return (if (SPLASH_SKIP_WORDS.containsMatchIn(c.name)) 6 else 0) +
+                (if (MODAL_DISMISS_WORDS.containsMatchIn(c.name)) 3 else 0) +
+                roleScore +
+                goalBoost +
+                (if (c.clickable) 2 else 0) +
+                (if (c.name != "(icon)") 1 else 0) +
+                (if (!c.enabled) -1 else 0)
+        }
+        val sorted = controls.sortedWith(
+            compareByDescending<NormalizedControl> { score(it) }
+                .thenBy { if (it.role == "container") 1 else 0 }
+                .thenBy { it.width * it.height }
+        )
         for (c in sorted) {
             if (picked.size >= maxCount) break
             val overlaps = picked.any { existing ->

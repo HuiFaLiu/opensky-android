@@ -11,8 +11,8 @@ android {
         applicationId = "app.opensky.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 25
-        versionName = "2.5.0-interactive-guard"
+        versionCode = 26
+        versionName = "2.6.0-semantic-diff"
     }
 
     buildFeatures {

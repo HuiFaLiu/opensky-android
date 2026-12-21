@@ -21,6 +21,7 @@ import app.opensky.core.RiskClassifier
 import app.opensky.core.SavedWorkflow
 import app.opensky.core.SessionGuard
 import app.opensky.core.TaskMemory
+import app.opensky.core.UiDiff
 import app.opensky.core.WorkflowCommandKind
 import app.opensky.core.WorkflowEngine
 import app.opensky.core.ZoomMapper
@@ -485,7 +486,7 @@ class AgentOrchestrator(
                 cachedNumbered = null
                 cachedTier = null
                 val freshControls = acc.captureControls(maxNodesOverride = turnProfile.rawMaxNodes)
-                val freshNumbered = ControlNormalizer.selectNumbered(freshControls, maxCount = turnProfile.maxControls)
+                val freshNumbered = ControlNormalizer.selectNumbered(freshControls, maxCount = turnProfile.maxControls, goalHint = goal)
                 val somList = if (prefs.somVisualEnabled && activeZoom == null) freshNumbered else emptyList()
                 val freshShot = callbacks.withOverlayHiddenForCapture {
                     acc.takeScreenJpeg(cropRegion = activeZoom, somControls = somList, profile = turnProfile)
@@ -759,21 +760,34 @@ class AgentOrchestrator(
             val turnAfterUiFp = acc.fastUiFingerprint()
             lastTurnFailed = (batchFailureHint != null)
             val afterFrameHash: Long
-            if (hadHeavyTransition || lastTurnFailed || turn >= maxTurns) {
+            if (hadHeavyTransition || lastTurnFailed || turn + 1 >= maxTurns) {
                 cachedShot = null
                 cachedNumbered = null
                 cachedTier = null
                 afterFrameHash = if (turnAfterUiFp != turnBeforeUiFp) beforeHash xor 1L else beforeHash
             } else {
-                val afterControls = acc.captureControls(maxNodesOverride = PerceptionProfile.FAST.rawMaxNodes)
-                val afterNumbered = ControlNormalizer.selectNumbered(afterControls, maxCount = PerceptionProfile.FAST.maxControls)
+                val afterControls = acc.captureControls(
+                    maxNodesOverride = turnProfile.rawMaxNodes,
+                    updateTierSignals = false
+                )
+                val afterNumbered = ControlNormalizer.selectNumbered(
+                    afterControls,
+                    maxCount = turnProfile.maxControls,
+                    goalHint = goal
+                )
+                val afterPkgNow = acc.currentPackageName()
+                val diffSummary = UiDiff.summarize(beforePkg, lastNumberedControls, afterPkgNow, afterNumbered)
+                if (diffSummary.isNotBlank()) {
+                    historyLogs.add("diff: $diffSummary")
+                    taskMemory.recordTurn(turn, "diff $diffSummary", afterPkgNow)
+                }
                 val afterSom = if (prefs.somVisualEnabled) afterNumbered else emptyList()
                 val afterShot = callbacks.withOverlayHiddenForCapture {
-                    acc.takeScreenJpeg(somControls = afterSom, profile = PerceptionProfile.FAST)
+                    acc.takeScreenJpeg(somControls = afterSom, profile = turnProfile)
                 }
                 cachedShot = afterShot
                 cachedNumbered = afterNumbered
-                cachedTier = PerceptionTier.FAST
+                cachedTier = turnProfile.tier
                 afterFrameHash = afterShot?.frameHash ?: 0L
             }
             val unchangedScreen = (afterFrameHash == beforeHash && turnAfterUiFp == turnBeforeUiFp)

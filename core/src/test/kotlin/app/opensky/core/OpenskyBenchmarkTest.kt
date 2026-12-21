@@ -106,19 +106,57 @@ class OpenskyBenchmarkTest {
     }
 
     @Test
+    fun uiDiffSummarizesPackageSwitchStateFlipsAndControlDelta() {
+        val before = listOf(
+            NormalizedControl("1", "switch", "夜间护眼", 100.0, 200.0, 200.0, 60.0, 200, 230, checked = false),
+            NormalizedControl("2", "button", "保存", 100.0, 800.0, 200.0, 60.0, 200, 830, enabled = false),
+            NormalizedControl("3", "button", "跳过广告", 800.0, 50.0, 120.0, 50.0, 860, 75)
+        )
+        val after = listOf(
+            NormalizedControl("1", "switch", "夜间护眼", 100.0, 200.0, 200.0, 60.0, 200, 230, checked = true),
+            NormalizedControl("2", "button", "保存", 100.0, 800.0, 200.0, 60.0, 200, 830, enabled = true),
+            NormalizedControl("4", "textview", "已就绪", 100.0, 400.0, 200.0, 50.0, 200, 425, clickable = false)
+        )
+        val diff = UiDiff.summarize("com.demo.settings", before, "com.demo.settings", after)
+        assertTrue(diff.contains("夜间护眼:off->on"))
+        assertTrue(diff.contains("保存:dis->en"))
+        assertTrue(diff.contains("+[已就绪]"))
+        assertTrue(diff.contains("-[跳过广告]"))
+        assertTrue(diff.length <= 120)
+    }
+
+    @Test
+    fun taskMemoryUpsertsKeyValueAndProtectsUserReplyFromEviction() {
+        val mem = TaskMemory(maxNotes = 4)
+        mem.addNote("user_reply=静音模式")
+        mem.addNote("price=299")
+        mem.addNote("store=A店")
+        mem.addNote("price=259") // in-place upsert should replace 299 instead of taking a 2nd slot
+        mem.addNote("coupon=满200减30")
+        mem.addNote("eta=明日达") // triggers eviction: should evict store=A店, NOT user_reply=静音模式
+
+        val notes = mem.allNotes()
+        assertEquals(4, notes.size)
+        assertTrue(notes.any { it == "user_reply=静音模式" })
+        assertTrue(notes.any { it == "price=259" })
+        assertFalse(notes.any { it == "price=299" })
+        assertFalse(notes.any { it == "store=A店" })
+    }
+
+    @Test
     fun benchmarkAbComparisonProvesParetoGainOverV23FixedFast() {
         val suite = buildCanonicalSuite()
 
         val baseline = AgentBenchmarkRunner(adaptiveEnabled = false).runSuite("v2.3-fixed-FAST", suite)
-        val adaptive = AgentBenchmarkRunner(adaptiveEnabled = true).runSuite("v2.4-adaptive", suite)
+        val adaptive = AgentBenchmarkRunner(adaptiveEnabled = true).runSuite("v2.6-adaptive", suite)
 
         println("=== OPENSKY BENCHMARK SCORECARD ===")
         println(baseline.formatSummary())
         println(adaptive.formatSummary())
 
-        // 1. Adaptive achieves 100% SR across all 5 canonical categories (vs baseline failing Dense-UI & Fault-Recovery)
-        assertEquals(7, adaptive.taskCount)
-        assertEquals(7, adaptive.passedCount)
+        // 1. Adaptive achieves 100% SR across all 9 canonical categories
+        assertEquals(9, adaptive.taskCount)
+        assertEquals(9, adaptive.passedCount)
         assertTrue("Adaptive SR (${adaptive.successRate}) must exceed baseline (${baseline.successRate})",
             adaptive.successRate > baseline.successRate)
 
@@ -223,6 +261,26 @@ class OpenskyBenchmarkTest {
             maxTurns = 6,
             envFactory = { ScrollBoundaryEnv() },
             plannerFactory = { ScrollBoundaryPlanner() }
+        ),
+        // 8. Semantic Diff State Toggle & Container-vs-Switch Dedup
+        BenchmarkTask(
+            id = "semantic_diff_state_toggle",
+            category = BenchmarkCategory.SEMANTIC_DIFF_STATE_TOGGLE,
+            goal = "开启夜间护眼开关并点击已启用的保存按钮",
+            optimalSteps = 3,
+            maxTurns = 6,
+            envFactory = { SemanticDiffToggleEnv() },
+            plannerFactory = { SemanticDiffTogglePlanner() }
+        ),
+        // 9. Long-Horizon Cross-App Memory Upsert & User Preference Protection
+        BenchmarkTask(
+            id = "long_horizon_memory_upsert",
+            category = BenchmarkCategory.LONG_HORIZON_MEMORY_UPSERT,
+            goal = "询问用户偏好后跨应用采集多轮报价并提交最终优惠价与用户偏好",
+            optimalSteps = 8,
+            maxTurns = 10,
+            envFactory = { LongHorizonMemoryEnv() },
+            plannerFactory = { LongHorizonMemoryPlanner() }
         )
     )
 
@@ -570,6 +628,144 @@ class OpenskyBenchmarkTest {
                 return PlannerResponse(emptyList(), spokenReply = "已滚动到底部，未找到历史已退款订单。", isDone = true)
             }
             return PlannerResponse(listOf(ActionStep(MobileAction.SCROLL, dy = 600)))
+        }
+    }
+
+    // Scenario #8: Overlapping container + switch, disabled Save button until toggle flips
+    private class SemanticDiffToggleEnv : DeviceEnvironment {
+        private var toggled = false
+        private var saved = false
+        override fun snapshot(profile: PerceptionProfile): ScreenSnapshot {
+            val ctrls = listOf(
+                RawControl("c_wrap", "container", "夜间护眼", 40, 300, 1040, 440, clickable = true),
+                RawControl("c_sw", "switch", "夜间护眼", 820, 330, 980, 410, clickable = true, checked = toggled),
+                RawControl("c_save", "button", "保存", 200, 1900, 880, 2020, clickable = true, enabled = toggled)
+            )
+            return ScreenSnapshot(
+                packageName = "com.android.settings",
+                controls = ctrls,
+                visibleText = if (saved) "夜间护眼设置已保存" else "显示设置",
+                frameHash = 800L, // static frameHash to ensure uiFingerprint + UiDiff drive state progress
+                uiFingerprint = 810L + (if (toggled) 1 else 0) + (if (saved) 2 else 0)
+            )
+        }
+
+        override fun execute(step: ActionStep, numberedControls: List<NormalizedControl>): ActionOutcome {
+            if (step.action == MobileAction.CLICK_NUMBER) {
+                val target = numberedControls.getOrNull((step.number ?: 0) - 1)
+                if (target?.role == "switch" && target.name == "夜间护眼") {
+                    toggled = true
+                    return ActionOutcome(ok = true, settleMs = 110L, changed = true)
+                }
+                if (target?.name == "保存" && target.enabled) {
+                    saved = true
+                    return ActionOutcome(ok = true, settleMs = 110L, changed = true)
+                }
+            }
+            return ActionOutcome(ok = false, failureReason = "invalid toggle or disabled save", settleMs = 150L, changed = false)
+        }
+
+        override fun isGoalAchieved(): Boolean = toggled && saved
+    }
+
+    private class SemanticDiffTogglePlanner : AgentPlanner {
+        override fun plan(req: PlannerRequest): PlannerResponse {
+            if (req.visibleText.contains("已保存")) {
+                return PlannerResponse(emptyList(), spokenReply = "已开启夜间护眼并保存", isDone = true)
+            }
+            val swIdx = req.controls.indexOfFirst { it.role == "switch" && it.name == "夜间护眼" }
+            if (swIdx >= 0 && req.controls[swIdx].checked == false) {
+                return PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = swIdx + 1)))
+            }
+            val saveIdx = req.controls.indexOfFirst { it.name == "保存" && it.enabled }
+            if (saveIdx >= 0) {
+                return PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = saveIdx + 1)))
+            }
+            return PlannerResponse(emptyList(), isDone = false)
+        }
+    }
+
+    // Scenario #9: Long-horizon 8-step cross-app task with 6 intermediate notes + protected user_reply
+    private class LongHorizonMemoryEnv : DeviceEnvironment {
+        private var stage = 0
+        private var submitted = false
+        override fun snapshot(profile: PerceptionProfile): ScreenSnapshot {
+            val pkg = when {
+                stage <= 1 -> "com.demo.home"
+                stage <= 5 -> "com.demo.catalog"
+                else -> "com.demo.order"
+            }
+            val ctrls = when {
+                stage <= 5 -> listOf(RawControl("next", "button", "查看下一报价", 200, 600, 880, 720))
+                else -> listOf(
+                    RawControl("inp", "edittext", "提交备注", 120, 400, 900, 520),
+                    RawControl("ok", "button", "确认提交", 200, 1800, 880, 1920)
+                )
+            }
+            return ScreenSnapshot(
+                packageName = pkg,
+                controls = ctrls,
+                visibleText = if (submitted) "已提交最终报价与偏好" else "stage=$stage",
+                frameHash = 900L + stage,
+                uiFingerprint = 950L + stage
+            )
+        }
+
+        override fun answerUserPrompt(question: String, options: List<String>): String = "仅工作日配送"
+
+        override fun execute(step: ActionStep, numberedControls: List<NormalizedControl>): ActionOutcome {
+            if (stage <= 5 && step.action == MobileAction.CLICK_NUMBER) {
+                stage++
+                return ActionOutcome(ok = true, settleMs = 100L, changed = true)
+            }
+            if (stage == 6 && step.action == MobileAction.TYPE &&
+                step.text.orEmpty().contains("259") &&
+                step.text.orEmpty().contains("仅工作日配送")
+            ) {
+                submitted = true
+                stage = 7
+                return ActionOutcome(ok = true, settleMs = 100L, changed = true)
+            }
+            return ActionOutcome(ok = false, failureReason = "missing latest price or user_reply", settleMs = 120L, changed = false)
+        }
+
+        override fun isGoalAchieved(): Boolean = submitted
+    }
+
+    private class LongHorizonMemoryPlanner : AgentPlanner {
+        private var asked = false
+        override fun plan(req: PlannerRequest): PlannerResponse {
+            if (req.visibleText.contains("已提交")) {
+                return PlannerResponse(emptyList(), spokenReply = "已完成跨应用比价并按偏好提交", isDone = true)
+            }
+            if (!asked) {
+                asked = true
+                return PlannerResponse(
+                    steps = listOf(ActionStep(MobileAction.ASK_USER, text = "请问配送时间偏好？", options = listOf("仅工作日配送", "周末配送")))
+                )
+            }
+            val stage = req.visibleText.substringAfter("stage=", "0").toIntOrNull() ?: 0
+            if (stage <= 5) {
+                val note = when (stage) {
+                    0 -> "price=319"
+                    1 -> "vendor_a=现货"
+                    2 -> "price=289"
+                    3 -> "vendor_b=包邮"
+                    4 -> "coupon=立减30"
+                    else -> "price=259"
+                }
+                return PlannerResponse(
+                    steps = listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 1)),
+                    note = note
+                )
+            }
+            val hasPref = req.memoryContext.contains("仅工作日配送")
+            val hasLatestPrice = req.memoryContext.contains("price=259")
+            return if (hasPref && hasLatestPrice) {
+                PlannerResponse(listOf(ActionStep(MobileAction.TYPE, text = "最终价259，仅工作日配送")))
+            } else {
+                PlannerResponse(listOf(ActionStep(MobileAction.TYPE, text = "信息缺失")))
+            }
         }
     }
 }

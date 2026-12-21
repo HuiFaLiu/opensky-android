@@ -532,4 +532,52 @@ class EndToEndAgentTest {
         )
         assertTrue(json.contains("\"enableFloat\":false"))
     }
+
+    @Test
+    fun voiceOutputManagerTrimsSentencesAndHandlesNullSafeCooldown() {
+        val vo = VoiceOutputManager(RuntimeEnvironment.getApplication())
+        assertFalse(vo.isSpeakingOrCoolingDown())
+        val longText = "已完成您的第一步操作。接下来将继续打开设置页面确认开关状态，请稍候片刻。" + "补充说明内容".repeat(35)
+        val trimmed = vo.trimToSentence(longText, maxLen = 40)
+        assertTrue(trimmed.length <= 40)
+        assertTrue(trimmed.endsWith("。"))
+        vo.stop()
+        assertTrue(vo.isSpeakingOrCoolingDown(cooldownMs = 5000L))
+        vo.shutdown()
+    }
+
+    @Test
+    fun visionClientSetsAdaptiveMaxTokensAndHandlesEmptyChoicesSafely() {
+        val prefs = PrefsStore(RuntimeEnvironment.getApplication())
+        val client = VisionAiClient(prefs)
+        val fastPayload = client.buildOpenAiPayload(
+            baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            model = "qwen3.5-flash",
+            systemPrompt = "sys",
+            userPrompt = "usr",
+            screenshotBase64 = null,
+            conversationHistory = emptyList(),
+            stream = true,
+            adaptiveThink = false,
+            profile = app.opensky.core.PerceptionProfile.FAST
+        )
+        assertEquals(256, fastPayload.getInt("max_tokens"))
+
+        val recPayload = client.buildOpenAiPayload(
+            baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            model = "qwen3.5-flash",
+            systemPrompt = "sys",
+            userPrompt = "usr",
+            screenshotBase64 = null,
+            conversationHistory = emptyList(),
+            stream = true,
+            adaptiveThink = true,
+            profile = app.opensky.core.PerceptionProfile.RECOVERY
+        )
+        assertEquals(1024, recPayload.getInt("max_tokens"))
+
+        val emptyRes = client.parseOpenAiResponse("""{"choices":[]}""")
+        assertTrue(emptyRes.steps.isEmpty())
+        assertFalse(emptyRes.isDone)
+    }
 }

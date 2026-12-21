@@ -68,7 +68,9 @@ enum class BenchmarkCategory {
     CROSS_APP_MEMORY,
     FAULT_RECOVERY,
     AMBIGUOUS_CLARIFICATION,
-    SCROLL_BOUNDARY
+    SCROLL_BOUNDARY,
+    SEMANTIC_DIFF_STATE_TOGGLE,
+    LONG_HORIZON_MEMORY_UPSERT
 }
 
 data class BenchmarkTask(
@@ -244,7 +246,7 @@ class AgentBenchmarkRunner(
 
             val snap = if (profile.tier == PerceptionTier.FAST) probeSnap else env.snapshot(profile)
             val normalized = ControlNormalizer.normalize(snap.controls, snap.screenWidth, snap.screenHeight)
-            val numbered = ControlNormalizer.selectNumbered(normalized, maxCount = profile.maxControls)
+            val numbered = ControlNormalizer.selectNumbered(normalized, maxCount = profile.maxControls, goalHint = if (adaptiveEnabled) task.goal else "")
             val visibleText = snap.visibleText.take(profile.maxVisibleTextChars)
             val memCtx = memory.formatForPrompt()
 
@@ -322,6 +324,11 @@ class AgentBenchmarkRunner(
             }
 
             val afterSnap = env.snapshot(PerceptionProfile.FAST)
+            val afterNorm = ControlNormalizer.normalize(afterSnap.controls, afterSnap.screenWidth, afterSnap.screenHeight)
+            val diffSummary = UiDiff.summarize(snap.packageName, normalized, afterSnap.packageName, afterNorm)
+            if (diffSummary.isNotBlank()) {
+                memory.recordTurn(turn, "diff $diffSummary", afterSnap.packageName)
+            }
             val unchanged = (afterSnap.frameHash == beforeHash && afterSnap.uiFingerprint == beforeFp)
             stagnantStreak = if (unchanged) stagnantStreak + 1 else 0
             val guardCheck = guard.recordAndCheck(
