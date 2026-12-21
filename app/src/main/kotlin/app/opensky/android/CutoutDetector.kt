@@ -1,0 +1,244 @@
+package app.opensky.android
+
+import android.content.Context
+import android.graphics.Rect
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.util.DisplayMetrics
+import android.view.Display
+import android.view.DisplayCutout
+import android.view.View
+import android.view.WindowManager
+import app.opensky.core.IslandDisplayMode
+
+enum class CutoutPosition { CENTER, LEFT, RIGHT, NONE }
+
+enum class IslandVisualState { IDLE, ACTIVE_STEP, RESULT_TOAST }
+
+data class IslandLayoutSpec(
+    val useIsland: Boolean,
+    val width: Int,
+    val height: Int,
+    val x: Int,
+    val y: Int,
+    val cornerRadiusPx: Float,
+    val cutoutGapPx: Int = 0,
+    val drawerAnchorY: Int = 0
+)
+
+data class CutoutInfo(
+    val rect: Rect,
+    val position: CutoutPosition,
+    val safeInsetTop: Int,
+    val screenWidth: Int,
+    val screenHeight: Int,
+    val isEstimated: Boolean
+) {
+    val width: Int get() = rect.width()
+    val height: Int get() = rect.height()
+    val centerX: Int get() = rect.centerX()
+    val centerY: Int get() = rect.centerY()
+    val isPortrait: Boolean get() = screenWidth < screenHeight
+}
+
+/**
+ * Cross-OEM / cross-API DisplayCutout & punch-hole detector for Android Dynamic Island ("灵动岛").
+ * Supports API 30+ WindowMetrics, API 28-29 View rootWindowInsets, and API 26-27 fallback.
+ */
+object CutoutDetector {
+    fun createOverlayContext(serviceContext: Context): Context {
+        return runCatching {
+            val dm = serviceContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            val display = dm.getDisplay(Display.DEFAULT_DISPLAY) ?: return serviceContext
+            val displayContext = serviceContext.createDisplayContext(display)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                displayContext.createWindowContext(
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    null
+                )
+            } else {
+                displayContext
+            }
+        }.getOrDefault(serviceContext)
+    }
+
+    fun detect(overlayContext: Context, attachedView: View? = null): CutoutInfo {
+        val wm = overlayContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val (screenW, screenH) = getScreenSize(wm, overlayContext)
+        val statusBarH = getStatusBarHeight(overlayContext)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val metrics = wm.currentWindowMetrics
+                val cutout = metrics.windowInsets.displayCutout
+                val bounds = metrics.bounds
+                extractFromDisplayCutout(cutout, bounds.width(), bounds.height(), statusBarH)?.let {
+                    if (!it.rect.isEmpty || it.position == CutoutPosition.NONE) {
+                        return it
+                    }
+                }
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val rootCutout = runCatching { attachedView?.rootWindowInsets?.displayCutout }.getOrNull()
+            extractFromDisplayCutout(rootCutout, screenW, screenH, statusBarH)?.let {
+                return it
+            }
+        }
+
+        val density = overlayContext.resources.displayMetrics.density
+        val estSize = (24 * density).toInt()
+        val estTop = ((statusBarH - estSize) / 2).coerceAtLeast(0)
+        val left = (screenW - estSize) / 2
+        return CutoutInfo(
+            rect = Rect(left, estTop, left + estSize, estTop + estSize),
+            position = CutoutPosition.NONE,
+            safeInsetTop = statusBarH,
+            screenWidth = screenW,
+            screenHeight = screenH,
+            isEstimated = true
+        )
+    }
+
+    private fun extractFromDisplayCutout(
+        cutout: DisplayCutout?,
+        screenW: Int,
+        screenH: Int,
+        fallbackStatusBarH: Int
+    ): CutoutInfo? {
+        if (cutout == null) return null
+        val safeTop = cutout.safeInsetTop.takeIf { it > 0 } ?: fallbackStatusBarH
+        // Prefer exact punch-hole rect from boundingRects when available (some OEMs inflate boundingRectTop)
+        val tightTopRect = cutout.boundingRects
+            .filter { !it.isEmpty && it.top <= safeTop && it.height() <= safeTop + 24 }
+            .minByOrNull { it.width() }
+        val topRect = tightTopRect ?: when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> cutout.boundingRectTop
+            else -> Rect()
+        }
+
+        if (topRect.isEmpty) {
+            return CutoutInfo(
+                rect = Rect(),
+                position = CutoutPosition.NONE,
+                safeInsetTop = safeTop,
+                screenWidth = screenW,
+                screenHeight = screenH,
+                isEstimated = false
+            )
+        }
+
+        val cx = topRect.centerX()
+        val position = when {
+            cx < screenW * 0.35f -> CutoutPosition.LEFT
+            cx > screenW * 0.65f -> CutoutPosition.RIGHT
+            else -> CutoutPosition.CENTER
+        }
+        return CutoutInfo(
+            rect = Rect(topRect),
+            position = position,
+            safeInsetTop = safeTop,
+            screenWidth = screenW,
+            screenHeight = screenH,
+            isEstimated = false
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getScreenSize(wm: WindowManager, context: Context): Pair<Int, Int> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val b = wm.currentWindowMetrics.bounds
+                b.width() to b.height()
+            }.getOrElse {
+                val dm = context.resources.displayMetrics
+                dm.widthPixels to dm.heightPixels
+            }
+        } else {
+            val dm = DisplayMetrics()
+            runCatching { wm.defaultDisplay.getRealMetrics(dm) }
+            if (dm.widthPixels > 0 && dm.heightPixels > 0) dm.widthPixels to dm.heightPixels
+            else context.resources.displayMetrics.let { it.widthPixels to it.heightPixels }
+        }
+    }
+
+    fun computeIslandRect(
+        cutout: CutoutInfo,
+        mode: IslandDisplayMode,
+        state: IslandVisualState,
+        density: Float,
+        offsetX: Int = 0,
+        offsetY: Int = 0
+    ): IslandLayoutSpec {
+        fun dp(v: Float): Int = (v * density).toInt()
+        val useIsland = when (mode) {
+            IslandDisplayMode.TOP_ISLAND -> true
+            IslandDisplayMode.EDGE_ORB -> false
+            IslandDisplayMode.AUTO -> cutout.isPortrait
+        }
+        val screenW = cutout.screenWidth.coerceAtLeast(dp(320f))
+        val screenH = cutout.screenHeight.coerceAtLeast(dp(320f))
+        if (!useIsland) {
+            val orbSize = dp(52f)
+            return IslandLayoutSpec(
+                useIsland = false,
+                width = orbSize,
+                height = orbSize,
+                x = (dp(14f) - offsetX).coerceIn(0, (screenW - orbSize).coerceAtLeast(0)),
+                y = (dp(180f) + offsetY).coerceIn(dp(20f), (screenH - orbSize).coerceAtLeast(dp(20f))),
+                cornerRadiusPx = orbSize / 2f,
+                cutoutGapPx = 0,
+                drawerAnchorY = maxOf(cutout.safeInsetTop + dp(8f), dp(48f))
+            )
+        }
+        val maxW = (screenW - dp(20f)).coerceAtLeast(dp(120f))
+        val physicalHoleW = if (cutout.width > 0 && cutout.width < screenW / 3) cutout.width else dp(28f)
+        val cutoutGap = if (cutout.position == CutoutPosition.CENTER || cutout.position == CutoutPosition.NONE) {
+            (physicalHoleW + dp(12f)).coerceIn(dp(32f), dp(64f))
+        } else {
+            0
+        }
+        val targetW = when (state) {
+            IslandVisualState.IDLE -> maxOf(physicalHoleW + dp(84f), dp(124f)).coerceAtMost(maxW)
+            IslandVisualState.ACTIVE_STEP -> maxOf(physicalHoleW + dp(196f), dp(248f)).coerceAtMost(maxW)
+            IslandVisualState.RESULT_TOAST -> maxOf(physicalHoleW + dp(208f), dp(260f)).coerceAtMost(maxW)
+        }
+        val targetH = when (state) {
+            IslandVisualState.IDLE -> maxOf(cutout.height + dp(6f), dp(32f)).coerceAtMost(maxOf(cutout.safeInsetTop + dp(6f), dp(36f)))
+            IslandVisualState.ACTIVE_STEP -> maxOf(cutout.height + dp(10f), dp(38f)).coerceAtMost(maxOf(dp(44f), cutout.height + dp(10f)))
+            IslandVisualState.RESULT_TOAST -> maxOf(cutout.height + dp(12f), dp(40f)).coerceAtMost(maxOf(dp(46f), cutout.height + dp(12f)))
+        }
+        val baseX = when {
+            state != IslandVisualState.IDLE -> (screenW - targetW) / 2
+            cutout.position == CutoutPosition.LEFT -> cutout.rect.left - dp(10f)
+            cutout.position == CutoutPosition.RIGHT -> cutout.rect.right - targetW + dp(10f)
+            else -> (screenW - targetW) / 2
+        }
+        // Align tightly over the physical camera punch-hole using top coordinate (requires fitInsetsTypes = 0!)
+        val baseY = if (!cutout.rect.isEmpty && cutout.rect.top >= 0) {
+            (cutout.rect.centerY() - targetH / 2).coerceAtLeast(dp(4f))
+        } else {
+            ((cutout.safeInsetTop - targetH) / 2).coerceAtLeast(dp(4f))
+        }
+        val clampedX = (baseX + offsetX).coerceIn(dp(4f), (screenW - targetW - dp(4f)).coerceAtLeast(dp(4f)))
+        val clampedY = (baseY + offsetY).coerceIn(dp(2f), (screenH - targetH - dp(8f)).coerceAtLeast(dp(2f)))
+        val anchorY = maxOf(clampedY + targetH + dp(8f), cutout.safeInsetTop + dp(6f))
+        return IslandLayoutSpec(
+            useIsland = true,
+            width = targetW,
+            height = targetH,
+            x = clampedX,
+            y = clampedY,
+            cornerRadiusPx = targetH / 2f,
+            cutoutGapPx = cutoutGap,
+            drawerAnchorY = anchorY
+        )
+    }
+
+    fun getStatusBarHeight(context: Context): Int {
+        val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+        val dimenH = if (resId > 0) context.resources.getDimensionPixelSize(resId) else 0
+        return if (dimenH > 0) dimenH else (28 * context.resources.displayMetrics.density).toInt()
+    }
+}

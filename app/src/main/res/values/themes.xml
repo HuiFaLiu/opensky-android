@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.Opensky" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#49A5F8</item>
+        <item name="colorOnPrimary">#050A1C</item>
+        <item name="android:statusBarColor">#050A1C</item>
+        <item name="android:navigationBarColor">#050A1C</item>
+        <item name="android:windowBackground">#050A1C</item>
+    </style>
+</resources>

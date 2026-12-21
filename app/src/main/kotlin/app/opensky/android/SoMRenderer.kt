@@ -1,0 +1,99 @@
+package app.opensky.android
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import app.opensky.core.NormalizedControl
+
+/**
+ * Offscreen Set-of-Mark (SoM) visual grounding renderer with collision-avoidance placement.
+ * Draws tiny, high-contrast numbered pill badges directly onto the in-memory JPEG Bitmap sent to the VLM
+ * (completely invisible on the user's screen) while nudging overlapping badges so dense toolbars stay readable.
+ */
+object SoMRenderer {
+    fun annotateCopy(source: Bitmap, controls: List<NormalizedControl>): Bitmap? {
+        if (controls.isEmpty()) return null
+        val mutable = runCatching { source.copy(Bitmap.Config.ARGB_8888, true) }.getOrNull() ?: return null
+        val w = mutable.width.toFloat()
+        val h = mutable.height.toFloat()
+        if (w <= 0f || h <= 0f) {
+            mutable.recycle()
+            return null
+        }
+
+        val scale = (w / 720f).coerceIn(0.75f, 1.5f)
+        val canvas = Canvas(mutable)
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 1.4f * scale
+        }
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 13.5f * scale
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val pillH = 18f * scale
+        val padH = 5f * scale
+        val radius = pillH / 2f
+        val fm = textPaint.fontMetrics
+        val baselineOffset = -(fm.ascent + fm.descent) / 2f
+        val placed = ArrayList<RectF>(controls.size)
+
+        controls.forEachIndexed { idx, ctrl ->
+            val num = (idx + 1).toString()
+            val leftPx = ((ctrl.left / 1000.0) * w).toFloat()
+            val topPx = ((ctrl.top / 1000.0) * h).toFloat()
+            val rightPx = (((ctrl.left + ctrl.width) / 1000.0) * w).toFloat()
+            val bottomPx = (((ctrl.top + ctrl.height) / 1000.0) * h).toFloat()
+            val tw = textPaint.measureText(num)
+            val pillW = maxOf(pillH, tw + padH * 2f)
+
+            val maxX = (w - pillW - 1f).coerceAtLeast(1f)
+            val maxY = (h - pillH - 1f).coerceAtLeast(1f)
+            val gap = 2f * scale
+            val candidates = listOf(
+                leftPx to topPx,
+                (rightPx - pillW) to topPx,
+                leftPx to (bottomPx - pillH),
+                (rightPx - pillW) to (bottomPx - pillH),
+                leftPx to (topPx - pillH - gap),
+                leftPx to (bottomPx + gap),
+                (rightPx + gap) to topPx,
+                (leftPx - pillW - gap) to topPx,
+                (leftPx + pillW + gap) to topPx,
+                leftPx to (topPx + pillH + gap)
+            ).map { (x, y) ->
+                val cx = x.coerceIn(1f, maxX)
+                val cy = y.coerceIn(1f, maxY)
+                RectF(cx, cy, cx + pillW, cy + pillH)
+            }
+            val chosen = candidates.firstOrNull { test -> placed.none { RectF.intersects(it, test) } }
+                ?: candidates.minBy { test ->
+                    placed.sumOf { existing ->
+                        val ox = (minOf(existing.right, test.right) - maxOf(existing.left, test.left)).coerceAtLeast(0f)
+                        val oy = (minOf(existing.bottom, test.bottom) - maxOf(existing.top, test.top)).coerceAtLeast(0f)
+                        (ox * oy).toDouble()
+                    }
+                }
+            placed.add(chosen)
+
+            bgPaint.color = when (ctrl.role.lowercase()) {
+                "edittext" -> 0xE60EA5E9.toInt()
+                "button" -> 0xE616A34A.toInt()
+                else -> 0xD9111827.toInt()
+            }
+            canvas.drawRoundRect(chosen, radius, radius, bgPaint)
+            canvas.drawRoundRect(chosen, radius, radius, strokePaint)
+            canvas.drawText(num, chosen.centerX(), chosen.centerY() + baselineOffset, textPaint)
+        }
+        return mutable
+    }
+}

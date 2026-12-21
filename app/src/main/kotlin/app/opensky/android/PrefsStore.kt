@@ -1,0 +1,217 @@
+package app.opensky.android
+
+import android.content.Context
+import app.opensky.core.ApprovalMode
+import app.opensky.core.ProviderPreset
+import app.opensky.core.SavedWorkflow
+import app.opensky.core.IslandDisplayMode
+import app.opensky.core.VoiceReplyMode
+import org.json.JSONArray
+import org.json.JSONObject
+
+class PrefsStore(context: Context) {
+    private val prefs = context.getSharedPreferences("opensky_prefs", Context.MODE_PRIVATE)
+    private val jsonLock = Any()
+
+    var providerPreset: ProviderPreset
+        get() = ProviderPreset.fromId(prefs.getString("provider_preset", ProviderPreset.GEMINI.id))
+        set(value) = prefs.edit().putString("provider_preset", value.id).apply()
+
+    var apiBaseUrl: String
+        get() = prefs.getString("api_base_url", ProviderPreset.GEMINI.baseUrl) ?: ProviderPreset.GEMINI.baseUrl
+        set(value) = prefs.edit().putString("api_base_url", value.trim()).apply()
+
+    var apiKey: String
+        get() = prefs.getString("api_key", "") ?: ""
+        set(value) = prefs.edit().putString("api_key", value.trim()).apply()
+
+    var modelName: String
+        get() = prefs.getString("model_name", ProviderPreset.GEMINI.defaultModel) ?: ProviderPreset.GEMINI.defaultModel
+        set(value) = prefs.edit().putString("model_name", value.trim()).apply()
+
+    var liveModelName: String
+        get() = prefs.getString("live_model_name", ProviderPreset.GEMINI.defaultLiveModel)
+            ?: ProviderPreset.GEMINI.defaultLiveModel
+        set(value) = prefs.edit().putString("live_model_name", value.trim()).apply()
+
+    var approvalMode: ApprovalMode
+        get() = ApprovalMode.fromWire(prefs.getString("approval_mode", ApprovalMode.FULL_AUTO.wire))
+        set(value) = prefs.edit().putString("approval_mode", value.wire).apply()
+
+    var shareControlHints: Boolean
+        get() = prefs.getBoolean("share_control_hints", true)
+        set(value) = prefs.edit().putBoolean("share_control_hints", value).apply()
+
+    /**
+     * v2.3.0: Default ON for ultra-low latency & ~65% token reduction on routine GUI taps.
+     * Adaptive thinking still auto-enables on stuck/error recovery turns!
+     */
+    var fastNoThinking: Boolean
+        get() = prefs.getBoolean("fast_no_thinking", true)
+        set(value) = prefs.edit().putBoolean("fast_no_thinking", value).apply()
+
+    var cloudAsrEnabled: Boolean
+        get() = prefs.getBoolean("cloud_asr_enabled", true)
+        set(value) = prefs.edit().putBoolean("cloud_asr_enabled", value).apply()
+
+    var voiceReplyMode: VoiceReplyMode
+        get() = VoiceReplyMode.fromWire(prefs.getString("voice_reply_mode", VoiceReplyMode.OFF.wire))
+        set(value) = prefs.edit()
+            .putString("voice_reply_mode", value.wire)
+            .putBoolean("tts_enabled", value != VoiceReplyMode.OFF)
+            .apply()
+
+    var ttsEnabled: Boolean
+        get() = voiceReplyMode != VoiceReplyMode.OFF
+        set(value) {
+            voiceReplyMode = if (value) VoiceReplyMode.ALWAYS else VoiceReplyMode.OFF
+        }
+
+    var showNumbersOnStart: Boolean
+        get() = prefs.getBoolean("show_numbers", false)
+        set(value) = prefs.edit().putBoolean("show_numbers", value).apply()
+
+    var autoListen: Boolean
+        get() = prefs.getBoolean("auto_listen", false)
+        set(value) = prefs.edit().putBoolean("auto_listen", value).apply()
+
+    /**
+     * Low-token Always-Ready standby voice mode: local RMS VAD stays at 0 tokens while silent,
+     * only transcribing short speech bursts that include the wake word (or within 10s post-task follow-up).
+     */
+    var alwaysReadyVoice: Boolean
+        get() = prefs.getBoolean("always_ready_voice", false)
+        set(value) = prefs.edit().putBoolean("always_ready_voice", value).apply()
+
+    var wakeWord: String
+        get() = (prefs.getString("wake_word", "浮光") ?: "浮光").ifBlank { "浮光" }
+        set(value) = prefs.edit().putString("wake_word", value.trim().ifBlank { "浮光" }).apply()
+
+    var ambientGlowEnabled: Boolean
+        get() = prefs.getBoolean("ambient_glow_enabled", true)
+        set(v) = prefs.edit().putBoolean("ambient_glow_enabled", v).apply()
+
+    var hyperIslandEnabled: Boolean
+        get() = prefs.getBoolean("hyper_island_enabled", true)
+        set(value) = prefs.edit().putBoolean("hyper_island_enabled", value).apply()
+
+    var userPreferences: String
+        get() = prefs.getString("user_preferences", "") ?: ""
+        set(value) = prefs.edit().putString("user_preferences", value.trim()).apply()
+
+    var islandDisplayMode: IslandDisplayMode
+        get() = IslandDisplayMode.fromWire(prefs.getString("island_display_mode", IslandDisplayMode.AUTO.wire))
+        set(value) = prefs.edit().putString("island_display_mode", value.wire).apply()
+
+    var islandOffsetX: Int
+        get() = prefs.getInt("island_offset_x", 0).coerceIn(-120, 120)
+        set(value) = prefs.edit().putInt("island_offset_x", value.coerceIn(-120, 120)).apply()
+
+    var islandOffsetY: Int
+        get() = prefs.getInt("island_offset_y", 0).coerceIn(-60, 120)
+        set(value) = prefs.edit().putInt("island_offset_y", value.coerceIn(-60, 120)).apply()
+
+    var somVisualEnabled: Boolean
+        get() = prefs.getBoolean("som_visual_enabled", true)
+        set(value) = prefs.edit().putBoolean("som_visual_enabled", value).apply()
+
+    var maxAgentTurns: Int
+        get() = prefs.getInt("max_agent_turns", 25).coerceIn(5, 50)
+        set(value) = prefs.edit().putInt("max_agent_turns", value.coerceIn(5, 50)).apply()
+
+    fun applyPreset(preset: ProviderPreset) {
+        prefs.edit().apply {
+            putString("provider_preset", preset.id)
+            putString("api_base_url", preset.baseUrl.trim())
+            putString("model_name", preset.defaultModel.trim())
+            if (preset.defaultLiveModel.isNotEmpty()) {
+                putString("live_model_name", preset.defaultLiveModel.trim())
+            }
+        }.apply()
+    }
+
+    fun getWorkflows(): List<SavedWorkflow> = synchronized(jsonLock) {
+        val raw = prefs.getString("saved_workflows_json", null)
+        if (raw == null) {
+            val defaults = listOf(
+                SavedWorkflow(
+                    name = "查蓝牙设置",
+                    commands = listOf("打开 设置", "等待", "点击 蓝牙"),
+                    description = "快速进入系统蓝牙设置页"
+                ),
+                SavedWorkflow(
+                    name = "显示屏幕编号",
+                    commands = listOf("显示编号"),
+                    description = "叠加当前界面可点击控件编号"
+                )
+            )
+            saveWorkflows(defaults)
+            return defaults
+        }
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val name = obj.optString("name", "").trim()
+                val desc = obj.optString("description", "")
+                val stepsArr = obj.optJSONArray("commands") ?: JSONArray()
+                val cmds = (0 until stepsArr.length()).mapNotNull { j ->
+                    stepsArr.optString(j, "").trim().takeIf { it.isNotEmpty() }
+                }
+                if (name.isNotEmpty() && cmds.isNotEmpty()) SavedWorkflow(name, cmds, desc) else null
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun getCommandHistory(): List<String> = synchronized(jsonLock) {
+        val raw = prefs.getString("command_history_json", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { arr.optString(it, "").trim().takeIf { s -> s.isNotEmpty() } }
+        }.getOrDefault(emptyList())
+    }
+
+    fun recordCommandHistory(command: String, maxSize: Int = 12) = synchronized(jsonLock) {
+        val clean = command.trim()
+        if (clean.isEmpty()) return
+        val updated = (listOf(clean) + getCommandHistory().filterNot { it.equals(clean, ignoreCase = true) })
+            .take(maxSize.coerceAtLeast(1))
+        val arr = JSONArray()
+        updated.forEach { arr.put(it) }
+        prefs.edit().putString("command_history_json", arr.toString()).apply()
+    }
+
+    fun clearCommandHistory() = synchronized(jsonLock) {
+        prefs.edit().remove("command_history_json").apply()
+    }
+
+    fun saveWorkflows(list: List<SavedWorkflow>) = synchronized(jsonLock) {
+        val arr = JSONArray()
+        list.forEach { wf ->
+            val steps = JSONArray()
+            wf.commands.forEach { steps.put(it) }
+            arr.put(
+                JSONObject()
+                    .put("name", wf.name)
+                    .put("description", wf.description)
+                    .put("commands", steps)
+            )
+        }
+        prefs.edit().putString("saved_workflows_json", arr.toString()).apply()
+    }
+
+    fun upsertWorkflow(wf: SavedWorkflow) = synchronized(jsonLock) {
+        val current = getWorkflows().filterNot { it.name.equals(wf.name, ignoreCase = true) } + wf
+        saveWorkflows(current)
+    }
+
+    fun deleteWorkflow(name: String): Boolean = synchronized(jsonLock) {
+        val current = getWorkflows()
+        val next = current.filterNot { it.name.equals(name, ignoreCase = true) }
+        if (next.size == current.size) return false
+        saveWorkflows(next)
+        return true
+    }
+}

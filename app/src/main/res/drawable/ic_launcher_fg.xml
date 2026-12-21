@@ -1,0 +1,87 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Deep cosmic night-sky gradient backdrop -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="14"
+                android:startY="8"
+                android:endX="96"
+                android:endY="102"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#0A1432" />
+                <item android:offset="0.55" android:color="#10255C" />
+                <item android:offset="1.0" android:color="#1E3B8A" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft ambient aurora halo behind the emblem -->
+    <path android:pathData="M54,18a36,36 0 1,0 0,72a36,36 0 1,0 0,-72z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="54"
+                android:gradientRadius="36"
+                android:type="radial">
+                <item android:offset="0.0" android:color="#6658D8FF" />
+                <item android:offset="0.6" android:color="#283B82F6" />
+                <item android:offset="1.0" android:color="#000A1432" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Floating luminous sky-arc ("浮光" horizon ring) -->
+    <path
+        android:pathData="M24,62 C30,44 48,34 68,38 C76,40 82,45 85,51"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="24"
+                android:startY="62"
+                android:endX="85"
+                android:endY="51"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#38BDF8" />
+                <item android:offset="0.55" android:color="#93E5FF" />
+                <item android:offset="1.0" android:color="#A78BFA" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Lower subtle reflection arc -->
+    <path
+        android:pathData="M31,72 C42,78 62,78 76,68"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:strokeColor="#6666D7FF"
+        android:fillColor="#00000000" />
+
+    <!-- Central radiant four-point celestial star ("浮光") -->
+    <path android:pathData="M54,28 C55.5,43 65,52.5 80,54 C65,55.5 55.5,65 54,80 C52.5,65 43,55.5 28,54 C43,52.5 52.5,43 54,28 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="34"
+                android:startY="32"
+                android:endX="74"
+                android:endY="76"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FFFFFF" />
+                <item android:offset="0.65" android:color="#D6F4FF" />
+                <item android:offset="1.0" android:color="#7DD3FC" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Accent sparkle dot -->
+    <path
+        android:fillColor="#E0F7FF"
+        android:pathData="M74,33a2.6,2.6 0 1,0 0,5.2a2.6,2.6 0 1,0 0,-5.2z" />
+</vector>
