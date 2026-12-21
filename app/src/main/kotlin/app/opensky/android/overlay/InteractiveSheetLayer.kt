@@ -425,8 +425,11 @@ class InteractiveSheetLayer(
             }
             val traceRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
             card.traces.takeLast(5).forEach { pill ->
-                val c = if (pill.state == StepBadgeState.ERROR) OpenskyTokens.INT_STOP else OpenskyTokens.INT_ICE
-                val chip = makeChip("✓ ${pill.label.take(14)}", c, 0x1F66D7FF) {}
+                val isErr = pill.state == StepBadgeState.ERROR
+                val c = if (isErr) OpenskyTokens.INT_STOP else OpenskyTokens.INT_ICE
+                val bg = if (isErr) 0x26FF8D85 else 0x1F66D7FF
+                val prefix = if (isErr) "✕ " else "✓ "
+                val chip = makeChip("$prefix${pill.label.take(16)}", c, bg) {}
                 traceRow.addView(chip, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT

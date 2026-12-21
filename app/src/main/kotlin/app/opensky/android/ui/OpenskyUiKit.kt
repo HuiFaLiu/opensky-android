@@ -76,7 +76,8 @@ fun AuroraPrimaryButton(
             .height(48.dp)
             .clip(shape)
             .background(brush)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(

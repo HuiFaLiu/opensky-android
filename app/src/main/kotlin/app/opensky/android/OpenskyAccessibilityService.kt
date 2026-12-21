@@ -1094,6 +1094,29 @@ class OpenskyAccessibilityService : AccessibilityService() {
             startActivity(launch)
             return@runCatching true
         }
+
+        // Standard AOSP public system Intent fallback (locale-independent, zero 3rd-party hardcoding)
+        val systemIntent: Intent? = when (clean) {
+            "设置", "系统设置", "settings" -> Intent(android.provider.Settings.ACTION_SETTINGS)
+            "wifi", "wi-fi", "无线网络", "无线网" -> Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
+            "蓝牙", "bluetooth" -> Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
+            "电池", "battery" -> Intent(Intent.ACTION_POWER_USAGE_SUMMARY)
+            "电话", "拨号", "phone" -> Intent(Intent.ACTION_DIAL)
+            "短信", "信息", "messages" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING)
+            "浏览器", "browser" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)
+            "日历", "calendar" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALENDAR)
+            "闹钟", "时钟", "clock", "alarm" -> Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
+            "相机", "拍照", "camera" -> Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+            "相册", "图库", "photos", "gallery" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_GALLERY)
+            else -> null
+        }
+        if (systemIntent != null) {
+            systemIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (systemIntent.resolveActivity(pm) != null) {
+                startActivity(systemIntent)
+                return@runCatching true
+            }
+        }
         false
     }.getOrDefault(false)
 

@@ -165,6 +165,8 @@ class AgentOrchestrator(
                     }
                     sessionState = TaskSessionState(goal = input, maxTurns = 1)
                     val pills = mutableListOf<StepPillItem>()
+                    var allLocalOk = true
+                    var lastFailReason = ""
                     if (svc != null) {
                         humanPriorityArbiter.beginAgentTurn(
                             foregroundPkg = svc.currentPackageName(),
@@ -174,9 +176,15 @@ class AgentOrchestrator(
                         for (step in route.steps) {
                             val res = pipeline.executeStep(step, svc, controls, sessionState)
                             pills.add(StepPillItem(res.summary, if (res.ok) StepBadgeState.DONE else StepBadgeState.ERROR))
-                            if (!res.ok) break
+                            if (!res.ok) {
+                                allLocalOk = false
+                                lastFailReason = res.summary
+                                break
+                            }
                         }
-                        humanPriorityArbiter.forceIdle()
+                        if (humanPriorityArbiter.state == ArbiterState.AGENT_ACTIVE) {
+                            humanPriorityArbiter.forceIdle()
+                        }
                     } else {
                         for (step in route.steps) {
                             when (step.action) {
@@ -188,7 +196,14 @@ class AgentOrchestrator(
                             pills.add(StepPillItem(route.summary, StepBadgeState.DONE))
                         }
                     }
-                    finishSuccess("本地直达完成", route.summary, "极速本地直达", t0, pills)
+                    if (allLocalOk) {
+                        finishSuccess("本地直达完成", route.summary, "极速本地直达", t0, pills)
+                    } else if (prefs.apiKey.isNotBlank() || prefs.apiBaseUrl.contains("127.0.0.1")) {
+                        // Escalate failed fuzzy local command (e.g. clicking an off-screen control or unknown app) to VLM!
+                        runVisionAgentLoop(input, token, t0)
+                    } else {
+                        finishError("本地直达未完成", lastFailReason.ifBlank { route.summary })
+                    }
                 }
                 is ProtocolRouteDecision.PureChat -> {
                     if (prefs.apiKey.isBlank() && !prefs.apiBaseUrl.contains("127.0.0.1") && !prefs.apiBaseUrl.contains("localhost")) {
