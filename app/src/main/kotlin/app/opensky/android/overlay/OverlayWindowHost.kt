@@ -1,0 +1,183 @@
+package app.opensky.android.overlay
+
+import android.content.Context
+import android.graphics.Rect
+import android.hardware.input.InputManager
+import android.os.Build
+import android.view.View
+import android.view.WindowManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+/**
+ * Atomic 3-Layer Overlay Window Host (L1 Ambient / L2A Top Island + L2B Thumb Handle / L3 Bottom Sheet).
+ *
+ * Enforces Android 12–16 & Chinese ROM invariants:
+ *  - L1 fallback TYPE_APPLICATION_OVERLAY caps `lp.alpha <= min(0.78f, maximumObscuringOpacityForTouch)`.
+ *  - `teardownAllForSecurityBarrier()` synchronously removes ALL layers (0ms) so
+ *    `FLAG_WINDOW_IS_OBSCURED == 0` and `FLAG_WINDOW_IS_PARTIALLY_OBSCURED == 0`.
+ *  - `withAlphaFadeForCapture()` uses `view.alpha = 0f` (NEVER `View.INVISIBLE`) so hit-testing on
+ *    Stop/Pause stays live on API 30–33.
+ *  - `withTouchPassThroughIfOverlapping()` checks ALL interactive windows (L2A+L2B+L3) and sets both
+ *    `FLAG_NOT_TOUCHABLE` and `lp.alpha = 0f` during overlapping synthetic gestures.
+ */
+class OverlayWindowHost(
+    private val context: Context,
+    private val appWindowManager: WindowManager,
+    private val a11yWindowManagerProvider: () -> WindowManager? = { null }
+) {
+    enum class Layer { L1_AMBIENT, L2A_ISLAND, L2B_THUMB, L3_SHEET }
+
+    private val views = mutableMapOf<Layer, View>()
+    private val params = mutableMapOf<Layer, WindowManager.LayoutParams>()
+    private val owners = mutableMapOf<Layer, WindowManager>()
+
+    fun maxObscuringOpacity(): Float {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val im = context.getSystemService(InputManager::class.java)
+            val sysMax = runCatching { im?.maximumObscuringOpacityForTouch }.getOrNull()
+            if (sysMax != null && sysMax > 0f) {
+                return minOf(0.78f, sysMax)
+            }
+        }
+        return 0.78f
+    }
+
+    fun isAttached(layer: Layer): Boolean = views.containsKey(layer)
+
+    fun attachOrUpdate(
+        layer: Layer,
+        view: View,
+        lp: WindowManager.LayoutParams,
+        preferA11yOverlay: Boolean = false
+    ) {
+        val a11yWm = if (preferA11yOverlay) a11yWindowManagerProvider() else null
+        val targetWm = a11yWm ?: appWindowManager
+
+        // Enforce Android 12+ untrusted-touch opacity ceiling on L1 fallback TYPE_APPLICATION_OVERLAY
+        if (layer == Layer.L1_AMBIENT && a11yWm == null) {
+            lp.alpha = minOf(lp.alpha.coerceIn(0f, 1f), maxObscuringOpacity())
+        }
+
+        val existingView = views[layer]
+        val existingOwner = owners[layer]
+        if (existingView === view && existingOwner === targetWm) {
+            params[layer] = lp
+            runCatching { targetWm.updateViewLayout(view, lp) }
+            return
+        }
+        if (existingView != null) {
+            removeLayer(layer)
+        }
+        runCatching {
+            targetWm.addView(view, lp)
+            views[layer] = view
+            params[layer] = lp
+            owners[layer] = targetWm
+        }
+    }
+
+    fun removeLayer(layer: Layer) {
+        val v = views.remove(layer) ?: return
+        val wm = owners.remove(layer)
+        params.remove(layer)
+        runCatching { wm?.removeViewImmediate(v) }
+            .onFailure { runCatching { wm?.removeView(v) } }
+    }
+
+    fun setLayerAlpha(layer: Layer, alpha: Float) {
+        val v = views[layer] ?: return
+        v.alpha = alpha.coerceIn(0f, 1f)
+    }
+
+    /** 0ms full-layer teardown on SECURITY_OR_PRIVACY_BARRIER (FLAG_WINDOW_IS_OBSCURED == 0). */
+    fun teardownAllForSecurityBarrier() {
+        Layer.values().forEach { removeLayer(it) }
+    }
+
+    /** Plain HUMAN_YIELDED: remove L1 and L3 immediately; keep compact L2A/L2B resume anchor. */
+    fun collapseForHumanYield() {
+        removeLayer(Layer.L1_AMBIENT)
+        removeLayer(Layer.L3_SHEET)
+    }
+
+    fun windowRect(layer: Layer): Rect? {
+        val v = views[layer] ?: return null
+        if (v.visibility != View.VISIBLE || v.width <= 0 || v.height <= 0) return null
+        val loc = IntArray(2)
+        v.getLocationOnScreen(loc)
+        return Rect(loc[0], loc[1], loc[0] + v.width, loc[1] + v.height)
+    }
+
+    /**
+     * API 30-33 zero-flicker capture fade: uses `view.alpha = 0f` (never `View.INVISIBLE`)
+     * so Pause/Stop buttons remain touchable during screenshot capture.
+     */
+    suspend fun <T> withAlphaFadeForCapture(
+        fadeLayers: Set<Layer> = setOf(Layer.L2B_THUMB, Layer.L3_SHEET),
+        block: suspend () -> T
+    ): T {
+        val savedAlphas = mutableMapOf<Layer, Float>()
+        withContext(Dispatchers.Main) {
+            for (layer in fadeLayers) {
+                val v = views[layer] ?: continue
+                savedAlphas[layer] = v.alpha
+                v.alpha = 0f
+            }
+        }
+        if (savedAlphas.isNotEmpty()) delay(32L)
+        return try {
+            block()
+        } finally {
+            withContext(Dispatchers.Main) {
+                for ((layer, alpha) in savedAlphas) {
+                    views[layer]?.alpha = alpha
+                }
+            }
+        }
+    }
+
+    /**
+     * Checks all interactive windows (L2A + L2B + L3) and sets FLAG_NOT_TOUCHABLE + lp.alpha = 0f
+     * only on windows whose screen Rect overlaps (px, py), restoring cleanly in finally.
+     */
+    suspend fun <T> withTouchPassThroughIfOverlapping(px: Int, py: Int, block: suspend () -> T): T {
+        val overlapping = mutableMapOf<Layer, Pair<Int, Float>>()
+        withContext(Dispatchers.Main) {
+            for (layer in listOf(Layer.L2A_ISLAND, Layer.L2B_THUMB, Layer.L3_SHEET)) {
+                val r = windowRect(layer) ?: continue
+                if (r.contains(px, py)) {
+                    val lp = params[layer] ?: continue
+                    val v = views[layer] ?: continue
+                    val wm = owners[layer] ?: continue
+                    overlapping[layer] = lp.flags to lp.alpha
+                    lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    lp.alpha = 0f
+                    runCatching { wm.updateViewLayout(v, lp) }
+                }
+            }
+        }
+        if (overlapping.isNotEmpty()) delay(16L)
+        return try {
+            block()
+        } finally {
+            if (overlapping.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    for ((layer, saved) in overlapping) {
+                        val lp = params[layer] ?: continue
+                        val v = views[layer] ?: continue
+                        val wm = owners[layer] ?: continue
+                        lp.flags = saved.first
+                        lp.alpha = saved.second
+                        runCatching { wm.updateViewLayout(v, lp) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun destroyAll() {
+        teardownAllForSecurityBarrier()
+    }
+}

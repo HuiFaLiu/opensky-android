@@ -4,11 +4,15 @@ package app.opensky.core
  * MiniSkydive-inspired Streaming Early-Action Gate (半句提前行动安全闸门).
  *
  * Evaluates incremental partial ASR transcripts while the user is still speaking and
- * dispatches ONLY strictly safe, reversible, zero-side-effect pre-actions (e.g., OPEN_APP,
- * read-only SCROLL, BACK, RECALL_SCREEN) once speech has stabilized (>= 300ms).
+ * dispatches ONLY strictly safe, reversible, zero-side-effect pre-actions once speech
+ * has stabilized (>= 300ms).
  *
- * Any partial transcript containing destructive, financial, submission, or commitment cues
- * is unconditionally blocked until the final utterance is confirmed.
+ * v2.9.0 hardening (B-10):
+ *  - Unconditionally blocks negation prefixes ("别", "不要", "不用", "暂停", "取消", "don't", "not")
+ *    so negative commands like "别打开微信" or "don't open maps" NEVER trigger speculative dispatch.
+ *  - Supports [openAppOnly] = true (used by v2.9 runtime VoiceFocusRouter) to restrict speculative
+ *    early-action strictly to reversible OPEN_APP while preserving full backwards compatibility
+ *    for existing benchmark suites.
  */
 object StreamingIntentGate {
 
@@ -34,6 +38,11 @@ object StreamingIntentGate {
         "purchase", "submit", "send", "wipe", "format", "cancel order"
     )
 
+    private val negationCues = listOf(
+        "别", "不要", "不用", "先别", "别帮我", "暂停", "取消", "算了", "停止",
+        "don't", "dont", "do not", "not ", "never ", "stop "
+    )
+
     private val openAppRegexes = listOf(
         Regex("""(?:帮我|请|给我|先|去|马上)?(?:打开|启动|进入|切换到)\s*([\u4e00-\u9fa5A-Za-z0-9_+·]{2,14}?)(?:然后|并|再|查|看|搜|发|买|点|订|找|帮|给|里|里面|一下|，|,|\s|$)"""),
         Regex("""(?i)(?:please\s+)?(?:open|launch|switch\s+to)\s+([A-Za-z0-9_+ ]{2,20}?)(?:\s+(?:and|then|to|for|search|find|send|check)\b|,|$)""")
@@ -51,7 +60,8 @@ object StreamingIntentGate {
     fun evaluatePartial(
         partialText: String,
         speechDurationMs: Long,
-        alreadyDispatchedKeys: Set<String> = emptySet()
+        alreadyDispatchedKeys: Set<String> = emptySet(),
+        openAppOnly: Boolean = false
     ): Decision {
         val text = partialText.trim()
         if (text.length < 3 || speechDurationMs < MIN_SPEECH_MS) {
@@ -64,7 +74,12 @@ object StreamingIntentGate {
             return Decision.Blocked("destructive_cue:$matchedDanger")
         }
 
-        // 1. Safe speculative OPEN_APP when user clearly named an app and moved into the rest of the sentence
+        val matchedNegation = negationCues.firstOrNull { lower.contains(it) }
+        if (matchedNegation != null) {
+            return Decision.Blocked("negation_cue:$matchedNegation")
+        }
+
+        // 1. Safe speculative OPEN_APP when user clearly named an app
         for (rx in openAppRegexes) {
             val m = rx.find(text) ?: continue
             val rawApp = m.groupValues.getOrNull(1)?.trim().orEmpty()
@@ -80,7 +95,11 @@ object StreamingIntentGate {
             }
         }
 
-        // 2. Safe read-only SCROLL
+        if (openAppOnly) {
+            return Decision.WaitMore
+        }
+
+        // 2. Safe read-only SCROLL (legacy mode for benchmark compatibility)
         if (scrollDownCues.any { lower.contains(it) }) {
             val key = "scroll:down"
             if (key !in alreadyDispatchedKeys) {

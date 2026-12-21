@@ -46,12 +46,19 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 
+enum class CaptureChannel {
+    WINDOW_API34_ZERO_FLICKER,
+    DISPLAY_FALLBACK_ALPHA_ZERO,
+    TREE_ONLY_API26_29
+}
+
 data class ScreenshotResult(
     val base64Jpeg: String,
     val frameHash: Long,
     val width: Int,
     val height: Int,
-    val isLikelySecureBlack: Boolean
+    val isLikelySecureBlack: Boolean = false,
+    val captureChannel: CaptureChannel = CaptureChannel.DISPLAY_FALLBACK_ALPHA_ZERO
 )
 
 class OpenskyAccessibilityService : AccessibilityService() {
@@ -82,53 +89,6 @@ class OpenskyAccessibilityService : AccessibilityService() {
             return best
         }
 
-        private val APP_ALIASES: Map<String, List<String>> = mapOf(
-            "微信" to listOf("com.tencent.mm", "微信", "wechat"),
-            "wechat" to listOf("com.tencent.mm", "微信", "wechat"),
-            "支付宝" to listOf("com.eg.android.AlipayGphone", "支付宝", "alipay"),
-            "alipay" to listOf("com.eg.android.AlipayGphone", "支付宝", "alipay"),
-            "淘宝" to listOf("com.taobao.taobao", "淘宝", "taobao"),
-            "taobao" to listOf("com.taobao.taobao", "淘宝", "taobao"),
-            "京东" to listOf("com.jingdong.app.mall", "京东", "jd"),
-            "拼多多" to listOf("com.xunmeng.pinduoduo", "拼多多", "pdd"),
-            "美团" to listOf("com.sankuai.meituan", "美团", "meituan"),
-            "饿了么" to listOf("me.ele", "饿了么", "eleme"),
-            "抖音" to listOf("com.ss.android.ugc.aweme", "抖音", "douyin"),
-            "tiktok" to listOf("com.ss.android.ugc.aweme", "com.zhiliaoapp.musically", "抖音", "tiktok"),
-            "小红书" to listOf("com.xingin.xhs", "小红书", "xiaohongshu"),
-            "b站" to listOf("tv.danmaku.bili", "哔哩哔哩", "bilibili"),
-            "哔哩哔哩" to listOf("tv.danmaku.bili", "哔哩哔哩", "bilibili"),
-            "bilibili" to listOf("tv.danmaku.bili", "哔哩哔哩", "bilibili"),
-            "高德" to listOf("com.autonavi.minimap", "高德地图", "amap"),
-            "高德地图" to listOf("com.autonavi.minimap", "高德地图", "amap"),
-            "百度地图" to listOf("com.baidu.BaiduMap", "百度地图"),
-            "滴滴" to listOf("com.sdu.didi.psnger", "滴滴出行", "didi"),
-            "qq" to listOf("com.tencent.mobileqq", "QQ"),
-            "网易云" to listOf("com.netease.cloudmusic", "网易云音乐"),
-            "网易云音乐" to listOf("com.netease.cloudmusic", "网易云音乐"),
-            "qq音乐" to listOf("com.tencent.qqmusic", "QQ音乐"),
-            "知乎" to listOf("com.zhihu.android", "知乎", "zhihu"),
-            "微博" to listOf("com.sina.weibo", "微博", "weibo"),
-            "闲鱼" to listOf("com.taobao.idlefish", "闲鱼"),
-            "钉钉" to listOf("com.alibaba.android.rimet", "钉钉", "dingtalk"),
-            "飞书" to listOf("com.ss.android.lark", "飞书", "lark"),
-            "携程" to listOf("ctrip.android.view", "携程旅行", "携程"),
-            "设置" to listOf("com.android.settings", "设置", "settings"),
-            "settings" to listOf("com.android.settings", "设置", "settings"),
-            "浏览器" to listOf("com.android.chrome", "com.mi.globalbrowser", "com.android.browser", "com.huawei.browser", "chrome", "浏览器"),
-            "chrome" to listOf("com.android.chrome", "chrome"),
-            "相机" to listOf("com.android.camera", "相机", "camera"),
-            "camera" to listOf("com.android.camera", "相机", "camera"),
-            "相册" to listOf("com.miui.gallery", "com.android.gallery3d", "com.google.android.apps.photos", "相册", "图库", "photos"),
-            "时钟" to listOf("com.android.deskclock", "时钟", "闹钟", "clock"),
-            "闹钟" to listOf("com.android.deskclock", "时钟", "闹钟", "clock"),
-            "日历" to listOf("com.android.calendar", "com.google.android.calendar", "日历", "calendar"),
-            "计算器" to listOf("com.android.calculator2", "com.miui.calculator", "计算器", "calculator"),
-            "短信" to listOf("com.android.mms", "短信", "信息", "messages"),
-            "电话" to listOf("com.android.contacts", "com.android.dialer", "电话", "拨号", "phone"),
-            "备忘录" to listOf("com.miui.notes", "com.example.android.notepad", "备忘录", "笔记", "notes"),
-            "notes" to listOf("com.miui.notes", "备忘录", "笔记", "notes")
-        )
     }
 
     @Volatile private var cachedNodes: Map<String, AccessibilityNodeInfo> = emptyMap()
@@ -151,7 +111,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastScreenshotAtMs: Long = 0L
     private val screenshotMutex = Mutex()
-    private val captureExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val captureExecutor = java.util.concurrent.Executors.newFixedThreadPool(2)
     private val clipboardGen = java.util.concurrent.atomic.AtomicInteger(0)
 
     override fun onServiceConnected() {
@@ -159,33 +119,156 @@ class OpenskyAccessibilityService : AccessibilityService() {
         instance = this
     }
 
-    val screenWatcher = app.opensky.core.ScreenMutationTracker()
+    val mutationEvents = kotlinx.coroutines.flow.MutableSharedFlow<app.opensky.core.ScreenMutationTracker.MutationEvent>(
+        extraBufferCapacity = 64
+    )
+    val screenWatcher = app.opensky.core.ScreenMutationTracker(
+        onMutationRecorded = { ev -> mutationEvents.tryEmit(ev) }
+    )
+    val humanPriorityArbiter: app.opensky.core.HumanPriorityArbiter = app.opensky.core.HumanPriorityArbiter()
+    @Volatile var privacyDenylistPackages: Set<String> = emptySet()
+
+    fun resolveZeroFlickerTargetWindowId(): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+        val appWindows = runCatching {
+            windows?.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+        }.getOrNull().orEmpty()
+        if (appWindows.size != 1) return null
+        return appWindows.first().id
+    }
+
+    @Volatile var hasFocusedPasswordField: Boolean = false
+        private set
+    @Volatile var hasAccessibilitySensitiveNode: Boolean = false
+        private set
+    @Volatile var humanFirstEnabled: Boolean = true
+
+    fun canUseZeroFlickerWindowCapture(): Boolean = resolveZeroFlickerTargetWindowId() != null
+
+    fun scoreTreeHealth(controls: List<NormalizedControl>): app.opensky.core.TreeHealthReport {
+        val (sw, sh) = screenSize()
+        val rootArea = (sw.toLong() * sh.toLong()).coerceAtLeast(1L)
+        val samples = controls.map { c ->
+            val areaFrac = ((c.width.toFloat() / 1000f) * (c.height.toFloat() / 1000f)).coerceIn(0f, 1f)
+            app.opensky.core.TreeNodeSample(
+                className = c.role,
+                hasTextOrDesc = c.name.isNotBlank(),
+                isInteractive = c.clickable || c.role == "edittext",
+                isPassword = false,
+                isAccessibilitySensitive = false,
+                areaFraction = areaFrac
+            )
+        }
+        val baseReport = app.opensky.core.TreeHealthScorer.score(samples, rootArea)
+        val report = if (hasFocusedPasswordField || hasAccessibilitySensitiveNode) {
+            baseReport.copy(
+                hasSensitiveContent = true,
+                shouldForceScreenshot = false,
+                summary = "${baseReport.summary},focused_sensitive"
+            )
+        } else {
+            baseReport
+        }
+        app.opensky.android.agent.AgentTelemetryBus.recordTreeHealth(report)
+        return report
+    }
+
+    override fun onKeyEvent(event: android.view.KeyEvent?): Boolean {
+        if (event != null &&
+            event.action == android.view.KeyEvent.ACTION_DOWN &&
+            event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN &&
+            humanPriorityArbiter.state == app.opensky.core.ArbiterState.AGENT_ACTIVE
+        ) {
+            if (humanPriorityArbiter.onHardwareStopKey(System.currentTimeMillis()) == true) {
+                return true
+            }
+        }
+        return super.onKeyEvent(event)
+    }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == packageName) return
+        val nowMs = System.currentTimeMillis()
         val type = event.eventType
         val isWin = type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             type == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         if (isWin || type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            val cls = event.className?.toString().orEmpty()
             screenWatcher.recordEvent(
-                timestampMs = System.currentTimeMillis(),
+                timestampMs = nowMs,
                 packageName = pkg,
                 isWindowChange = isWin,
-                summary = event.className?.toString().orEmpty()
+                summary = cls,
+                regionKey = if (!isWin) "$pkg:$cls" else null
+            )
+        }
+        val isImePkg = pkg.contains("inputmethod", ignoreCase = true) ||
+            pkg.contains("keyboard", ignoreCase = true) ||
+            pkg.contains(".ime", ignoreCase = true) ||
+            pkg.endsWith("ime", ignoreCase = true) ||
+            pkg == "com.sohu.inputmethod.sogou" ||
+            pkg == "com.baidu.input" ||
+            pkg == "com.iflytek.inputmethod"
+        if (isWin && humanFirstEnabled && !isImePkg) {
+            val cls = event.className?.toString().orEmpty()
+            val isTransientSysPopup = pkg == "com.android.systemui" &&
+                (cls.contains("VolumeDialog", ignoreCase = true) || cls.contains("Toast", ignoreCase = true))
+            if (!isTransientSysPopup) {
+                val isLauncherOrUi = pkg in getHomeLauncherPackages()
+                val isDenylisted = privacyDenylistPackages.contains(pkg)
+                humanPriorityArbiter.onWindowChanged(
+                    newPkg = pkg,
+                    newActivity = cls,
+                    isSystemLauncherOrUi = isLauncherOrUi,
+                    isPrivacyDenylisted = isDenylisted,
+                    nowMs = nowMs
+                )
+            }
+        } else if (humanFirstEnabled && !isImePkg && (type == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            type == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED ||
+            type == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ||
+            type == AccessibilityEvent.TYPE_VIEW_SCROLLED)
+        ) {
+            val delta = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                kotlin.math.abs(event.scrollDeltaX) + kotlin.math.abs(event.scrollDeltaY)
+            } else 0
+            humanPriorityArbiter.onAccessibilityUserEvent(
+                eventType = type,
+                pkg = pkg,
+                scrollDelta = delta,
+                nowMs = nowMs
             )
         }
     }
 
-    /** Event-driven zero-LLM quiet wait until transient loading mutations settle. */
+    /** Event-driven SharedFlow zero-polling quiet wait until transient loading mutations settle. */
     suspend fun waitForUiQuiet(quietMs: Long = 300L, maxWaitMs: Long = 1_400L): Boolean {
-        val deadline = System.currentTimeMillis() + maxWaitMs
-        while (System.currentTimeMillis() < deadline) {
-            if (screenWatcher.isScreenQuietFor(quietMs, System.currentTimeMillis())) return true
-            kotlinx.coroutines.delay(90L)
+        val startMs = System.currentTimeMillis()
+        val deadline = startMs + maxWaitMs
+        while (true) {
+            val now = System.currentTimeMillis()
+            if (screenWatcher.isScreenQuietFor(quietMs, now)) return true
+            val remaining = deadline - now
+            if (remaining <= 0L) return false
+            val waitSlice = minOf(quietMs, remaining)
+            val nextEvent = withTimeoutOrNull(waitSlice) {
+                var captured: app.opensky.core.ScreenMutationTracker.MutationEvent? = null
+                try {
+                    mutationEvents.collect { ev ->
+                        captured = ev
+                        throw kotlinx.coroutines.CancellationException("got_event")
+                    }
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    // Single mutation observed
+                }
+                captured
+            }
+            if (nextEvent == null && screenWatcher.isScreenQuietFor(quietMs, System.currentTimeMillis())) {
+                return true
+            }
         }
-        return false
     }
 
     override fun onInterrupt() {}
@@ -432,11 +515,22 @@ class OpenskyAccessibilityService : AccessibilityService() {
         val seenKeyIdx = HashMap<String, Int>(128)
         val maxNodes = maxNodesOverride ?: if (namedSearch) 420 else 160
         val ownPkg = packageName
+        var sawFocusedPassword = false
+        var sawA11ySensitive = false
 
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 35 || raw.size >= maxNodes) return
-            if (!node.isVisibleToUser) return
-            if (node.packageName?.toString() == ownPkg) return
+            if (!runCatching { node.isVisibleToUser }.getOrDefault(false)) return
+            if (runCatching { node.packageName?.toString() }.getOrNull() == ownPkg) return
+
+            if (runCatching { node.isPassword && (node.isFocused || node.isAccessibilityFocused) }.getOrDefault(false)) {
+                sawFocusedPassword = true
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                runCatching { node.isAccessibilityDataSensitive }.getOrDefault(false)
+            ) {
+                sawA11ySensitive = true
+            }
 
             val cls = node.className?.toString().orEmpty().lowercase()
             val isEditable = node.isEditable || cls.contains("edittext")
@@ -513,20 +607,23 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 }
             }
 
-            val count = node.childCount
+            val count = runCatching { node.childCount }.getOrDefault(0)
             for (i in 0 until count) {
                 if (raw.size >= maxNodes) break
-                walk(node.getChild(i), depth + 1)
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                runCatching { walk(child, depth + 1) }
             }
         }
 
         // Walk topmost-layer interactive windows first so foreground popups/dialogs are never starved by background apps
         for (r in orderedInteractiveRoots()) {
             if (raw.size >= maxNodes) break
-            walk(r, 0)
+            runCatching { walk(r, 0) }
         }
 
         cachedNodes = localNodes
+        hasFocusedPasswordField = sawFocusedPassword
+        hasAccessibilitySensitiveNode = sawA11ySensitive
         if (updateTierSignals) {
             lastCaptureRawCount = raw.size
             lastCaptureTruncated = (raw.size >= maxNodes)
@@ -578,7 +675,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun typeText(text: String, submit: Boolean = false): Boolean {
+    suspend fun typeText(text: String, submit: Boolean = false): Boolean {
         val root = rootInActiveWindow
         val focused = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         var target = if (focused != null && focused.isEditable) focused else findFirstEditable(root)
@@ -629,6 +726,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 cm.setPrimaryClip(ClipData.newPlainText("opensky", text))
                 ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
                 if (ok && expectedPrefix.isNotEmpty()) {
+                    kotlinx.coroutines.delay(100L)
                     runCatching { target.refresh() }
                     val actualAfterPaste = target.text?.toString().orEmpty()
                     if (actualAfterPaste.isNotEmpty() && !actualAfterPaste.contains(expectedPrefix, ignoreCase = true)) {
@@ -963,20 +1061,11 @@ class OpenskyAccessibilityService : AccessibilityService() {
     }
 
     fun listInstalledAppNames(maxCount: Int = 80): List<String> {
-        val priorityKeywords = listOf(
-            "音乐", "music", "网易云", "汽水", "酷狗", "酷我", "spotify",
-            "哔哩", "抖音", "快手", "小红书", "视频", "youtube", "爱奇艺", "腾讯视频", "优酷",
-            "微信", "qq", "支付宝", "淘宝", "京东", "拼多多", "美团", "饿了么",
-            "高德", "百度", "浏览器", "chrome", "设置", "笔记", "备忘录", "notes", "便签", "小米", "文件", "相机", "相册", "时钟", "日历", "短信", "电话"
-        )
         return getCachedInstalledApps()
             .map { it.first }
             .filter { it.isNotEmpty() && it.length <= 24 }
             .distinct()
-            .sortedWith(compareByDescending<String> { name ->
-                val low = name.lowercase()
-                if (priorityKeywords.any { low.contains(it) }) 1 else 0
-            }.thenBy { it.length })
+            .sortedBy { it.length }
             .take(maxCount)
     }
 
@@ -985,21 +1074,8 @@ class OpenskyAccessibilityService : AccessibilityService() {
         if (clean.isEmpty()) return@runCatching false
         val pm = packageManager
 
-        // 1. Direct package hit from APP_ALIASES
-        val aliasCandidates = APP_ALIASES[clean].orEmpty()
-        for (cand in aliasCandidates) {
-            if (cand.contains('.')) {
-                val intent = pm.getLaunchIntentForPackage(cand)
-                if (intent != null) {
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    startActivity(intent)
-                    return@runCatching true
-                }
-            }
-        }
-
-        // 2. Ranked search across cached launchable apps (avoids ~150ms PackageManager IPC per call)
-        val terms = (listOf(clean) + aliasCandidates.map { it.lowercase() }).distinct()
+        // Dynamic PackageManager launcher-label index (zero per-app hardcoding)
+        val terms = listOf(clean)
         val entries = getCachedInstalledApps()
 
         var bestPkg: String? = null
@@ -1024,15 +1100,41 @@ class OpenskyAccessibilityService : AccessibilityService() {
     suspend fun takeScreenJpeg(
         cropRegion: ZoomRegion? = null,
         somControls: List<NormalizedControl> = emptyList(),
-        profile: PerceptionProfile = PerceptionProfile.FAST
+        profile: PerceptionProfile = PerceptionProfile.FAST,
+        hideOverlayForDisplayFallback: (suspend () -> Unit)? = null,
+        restoreOverlayAfterFallback: (() -> Unit)? = null
     ): app.opensky.android.ScreenshotResult? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        return screenshotMutex.withLock {
-        val sinceLast = System.currentTimeMillis() - lastScreenshotAtMs
-        if (sinceLast in 0L..190L) {
-            kotlinx.coroutines.delay(200L - sinceLast)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            app.opensky.android.agent.AgentTelemetryBus.recordCaptureChannel(CaptureChannel.TREE_ONLY_API26_29.name)
+            return null
         }
-        withTimeoutOrNull(2200L) {
+        return screenshotMutex.withLock {
+        if (!humanPriorityArbiter.isScreenshotAllowed &&
+            humanPriorityArbiter.state != app.opensky.core.ArbiterState.IDLE
+        ) {
+            return@withLock null
+        }
+        val sinceLast = System.currentTimeMillis() - lastScreenshotAtMs
+        val minIntervalMs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) 350L else 1050L
+        if (sinceLast in 0L until minIntervalMs) {
+            kotlinx.coroutines.delay(minIntervalMs - sinceLast)
+        }
+        val targetWindowId = resolveZeroFlickerTargetWindowId()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && targetWindowId != null) {
+            val winShot = captureViaWindowApi34(targetWindowId, cropRegion, somControls, profile)
+            if (winShot != null) {
+                app.opensky.android.agent.AgentTelemetryBus.recordCaptureChannel(CaptureChannel.WINDOW_API34_ZERO_FLICKER.name)
+                return@withLock winShot
+            }
+            if (!humanPriorityArbiter.isScreenshotAllowed &&
+                humanPriorityArbiter.state != app.opensky.core.ArbiterState.IDLE
+            ) {
+                return@withLock null
+            }
+        }
+        try {
+            hideOverlayForDisplayFallback?.invoke()
+            val displayShot = withTimeoutOrNull(2200L) {
             suspendCancellableCoroutine { cont ->
             takeScreenshot(
                 Display.DEFAULT_DISPLAY,
@@ -1048,13 +1150,25 @@ class OpenskyAccessibilityService : AccessibilityService() {
                         var sourceBmp: Bitmap? = null
                         var scaled: Bitmap? = null
                         var annotated: Bitmap? = null
+                        var bufferClosed = false
+                        fun closeBufferOnce() {
+                            if (!bufferClosed) {
+                                bufferClosed = true
+                                runCatching { result.hardwareBuffer.close() }
+                            }
+                        }
                         try {
                             hw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
                             if (hw == null) {
+                                closeBufferOnce()
                                 if (cont.isActive) cont.resume(null)
                                 return
                             }
                             soft = hw.copy(Bitmap.Config.ARGB_8888, false)
+                            // v2.9 fix: immediately release SurfaceFlinger HardwareBuffer before dHash/SoM/JPEG
+                            runCatching { hw?.recycle() }
+                            hw = null
+                            closeBufferOnce()
                             if (soft == null) {
                                 if (cont.isActive) cont.resume(null)
                                 return
@@ -1125,18 +1239,128 @@ class OpenskyAccessibilityService : AccessibilityService() {
                             if (sourceBmp != null && sourceBmp !== soft) runCatching { sourceBmp.recycle() }
                             runCatching { soft?.recycle() }
                             runCatching { hw?.recycle() }
-                            runCatching { result.hardwareBuffer.close() }
+                            closeBufferOnce()
                         }
                     }
 
                     override fun onFailure(errorCode: Int) {
                         lastScreenshotAtMs = System.currentTimeMillis()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                            errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
+                        ) {
+                            humanPriorityArbiter.onSecurityBarrierDetected(
+                                "ERROR_TAKE_SCREENSHOT_SECURE_WINDOW",
+                                System.currentTimeMillis()
+                            )
+                        }
                         if (cont.isActive) cont.resume(null)
                     }
                 }
             )
             }
         }
+            if (displayShot != null) {
+                app.opensky.android.agent.AgentTelemetryBus.recordCaptureChannel(CaptureChannel.DISPLAY_FALLBACK_ALPHA_ZERO.name)
+            }
+            displayShot
+        } finally {
+            restoreOverlayAfterFallback?.invoke()
+        }
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private suspend fun captureViaWindowApi34(
+        windowId: Int,
+        cropRegion: ZoomRegion?,
+        somControls: List<NormalizedControl>,
+        profile: PerceptionProfile
+    ): app.opensky.android.ScreenshotResult? = withTimeoutOrNull(2200L) {
+        suspendCancellableCoroutine { cont ->
+            takeScreenshotOfWindow(
+                windowId,
+                captureExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                        if (!cont.isActive) {
+                            runCatching { result.hardwareBuffer.close() }
+                            return
+                        }
+                        var hw: Bitmap? = null
+                        var soft: Bitmap? = null
+                        var sourceBmp: Bitmap? = null
+                        var scaled: Bitmap? = null
+                        var annotated: Bitmap? = null
+                        var bufferClosed = false
+                        fun closeBufferOnce() {
+                            if (!bufferClosed) {
+                                bufferClosed = true
+                                runCatching { result.hardwareBuffer.close() }
+                            }
+                        }
+                        try {
+                            hw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
+                            if (hw == null) {
+                                closeBufferOnce()
+                                if (cont.isActive) cont.resume(null)
+                                return
+                            }
+                            soft = hw.copy(Bitmap.Config.ARGB_8888, false)
+                            hw.recycle(); hw = null
+                            closeBufferOnce()
+                            sourceBmp = if (cropRegion != null) {
+                                val cx = ActionValidator.toPixel(cropRegion.x, soft.width)
+                                val cy = ActionValidator.toPixel(cropRegion.y, soft.height)
+                                val cw = ((cropRegion.w / 1000.0) * soft.width).toInt().coerceIn(64, (soft.width - cx).coerceAtLeast(1))
+                                val ch = ((cropRegion.h / 1000.0) * soft.height).toInt().coerceIn(64, (soft.height - cy).coerceAtLeast(1))
+                                Bitmap.createBitmap(soft, cx, cy, cw, ch)
+                            } else soft
+                            scaled = scaleDownIfNeeded(sourceBmp!!, profile.maxEdgePx)
+                            val (hash, isBlack) = computeFrameHashAndBlackCheck(scaled)
+                            val encodedBmp = if (cropRegion == null && somControls.isNotEmpty()) {
+                                annotated = SoMRenderer.annotateCopy(scaled, somControls)
+                                annotated ?: scaled
+                            } else scaled
+                            val baos = ByteArrayOutputStream()
+                            encodedBmp.compress(Bitmap.CompressFormat.JPEG, profile.jpegQuality, baos)
+                            val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                            lastScreenshotAtMs = System.currentTimeMillis()
+                            if (cont.isActive) {
+                                cont.resume(
+                                    app.opensky.android.ScreenshotResult(
+                                        base64Jpeg = b64,
+                                        frameHash = hash,
+                                        width = scaled.width,
+                                        height = scaled.height,
+                                        isLikelySecureBlack = isBlack,
+                                        captureChannel = CaptureChannel.WINDOW_API34_ZERO_FLICKER
+                                    )
+                                )
+                            }
+                        } catch (_: Throwable) {
+                            if (cont.isActive) cont.resume(null)
+                        } finally {
+                            closeBufferOnce()
+                            if (annotated != null && annotated !== scaled) annotated.recycle()
+                            if (scaled != null && scaled !== sourceBmp) scaled.recycle()
+                            if (sourceBmp != null && sourceBmp !== soft) sourceBmp.recycle()
+                            soft?.recycle()
+                            hw?.recycle()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        lastScreenshotAtMs = System.currentTimeMillis()
+                        if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) {
+                            humanPriorityArbiter.onSecurityBarrierDetected(
+                                "ERROR_TAKE_SCREENSHOT_SECURE_WINDOW",
+                                System.currentTimeMillis()
+                            )
+                        }
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+            )
         }
     }
 
@@ -1170,12 +1394,17 @@ class OpenskyAccessibilityService : AccessibilityService() {
     private suspend fun dispatch(gesture: GestureDescription): Boolean =
         withTimeoutOrNull(2000L) {
             suspendCancellableCoroutine { cont ->
+                val leaseId = humanPriorityArbiter.activeLease?.leaseId ?: -1L
                 val ok = dispatchGesture(gesture, object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (leaseId > 0L) {
+                            humanPriorityArbiter.shortenTouchLeaseAfterGestureComplete(leaseId, System.currentTimeMillis())
+                        }
                         if (cont.isActive) cont.resume(true)
                     }
 
                     override fun onCancelled(gestureDescription: GestureDescription?) {
+                        humanPriorityArbiter.onGestureCancelledBySystem(System.currentTimeMillis())
                         if (cont.isActive) cont.resume(false)
                     }
                 }, null)

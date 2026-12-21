@@ -1,13 +1,9 @@
 package app.opensky.android
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,28 +11,39 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
+import app.opensky.android.voice.AsrPartialEvent
+import app.opensky.android.voice.AudioCaptureHub
+import app.opensky.android.voice.CaptureFrame
+import app.opensky.android.voice.CaptureHubListener
+import app.opensky.android.voice.CaptureMode
+import app.opensky.android.voice.StreamingAsrClient
+import app.opensky.android.voice.VadEngineFactory
 import app.opensky.core.LocalCommandRouter
 import app.opensky.core.WakeWordMatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.sqrt
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Dual-engine voice input manager designed for 100% reliability on Chinese Android ROMs (HyperOS/HarmonyOS/ColorOS/OriginOS):
- * - Engine A (Zero-GMS Universal): AudioRecord 16kHz PCM16 mono + RMS Energy VAD -> 44-byte WAV -> Same-Key Cloud ASR
- *   (DashScope qwen3-asr-flash / Gemini audio/wav / OpenAI Whisper). Works on EVERY Android phone without GMS!
- * - Engine B (Native SpeechRecognizer): Used when offline (no API key) or cloud ASR disabled, with zh-CN extras,
- *   full Chinese error diagnostics, and automatic failover to Engine A if native SR fails with service/network error.
+ * Thin full-duplex voice facade (v3.0 M0/M2) over the single-owner [AudioCaptureHub] +
+ * pure OkHttp WSS [StreamingAsrClient] + [app.opensky.android.voice.VoiceFocusRouter].
+ *
+ * Legacy v2.8/v2.9 competing 3-coroutine AudioRecord loops (`recordJob`/`standbyJob`/`bargeInJob`)
+ * and 640ms cumulative WAV HTTP re-uploads are completely deleted.
+ *
+ * Audio path:
+ *  - Primary (Zero-GMS): [AudioCaptureHub] (16kHz PCM16 mono + flavor-selected VadEngine) ->
+ *    [StreamingAsrClient] WSS (`fun-asr-realtime` / OpenAI Realtime), with automatic single-shot
+ *    HTTP WAV fallback on `onFailure(reason)` or non-WSS providers (Gemini/DeepSeek).
+ *  - Offline fallback (no API key): Android [SpeechRecognizer].
  */
 class VoiceInputManager(
     private val context: Context,
@@ -48,30 +55,75 @@ class VoiceInputManager(
     private val onStatus: (String) -> Unit,
     private val onAmplitude: ((Float) -> Unit)? = null,
     private val isTtsSpeaking: () -> Boolean = { false },
-    private val onSpeculativePartial: ((String, Long) -> Unit)? = null
+    private val onSpeculativePartial: ((String, Long) -> Unit)? = null,
+    private val onDualColorPartial: ((stable: String, tentative: String, ttftMs: Long?) -> Unit)? = null,
+    private val onAsrTtftMeasured: ((Long) -> Unit)? = null
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    val captureHub: AudioCaptureHub = AudioCaptureHub(
+        context = context.applicationContext,
+        vadEngine = VadEngineFactory.create(context.applicationContext),
+        onDemotedToMediaSafePersist = { demoted -> prefs?.aecFallbackToMediaSafe = demoted },
+        initialAecDemoted = prefs?.aecFallbackToMediaSafe == true
+    )
+
     private var recognizer: SpeechRecognizer? = null
+    private var asrClient: StreamingAsrClient? = null
+    private var lastAsrKeyHash: Int = 0
+
     private val listening = AtomicBoolean(false)
-    @Volatile private var destroyed = false
-    @Volatile
-    private var usingCloudRecorder = false
-    @Volatile private var recordJob: Job? = null
-    @Volatile private var standbyJob: Job? = null
     private val standbyActive = AtomicBoolean(false)
-    @Volatile private var bargeInJob: Job? = null
     private val bargeInActive = AtomicBoolean(false)
-    @Volatile
-    private var followUpUntilMs: Long = 0L
-    private val manualStopRequested = AtomicBoolean(false)
-    private var nativeBrokenInSession = false
+    private val destroyed = AtomicBoolean(false)
+    private val wssFailedForUtterance = AtomicBoolean(false)
+    private val finalDispatchedForEpoch = AtomicLong(-1L)
+
+    @Volatile private var activeBargeInToken: Long = 0L
+    @Volatile private var activeBargeInCallback: ((String) -> Unit)? = null
+    @Volatile private var followUpUntilMs: Long = 0L
+    @Volatile private var nativeBrokenInSession = false
+    @Volatile private var utteranceStartMs: Long = 0L
+    @Volatile private var latestWssText: String = ""
+
+    // Bounded 280ms pre-speech ring + 18s fallback PCM buffer (single-shot HTTP fallback on WSS error)
+    private val pcmLock = Any()
+    private val preSpeechRing = ArrayDeque<ByteArray>()
+    private var preSpeechBytes = 0
+    private val utterancePcm = ByteArrayOutputStream(64_000)
+    @Volatile private var speechStarted = false
+
+    companion object {
+        private const val PRE_SPEECH_MAX_BYTES = 9_216     // ~288ms @ 16kHz PCM16
+        private const val FALLBACK_PCM_MAX_BYTES = 576_000 // 18s @ 16kHz PCM16
+        private const val MIN_UTTERANCE_BYTES = 6_400      // 200ms
+
+        fun encodePcm16ToWav(pcm: ByteArray, sampleRate: Int = 16_000, channels: Int = 1): ByteArray {
+            val byteRate = sampleRate * channels * 2
+            val totalDataLen = pcm.size + 36
+            val buf = ByteBuffer.allocate(44 + pcm.size).order(ByteOrder.LITTLE_ENDIAN)
+            buf.put("RIFF".toByteArray(Charsets.US_ASCII))
+            buf.putInt(totalDataLen)
+            buf.put("WAVE".toByteArray(Charsets.US_ASCII))
+            buf.put("fmt ".toByteArray(Charsets.US_ASCII))
+            buf.putInt(16)
+            buf.putShort(1)
+            buf.putShort(channels.toShort())
+            buf.putInt(sampleRate)
+            buf.putInt(byteRate)
+            buf.putShort((channels * 2).toShort())
+            buf.putShort(16)
+            buf.put("data".toByteArray(Charsets.US_ASCII))
+            buf.putInt(pcm.size)
+            buf.put(pcm)
+            return buf.array()
+        }
+    }
 
     fun isListening(): Boolean = listening.get()
     fun isStandbyActive(): Boolean = standbyActive.get()
 
-    /** Opens a 10-second hands-free follow-up window right after a task finishes (no wake word needed). */
     fun openPostTaskFollowUpWindow(durationMs: Long = 10_000L) {
         followUpUntilMs = System.currentTimeMillis() + durationMs
     }
@@ -79,24 +131,33 @@ class VoiceInputManager(
     fun hasMicPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
+    private fun getOrCreateAsrClient(): StreamingAsrClient? {
+        val key = prefs?.apiKey?.trim().orEmpty()
+        val url = prefs?.apiBaseUrl?.trim().orEmpty()
+        if (key.isEmpty()) return null
+        val h = 31 * key.hashCode() + url.hashCode()
+        if (asrClient == null || h != lastAsrKeyHash) {
+            asrClient?.abortSession()
+            asrClient = StreamingAsrClient(apiKey = key, baseUrl = url)
+            lastAsrKeyHash = h
+        }
+        return asrClient
+    }
+
     fun start() {
-        stopAlwaysReadyStandby()
-        stopActiveTaskBargeInMonitor()
+        if (destroyed.get()) return
+        standbyActive.set(false)
+        bargeInActive.set(false)
         if (!hasMicPermission()) {
             onStatus("错误：请先在首页授予麦克风权限后再使用语音")
             return
         }
-        val canUseCloudAsr = (prefs?.cloudAsrEnabled != false) &&
-            !prefs?.apiKey.isNullOrBlank() &&
-            aiClient != null
-
-        // On Chinese ROMs, prefer Zero-GMS AudioRecord + Cloud ASR when API key is configured,
-        // or when native SpeechRecognizer is unavailable or already failed in this session.
+        val canUseCloud = (prefs?.cloudAsrEnabled != false) && !prefs?.apiKey.isNullOrBlank() && aiClient != null
         val nativeAvailable = !nativeBrokenInSession &&
             runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
 
-        if (canUseCloudAsr) {
-            startCloudAudioRecord()
+        if (canUseCloud) {
+            startHubCapture(CaptureMode.ACTIVE_DICTATION)
         } else if (nativeAvailable) {
             startNativeRecognizer()
         } else {
@@ -104,704 +165,372 @@ class VoiceInputManager(
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun startCloudAudioRecord() {
-        if (listening.getAndSet(true)) return
-        usingCloudRecorder = true
-        manualStopRequested.set(false)
-        mainHandler.post {
-            onStatus("正在录音（说完自动识别，再点麦克风立即发送）...")
-            onPartial("正在聆听...")
-        }
-
-        recordJob?.cancel()
-        recordJob = ioScope.launch {
-            val sampleRate = 16000
-            val minBuf = AudioRecord.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(3200)
-            val bufSize = maxOf(minBuf * 2, 6400)
-
-            var rec: AudioRecord? = null
-            try {
-                rec = runCatching {
-                    AudioRecord(
-                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                        sampleRate,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        bufSize
-                    )
-                }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
-                    ?: AudioRecord(
-                        MediaRecorder.AudioSource.MIC,
-                        sampleRate,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        bufSize
-                    )
-
-                if (rec.state != AudioRecord.STATE_INITIALIZED) {
-                    finishRecordingWithError("错误：无法打开麦克风（可能被其他应用占用）")
-                    return@launch
-                }
-
-                rec.startRecording()
-                val pcmOut = ByteArrayOutputStream()
-                val preRing = ArrayDeque<ByteArray>() // 14 x 20ms = 280ms pre-speech ring buffer (matches opensky/app/speech.js)
-                val frameBytes = ByteArray(640) // 20ms at 16kHz PCM16 mono
-                var noiseFloor = 180.0
-                var calibrationFrames = 0
-                var speechStarted = false
-                var speechStartMs = 0L
-                var speechFrames = 0
-                var silenceFramesAfterSpeech = 0
-                var totalFrames = 0
-                val maxFrames = 900 // 18 seconds max
-                var incrementalAsrJob: Job? = null
-                var lastIncrementalFrame = 0
-
-                while (isActive && listening.get() && !manualStopRequested.get() && totalFrames < maxFrames) {
-                    val read = rec.read(frameBytes, 0, frameBytes.size)
-                    if (read <= 0) {
-                        if (read < 0) break
-                        continue
-                    }
-                    val copy = frameBytes.copyOf(read)
-                    totalFrames++
-
-                    val rms = computeRmsPcm16(copy, read)
-                    val normAmp = ((rms - noiseFloor).coerceAtLeast(0.0) / 2800.0).toFloat().coerceIn(0.05f, 1f)
-                    if (totalFrames % 2 == 0) {
-                        mainHandler.post { onAmplitude?.invoke(normAmp) }
-                    }
-
-                    if (!speechStarted) {
-                        preRing.addLast(copy)
-                        while (preRing.size > 14) preRing.removeFirst()
-                    } else {
-                        pcmOut.write(copy)
-                    }
-
-                    if (calibrationFrames < 8) {
-                        noiseFloor = (noiseFloor * 0.7) + (rms * 0.3)
-                        calibrationFrames++
-                    } else {
-                        val threshold = maxOf(noiseFloor * 2.1, 300.0)
-                        if (rms > threshold) {
-                            if (!speechStarted) {
-                                speechStarted = true
-                                speechStartMs = System.currentTimeMillis()
-                                // Flush 280ms pre-speech ring buffer so first syllable is never clipped!
-                                preRing.forEach { pcmOut.write(it) }
-                                preRing.clear()
-                                mainHandler.post { onPartial("正在说话...") }
-                            }
-                            speechFrames++
-                            silenceFramesAfterSpeech = 0
-                            // MiniSkydive-style incremental streaming ASR chunking (non-blocking, zero pile-up)
-                            val incClient = aiClient
-                            if (incClient != null &&
-                                speechFrames >= 22 &&
-                                (speechFrames - lastIncrementalFrame) >= 32 &&
-                                incrementalAsrJob?.isActive != true
-                            ) {
-                                lastIncrementalFrame = speechFrames
-                                val snapPcm = pcmOut.toByteArray()
-                                val elapsedSpeech = (System.currentTimeMillis() - speechStartMs).coerceAtLeast(300L)
-                                incrementalAsrJob = ioScope.launch {
-                                    val partial = runCatching {
-                                        incClient.transcribeAudioWav(encodePcm16ToWav(snapPcm, sampleRate)).trim()
-                                    }.getOrDefault("")
-                                    if (partial.isNotEmpty() && listening.get() && !destroyed) {
-                                        mainHandler.post {
-                                            if (listening.get() && !destroyed) {
-                                                onPartial(partial)
-                                                onSpeculativePartial?.invoke(partial, elapsedSpeech)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } else if (speechStarted) {
-                            silenceFramesAfterSpeech++
-                            // Adaptive trailing silence: 520ms after substantive speech (>=360ms), 720ms otherwise
-                            val dynamicStopFrames = if (speechFrames >= 18) 26 else 36
-                            if (silenceFramesAfterSpeech >= dynamicStopFrames) {
-                                break
-                            }
-                        } else if (totalFrames > 250) {
-                            break
-                        }
-                    }
-                }
-
-                // If user manually stopped before VAD triggered, still flush ring buffer
-                if (!speechStarted && manualStopRequested.get()) {
-                    preRing.forEach { pcmOut.write(it) }
-                }
-
-                incrementalAsrJob?.cancel()
-                runCatching { rec?.stop() }
-                runCatching { rec?.release() }
-                rec = null
-                listening.set(false)
-                usingCloudRecorder = false
-
-                // Trim excess trailing silence (keep 200ms = 6400 bytes tail) to slash WAV upload size & ASR latency!
-                val fullPcm = pcmOut.toByteArray()
-                val trimBytes = if (silenceFramesAfterSpeech > 10) ((silenceFramesAfterSpeech - 10) * 640).coerceAtMost(fullPcm.size / 2) else 0
-                val rawPcm = if (trimBytes > 0) fullPcm.copyOf(fullPcm.size - trimBytes) else fullPcm
-                // Need at least ~280ms of audio and either detected speech or manual stop
-                if (rawPcm.size < 9000 || (!speechStarted && !manualStopRequested.get())) {
-                    mainHandler.post {
-                        onPartial("")
-                        onStatus("未检测到清晰语音，请靠近麦克风重试")
-                    }
-                    return@launch
-                }
-
-                mainHandler.post {
-                    onStatus("正在识别语音...")
-                    onPartial("正在转写...")
-                }
-
-                val client = aiClient ?: return@launch
-                val wavBytes = encodePcm16ToWav(rawPcm, sampleRate)
-                val transcript = client.transcribeAudioWav(wavBytes).trim()
-                withContext(Dispatchers.Main) {
-                    if (destroyed) return@withContext
-                    if (transcript.isNotEmpty()) {
-                        onPartial(transcript)
-                        onStatus("识别成功")
-                        onFinalCommand(transcript)
-                    } else {
-                        onPartial("")
-                        onStatus("未听清内容，请重试")
-                    }
-                }
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                finishRecordingWithError("错误：语音识别失败（${t.message ?: "请检查网络或 API Key"}）")
-            } finally {
-                runCatching { rec?.stop() }
-                runCatching { rec?.release() }
-                rec = null
-                listening.set(false)
-                usingCloudRecorder = false
-            }
-        }
-    }
-
-    private fun finishRecordingWithError(msg: String) {
-        listening.set(false)
-        usingCloudRecorder = false
-        mainHandler.post {
-            onPartial("")
-            onStatus(msg)
-        }
-    }
-
-    private fun startNativeRecognizer() {
-        mainHandler.post {
-            if (destroyed || !listening.compareAndSet(false, true)) return@post
-            usingCloudRecorder = false
-            if (recognizer == null) {
-                recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
-                if (recognizer == null) {
-                    listening.set(false)
-                    nativeBrokenInSession = true
-                    if (prefs?.cloudAsrEnabled == true && !prefs.apiKey.isBlank() && aiClient != null) {
-                        startCloudAudioRecord()
-                    } else {
-                        onStatus("错误：系统语音识别服务初始化失败")
-                    }
-                    return@post
-                }
-                recognizer?.setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) = onStatus("正在聆听（系统语音）...")
-                    override fun onBeginningOfSpeech() = onStatus("正在说话...")
-                    override fun onRmsChanged(rmsdB: Float) {}
-                    override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() = onStatus("正在识别...")
-
-                    override fun onError(error: Int) {
-                        listening.set(false)
-                        val fatal = error in setOf(
-                            SpeechRecognizer.ERROR_CLIENT,
-                            SpeechRecognizer.ERROR_NETWORK,
-                            SpeechRecognizer.ERROR_SERVER,
-                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
-                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY
-                        )
-                        if (fatal) {
-                            nativeBrokenInSession = true
-                            runCatching { recognizer?.destroy() }
-                            recognizer = null
-                            // Auto-failover to Zero-GMS Cloud ASR when enabled and API Key is configured
-                            if (prefs?.cloudAsrEnabled == true && !prefs.apiKey.isBlank() && aiClient != null) {
-                                startCloudAudioRecord()
-                                return
-                            }
-                        }
-                        onStatus("错误：${mapSpeechError(error)}")
-                    }
-
-                    override fun onResults(results: Bundle?) {
-                        listening.set(false)
-                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull()?.trim().orEmpty()
-                        if (text.isNotEmpty()) {
-                            onPartial(text)
-                            onFinalCommand(text)
-                        } else {
-                            onStatus("未听清内容，请重试")
-                        }
-                    }
-
-                    private var nativeSpeechStartMs = 0L
-
-                    override fun onPartialResults(partialResults: Bundle?) {
-                        val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull()?.trim().orEmpty()
-                        if (text.isNotEmpty()) {
-                            if (nativeSpeechStartMs == 0L) nativeSpeechStartMs = System.currentTimeMillis() - 320L
-                            val elapsed = (System.currentTimeMillis() - nativeSpeechStartMs).coerceAtLeast(320L)
-                            onPartial(text)
-                            onSpeculativePartial?.invoke(text, elapsed)
-                            if (router.route(text) != null) {
-                                nativeSpeechStartMs = 0L
-                                listening.set(false)
-                                stop(cancel = true)
-                                onFinalCommand(text)
-                            }
-                        }
-                    }
-
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
-                })
-            }
-
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN")
-                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
-            }
-            runCatching {
-                recognizer?.startListening(intent)
-            }.onFailure {
-                listening.set(false)
-                nativeBrokenInSession = true
-                if (prefs?.cloudAsrEnabled == true && !prefs.apiKey.isBlank() && aiClient != null) {
-                    startCloudAudioRecord()
-                } else {
-                    onStatus("错误：系统语音启动受限（${it.message ?: "请开启云端语音"}）")
-                }
-            }
-        }
-    }
-
-    /**
-     * When [cancel] is false: stops recording and immediately transcribes what was captured.
-     * When [cancel] is true: discards audio / cancels recognition without firing a command.
-     */
-    fun stop(cancel: Boolean = false) {
-        if (usingCloudRecorder) {
-            if (cancel) {
-                listening.set(false)
-                recordJob?.cancel()
-                usingCloudRecorder = false
-            } else {
-                // Signal loop to exit cleanly and transcribe recorded audio immediately!
-                manualStopRequested.set(true)
-            }
-            return
-        }
-        mainHandler.post {
-            listening.set(false)
-            if (cancel) {
-                runCatching { recognizer?.cancel() }
-            } else {
-                runCatching { recognizer?.stopListening() }
-            }
-        }
-    }
-
-    /**
-     * Low-Token Always-Ready Mode (Opensky / Skydive hands-free philosophy):
-     * Runs a local 16kHz RMS Energy VAD loop consuming ZERO cloud tokens while silent.
-     * Only when sustained human speech is detected does it transcribe the short clip and
-     * check for the wake word ("浮光" / "Opensky") — or accept directly during the 10s post-task follow-up window.
-     */
-    @SuppressLint("MissingPermission")
     fun startAlwaysReadyStandby() {
-        if (destroyed) return
-        if (!hasMicPermission()) return
-        if (prefs?.alwaysReadyVoice != true) return
-        if (listening.get() || standbyActive.getAndSet(true)) return
-        val canUseCloud = (prefs.cloudAsrEnabled) && prefs.apiKey.isNotBlank() && aiClient != null
-        if (!canUseCloud) {
-            standbyActive.set(false)
-            return
-        }
-
-        standbyJob?.cancel()
-        standbyJob = ioScope.launch {
-            val sampleRate = 16000
-            val minBuf = AudioRecord.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(3200)
-            val bufSize = maxOf(minBuf * 2, 6400)
-
-            var rec: AudioRecord? = null
-            try {
-                rec = runCatching {
-                    AudioRecord(
-                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                        sampleRate,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        bufSize
-                    )
-                }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
-                    ?: AudioRecord(
-                        MediaRecorder.AudioSource.MIC,
-                        sampleRate,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        bufSize
-                    )
-
-                if (rec.state != AudioRecord.STATE_INITIALIZED) {
-                    standbyActive.set(false)
-                    return@launch
-                }
-
-                rec.startRecording()
-                val frameBytes = ByteArray(640) // 20ms
-                var noiseFloor = 220.0
-                var cal = 0
-
-                while (isActive && standbyActive.get() && !listening.get()) {
-                    val preRing = ArrayDeque<ByteArray>()
-                    val pcmOut = ByteArrayOutputStream()
-                    var speechStarted = false
-                    var speechFrames = 0
-                    var silenceFrames = 0
-                    var burstFrames = 0
-
-                    while (isActive && standbyActive.get() && !listening.get() && burstFrames < 320) {
-                        val read = rec?.read(frameBytes, 0, frameBytes.size) ?: -1
-                        if (read <= 0) {
-                            if (read < 0) break
-                            continue
-                        }
-                        if (isTtsSpeaking()) {
-                            speechStarted = false
-                            speechFrames = 0
-                            silenceFrames = 0
-                            preRing.clear()
-                            pcmOut.reset()
-                            continue
-                        }
-                        val copy = frameBytes.copyOf(read)
-                        val rms = computeRmsPcm16(copy, read)
-
-                        if (cal < 12) {
-                            noiseFloor = (noiseFloor * 0.75) + (rms * 0.25)
-                            cal++
-                            continue
-                        }
-
-                        val threshold = maxOf(noiseFloor * 2.5, 420.0)
-                        if (!speechStarted) {
-                            preRing.addLast(copy)
-                            while (preRing.size > 14) preRing.removeFirst()
-                            if (rms > threshold) {
-                                speechFrames++
-                                if (speechFrames >= 5) { // 100ms sustained energy
-                                    speechStarted = true
-                                    preRing.forEach { pcmOut.write(it) }
-                                    preRing.clear()
-                                    burstFrames = speechFrames
-                                }
-                            } else {
-                                speechFrames = 0
-                                // Slowly adapt ambient noise floor while idle
-                                noiseFloor = (noiseFloor * 0.985) + (rms * 0.015)
-                            }
-                        } else {
-                            pcmOut.write(copy)
-                            burstFrames++
-                            if (rms > threshold * 0.85) {
-                                speechFrames++
-                                silenceFrames = 0
-                            } else {
-                                silenceFrames++
-                                if (silenceFrames >= 32) break // ~640ms trailing silence
-                            }
-                        }
-                    }
-
-                    if (!speechStarted || !standbyActive.get() || listening.get()) continue
-                    val rawPcm = pcmOut.toByteArray()
-                    if (rawPcm.size < 11_000 || speechFrames < 10) continue
-
-                    val inFollowUp = System.currentTimeMillis() <= followUpUntilMs
-                    val wav = encodePcm16ToWav(rawPcm, sampleRate)
-                    val transcript = runCatching { aiClient?.transcribeAudioWav(wav)?.trim().orEmpty() }.getOrDefault("")
-                    if (destroyed || !isActive || !standbyActive.get() || listening.get()) continue
-                    if (transcript.isEmpty()) continue
-
-                    val wake = WakeWordMatcher.match(
-                        transcript = transcript,
-                        customWakeWord = prefs.wakeWord,
-                        allowWithoutWakeWord = inFollowUp
-                    )
-                    if (wake.matched) {
-                        if (wake.command.isNotEmpty()) {
-                            withContext(Dispatchers.Main) {
-                                onPartial(wake.command)
-                                onFinalCommand(wake.command)
-                            }
-                        } else {
-                            // User only called wake word ("浮光") -> switch into active listening for command!
-                            standbyActive.set(false)
-                            runCatching { rec?.stop() }; runCatching { rec?.release() }
-                            rec = null
-                            withContext(Dispatchers.Main) {
-                                onStatus("我在听，请说指令...")
-                                start()
-                            }
-                            return@launch
-                        }
-                    }
-                }
-            } catch (_: kotlinx.coroutines.CancellationException) {
-                // normal cancel
-            } catch (_: Throwable) {
-                // silently recover without annoying toasts in standby
-            } finally {
-                runCatching { rec?.stop() }
-                runCatching { rec?.release() }
-                standbyActive.set(false)
-            }
-        }
-    }
-
-
-    /**
-     * Full-Duplex Hands-Free Barge-In Monitor:
-     * Runs a zero-token local 16kHz RMS VAD loop while the agent is executing a task
-     * (gating out TTS playback via isTtsSpeaking() to prevent self-interruption).
-     * When the user speaks mid-task ("停一下，别点提交，返回看优惠券"), transcribes the short
-     * interrupt clip immediately and invokes [onBargeIn] to cancel/steer the active VLM call.
-     */
-    @SuppressLint("MissingPermission")
-    fun startActiveTaskBargeInMonitor(onBargeIn: (String) -> Unit) {
-        if (destroyed || !hasMicPermission()) return
-        if (listening.get() || standbyActive.get() || bargeInActive.getAndSet(true)) return
-        val client = aiClient
-        if (client == null || prefs?.apiKey.isNullOrBlank()) {
-            bargeInActive.set(false)
-            return
-        }
-        bargeInJob?.cancel()
-        bargeInJob = ioScope.launch {
-            val sampleRate = 16000
-            val minBuf = AudioRecord.getMinBufferSize(
-                sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(3200)
-            var rec: AudioRecord? = null
-            try {
-                rec = runCatching {
-                    AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf * 2, 6400))
-                }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
-                    ?: AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf * 2, 6400))
-                if (rec.state != AudioRecord.STATE_INITIALIZED) return@launch
-                rec.startRecording()
-
-                val frameBytes = ByteArray(640) // 20ms
-                val preRing = ArrayDeque<ByteArray>()
-                var noiseFloor = 240.0
-                var calFrames = 0
-                var speaking = false
-                var speechFrames = 0
-                var silenceFrames = 0
-                val pcmOut = ByteArrayOutputStream()
-
-                while (isActive && bargeInActive.get() && !destroyed) {
-                    val read = rec.read(frameBytes, 0, frameBytes.size)
-                    if (read <= 0) continue
-                    if (isTtsSpeaking()) {
-                        speaking = false; speechFrames = 0; silenceFrames = 0; pcmOut.reset(); preRing.clear()
-                        continue
-                    }
-                    val copy = frameBytes.copyOf(read)
-                    val rms = computeRmsPcm16(copy, read)
-                    if (calFrames < 10) {
-                        noiseFloor = (noiseFloor * 0.7) + (rms * 0.3)
-                        calFrames++
-                        continue
-                    }
-                    val thresh = maxOf(noiseFloor * 2.5, 420.0)
-                    if (!speaking) {
-                        preRing.addLast(copy)
-                        while (preRing.size > 12) preRing.removeFirst()
-                        if (rms > thresh) {
-                            speaking = true
-                            speechFrames = 1
-                            silenceFrames = 0
-                            pcmOut.reset()
-                            preRing.forEach { pcmOut.write(it) }
-                            preRing.clear()
-                        } else {
-                            noiseFloor = (noiseFloor * 0.96) + (rms * 0.04)
-                        }
-                    } else {
-                        pcmOut.write(copy)
-                        if (rms > thresh * 0.78) {
-                            speechFrames++
-                            silenceFrames = 0
-                        } else {
-                            silenceFrames++
-                        }
-                        if (silenceFrames >= 21 || speechFrames >= 220) {
-                            val raw = pcmOut.toByteArray()
-                            speaking = false; silenceFrames = 0; pcmOut.reset()
-                            if (speechFrames >= 10 && raw.size >= 8000) {
-                                val text = runCatching {
-                                    client.transcribeAudioWav(encodePcm16ToWav(raw, sampleRate)).trim()
-                                }.getOrDefault("")
-                                if (text.isNotEmpty() && bargeInActive.get() && !destroyed) {
-                                    mainHandler.post { onBargeIn(text) }
-                                }
-                            }
-                            speechFrames = 0
-                        }
-                    }
-                }
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-            } finally {
-                runCatching { rec?.stop() }
-                runCatching { rec?.release() }
-                bargeInActive.set(false)
-            }
-        }
-    }
-
-    fun stopActiveTaskBargeInMonitor() {
-        bargeInActive.set(false)
-        bargeInJob?.cancel()
-        bargeInJob = null
+        if (destroyed.get() || !hasMicPermission()) return
+        if (prefs?.cloudAsrEnabled == false || prefs?.apiKey.isNullOrBlank() || aiClient == null) return
+        if (listening.get() || bargeInActive.get()) return
+        standbyActive.set(true)
+        startHubCapture(CaptureMode.STANDBY_WAKE)
     }
 
     fun stopAlwaysReadyStandby() {
+        if (!standbyActive.getAndSet(false)) return
+        if (!listening.get() && !bargeInActive.get()) {
+            ioScope.launch { captureHub.switchMode(CaptureMode.IDLE_OFF, null) }
+        }
+    }
+
+    fun startActiveTaskBargeInMonitor(token: Long, onInterruptTranscript: (String) -> Unit) {
+        if (destroyed.get() || !hasMicPermission()) return
+        if (prefs?.cloudAsrEnabled == false || prefs?.apiKey.isNullOrBlank() || aiClient == null) return
+        activeBargeInToken = token
+        activeBargeInCallback = onInterruptTranscript
+        bargeInActive.set(true)
         standbyActive.set(false)
-        standbyJob?.cancel()
-        standbyJob = null
+        startHubCapture(CaptureMode.TASK_BARGE_IN)
+    }
+
+    fun stopActiveTaskBargeInMonitor(token: Long? = null) {
+        if (token != null && activeBargeInToken != token) return
+        bargeInActive.set(false)
+        activeBargeInCallback = null
+        asrClient?.abortSession()
+        if (!listening.get() && !standbyActive.get()) {
+            ioScope.launch { captureHub.switchMode(CaptureMode.IDLE_OFF, null) }
+        }
+    }
+
+    fun stop(cancel: Boolean = false) {
+        listening.set(false)
+        if (cancel) {
+            asrClient?.abortSession()
+            clearUtteranceBuffers()
+            ioScope.launch {
+                if (!standbyActive.get() && !bargeInActive.get()) {
+                    captureHub.switchMode(CaptureMode.IDLE_OFF, null)
+                }
+            }
+        } else {
+            // Manual tap to finish active dictation immediately
+            val epoch = captureHub.sessionEpoch
+            finishActiveUtterance(CaptureMode.ACTIVE_DICTATION, epoch)
+        }
+        mainHandler.post { runCatching { recognizer?.cancel() } }
     }
 
     suspend fun stopAndAwaitRelease(cancel: Boolean = true) {
-        val pendingStandby = standbyJob
-        stopAlwaysReadyStandby()
-        pendingStandby?.join()
-
-        val pendingRecord = recordJob
-        if (usingCloudRecorder) {
-            if (cancel) {
-                listening.set(false)
-                pendingRecord?.cancel()
-                usingCloudRecorder = false
-            } else {
-                manualStopRequested.set(true)
-            }
-            pendingRecord?.join()
-            return
-        }
-        withContext(Dispatchers.Main) {
-            listening.set(false)
-            if (cancel) {
-                runCatching { recognizer?.cancel() }
-            } else {
-                runCatching { recognizer?.stopListening() }
-            }
-        }
-        pendingRecord?.join()
+        listening.set(false)
+        standbyActive.set(false)
+        bargeInActive.set(false)
+        activeBargeInCallback = null
+        if (cancel) asrClient?.abortSession() else asrClient?.finishUtterance()
+        clearUtteranceBuffers()
+        captureHub.stopAndAwaitRelease()
+        mainHandler.post { runCatching { recognizer?.cancel() } }
     }
 
     fun destroy() {
-        destroyed = true
-        stopAlwaysReadyStandby()
+        if (!destroyed.compareAndSet(false, true)) return
         listening.set(false)
-        recordJob?.cancel()
+        standbyActive.set(false)
+        bargeInActive.set(false)
+        asrClient?.abortSession()
+        captureHub.destroy()
         ioScope.cancel()
-        mainHandler.removeCallbacksAndMessages(null)
         mainHandler.post {
             runCatching { recognizer?.destroy() }
             recognizer = null
         }
     }
 
-    companion object {
-        fun mapSpeechError(error: Int): String = when (error) {
-            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "请先授予麦克风权限"
-            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "系统语音网络不可达（建议开启云端语音）"
-            SpeechRecognizer.ERROR_NO_MATCH -> "未听清内容，请重试"
-            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "说话超时，未检测到语音"
-            SpeechRecognizer.ERROR_AUDIO -> "麦克风录音失败"
-            SpeechRecognizer.ERROR_CLIENT -> "国产系统语音服务不兼容，请在首页填入 Key 使用云端语音"
-            SpeechRecognizer.ERROR_SERVER -> "系统语音服务异常"
-            else -> "语音识别失败（错误码 $error）"
-        }
-
-        fun computeRmsPcm16(bytes: ByteArray, length: Int): Double {
-            if (length < 2) return 0.0
-            var sumSq = 0.0
-            val samples = length / 2
-            var i = 0
-            while (i + 1 < length) {
-                val lo = bytes[i].toInt() and 0xFF
-                val hi = bytes[i + 1].toInt()
-                val sample = (hi shl 8) or lo
-                sumSq += sample.toDouble() * sample.toDouble()
-                i += 2
+    private fun startHubCapture(mode: CaptureMode) {
+        clearUtteranceBuffers()
+        wssFailedForUtterance.set(false)
+        latestWssText = ""
+        val isDictation = (mode == CaptureMode.ACTIVE_DICTATION)
+        listening.set(isDictation)
+        if (isDictation) {
+            mainHandler.post {
+                onStatus("正在流式聆听（说完自动识别）...")
+                onPartial("正在聆听...")
+                onDualColorPartial?.invoke("", "正在聆听...", null)
             }
-            return sqrt(sumSq / samples)
         }
 
-        fun encodePcm16ToWav(pcmData: ByteArray, sampleRate: Int = 16000, channels: Int = 1): ByteArray {
-            val byteRate = sampleRate * channels * 2
-            val totalDataLen = pcmData.size + 36
-            val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-            header.put("RIFF".toByteArray(Charsets.US_ASCII))
-            header.putInt(totalDataLen)
-            header.put("WAVE".toByteArray(Charsets.US_ASCII))
-            header.put("fmt ".toByteArray(Charsets.US_ASCII))
-            header.putInt(16) // Subchunk1Size for PCM
-            header.putShort(1) // AudioFormat = 1 (PCM)
-            header.putShort(channels.toShort())
-            header.putInt(sampleRate)
-            header.putInt(byteRate)
-            header.putShort((channels * 2).toShort()) // BlockAlign
-            header.putShort(16) // BitsPerSample
-            header.put("data".toByteArray(Charsets.US_ASCII))
-            header.putInt(pcmData.size)
-            val out = ByteArray(44 + pcmData.size)
-            System.arraycopy(header.array(), 0, out, 0, 44)
-            System.arraycopy(pcmData, 0, out, 44, pcmData.size)
-            return out
+        ioScope.launch {
+            val epoch = captureHub.switchMode(mode, object : CaptureHubListener {
+                override fun onFrame(frame: CaptureFrame) {
+                    captureHub.setTtsSpeaking(isTtsSpeaking())
+                    handleCaptureFrame(frame)
+                }
+
+                override fun onMicSilenced(silenced: Boolean, reason: String) {
+                    if (silenced && listening.get()) {
+                        mainHandler.post { onStatus("麦克风被系统静音（$reason），正在尝试恢复...") }
+                    }
+                }
+            })
+            if (isDictation) {
+                openWssForEpoch(epoch, mode)
+            }
         }
     }
+
+    private fun openWssForEpoch(epoch: Long, mode: CaptureMode) {
+        val client = getOrCreateAsrClient()
+        if (client == null || !client.isWssAvailable()) {
+            wssFailedForUtterance.set(true)
+            return
+        }
+        wssFailedForUtterance.set(false)
+        val ok = client.openSession(
+            sessionEpoch = epoch,
+            onEvent = { ev -> handleAsrEvent(ev, mode) },
+            onFailure = { _ -> wssFailedForUtterance.set(true) }
+        )
+        if (!ok) wssFailedForUtterance.set(true)
+    }
+
+    private fun handleCaptureFrame(frame: CaptureFrame) {
+        // Normalize RMS dBFS (-60..0) -> 0..1 amplitude for CompactVoiceWaveView
+        val normAmp = ((frame.rmsDbfs + 60f) / 45f).coerceIn(0.04f, 1f)
+        if (frame.mode == CaptureMode.ACTIVE_DICTATION || frame.mode == CaptureMode.TASK_BARGE_IN) {
+            mainHandler.post { onAmplitude?.invoke(normAmp) }
+        }
+
+        val pcmBytes = shortsToLeBytes(frame.pcm16, frame.sampleCount)
+        val vad = frame.vad
+
+        if (!speechStarted) {
+            synchronized(pcmLock) {
+                preSpeechRing.addLast(pcmBytes)
+                preSpeechBytes += pcmBytes.size
+                while (preSpeechBytes > PRE_SPEECH_MAX_BYTES && preSpeechRing.isNotEmpty()) {
+                    preSpeechBytes -= preSpeechRing.removeFirst().size
+                }
+            }
+            if (vad.isSpeechOnset) {
+                speechStarted = true
+                utteranceStartMs = frame.capturedAtMs
+                if (frame.mode == CaptureMode.TASK_BARGE_IN) {
+                    openWssForEpoch(frame.sessionEpoch, frame.mode)
+                }
+                val preChunks = synchronized(pcmLock) {
+                    val list = preSpeechRing.toList()
+                    preSpeechRing.clear()
+                    preSpeechBytes = 0
+                    utterancePcm.reset()
+                    for (c in list) utterancePcm.write(c)
+                    list
+                }
+                if (!wssFailedForUtterance.get() && frame.mode != CaptureMode.STANDBY_WAKE) {
+                    for (c in preChunks) asrClient?.pushPcm16(c)
+                }
+            }
+            return
+        }
+
+        synchronized(pcmLock) {
+            if (utterancePcm.size() + pcmBytes.size <= FALLBACK_PCM_MAX_BYTES) {
+                utterancePcm.write(pcmBytes)
+            }
+        }
+        if (!wssFailedForUtterance.get() && frame.mode != CaptureMode.STANDBY_WAKE) {
+            asrClient?.pushPcm16(pcmBytes)
+        }
+
+        if (vad.isEndpoint || vad.shouldInvalidateEarly) {
+            finishActiveUtterance(frame.mode, frame.sessionEpoch)
+        }
+    }
+
+    private fun handleAsrEvent(ev: AsrPartialEvent, mode: CaptureMode) {
+        if (ev.ttftMs != null) {
+            onAsrTtftMeasured?.invoke(ev.ttftMs)
+        }
+        val combined = ev.combinedText.trim()
+        if (combined.isNotEmpty()) {
+            latestWssText = combined
+        }
+        if (mode == CaptureMode.ACTIVE_DICTATION) {
+            mainHandler.post {
+                onPartial(combined)
+                onDualColorPartial?.invoke(ev.stableText, ev.tentativeText, ev.ttftMs)
+            }
+            if (!ev.isFinal && combined.isNotEmpty()) {
+                val elapsed = (System.currentTimeMillis() - utteranceStartMs).coerceAtLeast(0L)
+                onSpeculativePartial?.invoke(combined, elapsed)
+            }
+        }
+        if (ev.isFinal) {
+            dispatchFinalTranscriptOnce(mode, ev.sessionEpoch, combined)
+        }
+    }
+
+    private fun finishActiveUtterance(mode: CaptureMode, epoch: Long) {
+        val rawPcm = synchronized(pcmLock) {
+            val bytes = utterancePcm.toByteArray()
+            utterancePcm.reset()
+            preSpeechRing.clear()
+            preSpeechBytes = 0
+            speechStarted = false
+            bytes
+        }
+        if (mode == CaptureMode.ACTIVE_DICTATION) {
+            listening.set(false)
+            ioScope.launch { captureHub.switchMode(CaptureMode.IDLE_OFF, null) }
+        }
+        if (rawPcm.size < MIN_UTTERANCE_BYTES) {
+            asrClient?.abortSession()
+            return
+        }
+
+        if (mode == CaptureMode.STANDBY_WAKE) {
+            // Standby wake uses local VAD (0 tokens) and single-shot HTTP WAV only on valid speech endpoint
+            transcribeSingleShotHttpFallback(mode, epoch, rawPcm)
+            return
+        }
+
+        if (!wssFailedForUtterance.get() && asrClient?.isWssAvailable() == true) {
+            asrClient?.finishUtterance()
+            // Safety fallback if WSS final doesn't arrive within 1.5s
+            ioScope.launch {
+                kotlinx.coroutines.delay(1_500L)
+                if (finalDispatchedForEpoch.get() != epoch) {
+                    val text = latestWssText.trim()
+                    if (text.isNotEmpty()) {
+                        dispatchFinalTranscriptOnce(mode, epoch, text)
+                    } else {
+                        transcribeSingleShotHttpFallback(mode, epoch, rawPcm)
+                    }
+                }
+            }
+        } else {
+            transcribeSingleShotHttpFallback(mode, epoch, rawPcm)
+        }
+    }
+
+    private fun transcribeSingleShotHttpFallback(mode: CaptureMode, epoch: Long, pcmBytes: ByteArray) {
+        val client = aiClient ?: return
+        val wav = encodePcm16ToWav(pcmBytes, sampleRate = 16_000, channels = 1)
+        ioScope.launch {
+            val text = runCatching { client.transcribeAudioWav(wav) }.getOrNull()?.trim().orEmpty()
+            if (text.isNotEmpty()) {
+                dispatchFinalTranscriptOnce(mode, epoch, text)
+            } else if (mode == CaptureMode.ACTIVE_DICTATION) {
+                mainHandler.post { onStatus("未识别到有效语音，请重试") }
+            }
+        }
+    }
+
+    private fun dispatchFinalTranscriptOnce(mode: CaptureMode, epoch: Long, rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty()) return
+        if (!finalDispatchedForEpoch.compareAndSet(finalDispatchedForEpoch.get(), epoch) &&
+            finalDispatchedForEpoch.get() == epoch
+        ) {
+            // Already dispatched for this epoch
+            return
+        }
+        when (mode) {
+            CaptureMode.STANDBY_WAKE -> {
+                val wakeWord = prefs?.wakeWord ?: "浮光"
+                val inFollowUp = System.currentTimeMillis() <= followUpUntilMs
+                val match = WakeWordMatcher.match(text, wakeWord)
+                when {
+                    match.matched && match.command.isNotBlank() -> {
+                        mainHandler.post { onFinalCommand(match.command) }
+                    }
+                    match.matched -> {
+                        // Zero-ms in-place swap from STANDBY_WAKE -> ACTIVE_DICTATION!
+                        standbyActive.set(false)
+                        startHubCapture(CaptureMode.ACTIVE_DICTATION)
+                    }
+                    inFollowUp && text.length >= 2 -> {
+                        followUpUntilMs = 0L
+                        mainHandler.post { onFinalCommand(text) }
+                    }
+                }
+            }
+            CaptureMode.TASK_BARGE_IN -> {
+                val cb = activeBargeInCallback ?: return
+                mainHandler.post { cb(text) }
+            }
+            CaptureMode.ACTIVE_DICTATION -> {
+                mainHandler.post {
+                    onPartial(text)
+                    onDualColorPartial?.invoke(text, "", null)
+                    onFinalCommand(text)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun clearUtteranceBuffers() {
+        synchronized(pcmLock) {
+            preSpeechRing.clear()
+            preSpeechBytes = 0
+            utterancePcm.reset()
+            speechStarted = false
+        }
+    }
+
+    private fun startNativeRecognizer() {
+        if (listening.getAndSet(true)) return
+        mainHandler.post {
+            onStatus("正在使用系统语音聆听...")
+            val sr = recognizer ?: SpeechRecognizer.createSpeechRecognizer(context).also { recognizer = it }
+            sr.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) = Unit
+                override fun onBeginningOfSpeech() = Unit
+                override fun onRmsChanged(rmsdB: Float) {
+                    onAmplitude?.invoke(((rmsdB + 2f) / 12f).coerceIn(0.05f, 1f))
+                }
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onEndOfSpeech() = Unit
+                override fun onError(error: Int) {
+                    listening.set(false)
+                    if (error == SpeechRecognizer.ERROR_SERVER || error == SpeechRecognizer.ERROR_NETWORK) {
+                        nativeBrokenInSession = true
+                    }
+                    onStatus("系统语音识别失败（code=$error）")
+                }
+                override fun onResults(results: Bundle?) {
+                    listening.set(false)
+                    val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                    if (best.isNotEmpty()) onFinalCommand(best)
+                }
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                    if (p.isNotEmpty()) {
+                        onPartial(p)
+                        onDualColorPartial?.invoke("", p, null)
+                    }
+                }
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            }
+            runCatching { sr.startListening(intent) }.onFailure {
+                listening.set(false)
+                nativeBrokenInSession = true
+                onStatus("系统语音启动失败：${it.message}")
+            }
+        }
+    }
+
+    private fun shortsToLeBytes(src: ShortArray, count: Int): ByteArray {
+        val out = ByteArray(count * 2)
+        for (i in 0 until count) {
+            val v = src[i].toInt()
+            out[i * 2] = (v and 0xFF).toByte()
+            out[i * 2 + 1] = ((v ushr 8) and 0xFF).toByte()
+        }
+        return out
+    }
+
 }

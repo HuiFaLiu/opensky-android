@@ -1,0 +1,98 @@
+package app.opensky.android.overlay
+
+import app.opensky.android.ResponseCardState
+import app.opensky.android.StepPillItem
+import app.opensky.android.voice.VoiceFocusTarget
+import app.opensky.android.voice.VoiceOverlayState
+import app.opensky.core.NormalizedControl
+import app.opensky.core.PerceptionTier
+import app.opensky.core.RiskEffect
+import app.opensky.core.TakeoverReason
+
+enum class OverlayMode {
+    IDLE,
+    LISTENING,
+    THINKING,
+    ACTING,
+    CLARIFY,
+    APPROVAL,
+    HUMAN_YIELDED
+}
+
+enum class GlowMood { WORKING, THINKING, WAITING_CONFIRM, SUCCESS, ERROR }
+
+sealed interface SheetContent {
+    object None : SheetContent
+    data class VoiceInput(
+        val stableText: String,
+        val tentativeText: String,
+        val speculativeLabel: String? = null,
+        val transportBadge: String = "",
+        val keyboardMode: Boolean = false
+    ) : SheetContent
+
+    data class TimelineDrawer(
+        val currentStep: Int,
+        val totalSteps: Int,
+        val tier: PerceptionTier?,
+        val steps: List<StepPillItem>,
+        val steerDraft: String = ""
+    ) : SheetContent
+
+    data class Clarify(
+        val question: String,
+        val options: List<String>,
+        val timeoutMs: Long,
+        val voiceDraft: String = "",
+        val matchedOptionIndex: Int? = null
+    ) : SheetContent
+
+    data class Approval(
+        val title: String,
+        val detail: String,
+        val risk: RiskEffect,
+        val requireManualTap: Boolean,
+        val timeoutMs: Long = 24_000L
+    ) : SheetContent
+
+    data class CompletionToast(
+        val card: ResponseCardState,
+        val autoDismissMs: Long
+    ) : SheetContent
+}
+
+data class OverlayUiSnapshot(
+    val mode: OverlayMode = OverlayMode.IDLE,
+    val statusText: String = "",
+    val stepIndex: Int = 0,
+    val totalSteps: Int = 0,
+    val tier: PerceptionTier? = null,
+    val glowMood: GlowMood = GlowMood.WORKING,
+    val sheet: SheetContent = SheetContent.None,
+    val systemIslandPromoted: Boolean = false,
+    val yieldReason: TakeoverReason? = null,
+    val isSecurityBarrier: Boolean = false,
+    val somControls: List<NormalizedControl> = emptyList()
+) {
+    fun toVoiceOverlayState(): VoiceOverlayState = when (mode) {
+        OverlayMode.IDLE -> if (sheet is SheetContent.CompletionToast) {
+            VoiceOverlayState.COMPLETED_TOAST
+        } else {
+            VoiceOverlayState.IDLE_ISLAND
+        }
+        OverlayMode.LISTENING -> VoiceOverlayState.LISTENING_STREAM
+        OverlayMode.THINKING, OverlayMode.ACTING -> VoiceOverlayState.EXECUTING_COMPACT
+        OverlayMode.CLARIFY -> VoiceOverlayState.NEED_INPUT_CLARIFY
+        OverlayMode.APPROVAL -> VoiceOverlayState.HIGH_RISK_APPROVAL
+        OverlayMode.HUMAN_YIELDED -> VoiceOverlayState.HUMAN_YIELDED
+    }
+
+    val voiceFocus: VoiceFocusTarget
+        get() = when (mode) {
+            OverlayMode.IDLE, OverlayMode.LISTENING -> VoiceFocusTarget.NEW_COMMAND
+            OverlayMode.THINKING, OverlayMode.ACTING -> VoiceFocusTarget.TASK_BARGE_IN
+            OverlayMode.CLARIFY -> VoiceFocusTarget.CLARIFY_DIRECT_REPLY
+            OverlayMode.APPROVAL -> VoiceFocusTarget.APPROVAL_VOICE_GUARD
+            OverlayMode.HUMAN_YIELDED -> VoiceFocusTarget.RESUME_OR_STEER
+        }
+}

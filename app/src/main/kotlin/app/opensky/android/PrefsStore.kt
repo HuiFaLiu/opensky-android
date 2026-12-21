@@ -214,4 +214,44 @@ class PrefsStore(context: Context) {
         saveWorkflows(next)
         return true
     }
+
+    var aecFallbackToMediaSafe: Boolean
+        get() = prefs.getBoolean("aec_fallback_media_safe", false)
+        set(value) = prefs.edit().putBoolean("aec_fallback_media_safe", value).apply()
+
+    var thumbHandleSide: String
+        get() = prefs.getString("thumb_handle_side", "RIGHT") ?: "RIGHT"
+        set(value) = prefs.edit().putString("thumb_handle_side", value).apply()
+
+    var thumbHandleYRatio: Float
+        get() = prefs.getFloat("thumb_handle_y_ratio", 0.65f).coerceIn(0.2f, 0.85f)
+        set(value) = prefs.edit().putFloat("thumb_handle_y_ratio", value.coerceIn(0.2f, 0.85f)).apply()
+
+    var humanFirstEnabled: Boolean
+        get() = prefs.getBoolean("human_first_enabled", true)
+        set(value) = prefs.edit().putBoolean("human_first_enabled", value).apply()
+
+    var yieldSensitivity: Float
+        get() = prefs.getFloat("yield_sensitivity", 0.6f).coerceIn(0.2f, 1.0f)
+        set(value) = prefs.edit().putFloat("yield_sensitivity", value.coerceIn(0.2f, 1.0f)).apply()
+
+    var backgroundAutoSuspendSec: Int
+        get() = prefs.getInt("bg_auto_suspend_sec", 120).coerceIn(30, 600)
+        set(value) = prefs.edit().putInt("bg_auto_suspend_sec", value.coerceIn(30, 600)).apply()
+
+    var privacyDenylistPackages: Set<String>
+        get() = prefs.getStringSet("privacy_denylist_pkgs", emptySet()) ?: emptySet()
+        set(value) = prefs.edit().putStringSet("privacy_denylist_pkgs", value).apply()
+
+    var asrTransportMode: String
+        get() = prefs.getString("asr_transport_mode", "STREAMING_WS") ?: "STREAMING_WS"
+        set(value) = prefs.edit().putString("asr_transport_mode", value).apply()
+
+    var mcpServersJson: String
+        get() = prefs.getString("mcp_servers_json", "[]") ?: "[]"
+        set(value) = prefs.edit().putString("mcp_servers_json", value.trim()).apply()
+
+    var shizukuBackendEnabled: Boolean
+        get() = prefs.getBoolean("shizuku_backend_enabled", false)
+        set(value) = prefs.edit().putBoolean("shizuku_backend_enabled", value).apply()
 }

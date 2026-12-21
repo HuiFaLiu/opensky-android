@@ -1,31 +1,32 @@
 package app.opensky.core
 
 /**
- * Lightweight event-driven Background Screen Watcher (后台零轮询盯屏队列).
+ * Lightweight event-driven Background Screen Watcher (v3.0 M3).
  *
- * Fed by Android AccessibilityEvent (TYPE_WINDOW_STATE_CHANGED / TYPE_WINDOW_CONTENT_CHANGED)
- * or simulated environment events with ~180ms throttling for content mutations while window/package
- * transitions are always recorded immediately.
- *
- * Enables two zero-token optimizations:
- *  1. Zero-IPC Fast Path for StaleFrameGuard: if mutationCountSince(thinkStartMs) == 0,
- *     the screen did not change while the VLM was thinking.
- *  2. Proactive Loading Wait: detects when transient loading/skeleton mutations settle
- *     (isScreenQuietFor) without burning LLM turns on WAIT.
+ * Enhancements over v2.9:
+ *  - Busy-screen animation suppression: ignores repeated TYPE_WINDOW_CONTENT_CHANGED mutations
+ *    when [controlTableHash] is unchanged and mutations stay inside an already-animating [regionKey].
+ *  - Event listener hook for SharedFlow-backed zero-polling `waitForUiQuiet()`.
  */
 class ScreenMutationTracker(
     private val capacity: Int = 16,
-    private val contentThrottleMs: Long = 180L
+    private val contentThrottleMs: Long = 180L,
+    @Volatile var onMutationRecorded: ((MutationEvent) -> Unit)? = null
 ) {
     data class MutationEvent(
         val timestampMs: Long,
         val packageName: String,
         val isWindowChange: Boolean,
-        val summary: String = ""
+        val summary: String = "",
+        val regionKey: String? = null,
+        val controlTableHash: Long = 0L
     )
 
     private val ring = ArrayDeque<MutationEvent>(capacity)
     private var lastContentEventMs: Long = 0L
+    private var lastControlTableHash: Long = 0L
+    private var lastAnimatingRegionKey: String? = null
+    private var consecutiveSameRegionCount: Int = 0
     @Volatile var latestPackage: String = ""
         private set
     @Volatile var lastEventMs: Long = 0L
@@ -36,10 +37,29 @@ class ScreenMutationTracker(
         timestampMs: Long,
         packageName: String,
         isWindowChange: Boolean,
-        summary: String = ""
+        summary: String = "",
+        regionKey: String? = null,
+        controlTableHash: Long = 0L
     ): Boolean {
         val pkg = packageName.trim()
         val pkgChanged = pkg.isNotEmpty() && pkg != latestPackage
+
+        // Busy-screen animation suppression: repeated content-only mutations in the same region
+        // with an identical normalized control-table fingerprint are suppressed after the 1st hit.
+        if (!isWindowChange && !pkgChanged &&
+            controlTableHash != 0L && controlTableHash == lastControlTableHash &&
+            !regionKey.isNullOrBlank() && regionKey == lastAnimatingRegionKey
+        ) {
+            consecutiveSameRegionCount += 1
+            if (consecutiveSameRegionCount >= 2) {
+                return false
+            }
+        } else {
+            consecutiveSameRegionCount = if (!isWindowChange && !regionKey.isNullOrBlank()) 1 else 0
+            lastAnimatingRegionKey = if (isWindowChange || pkgChanged) null else regionKey
+            if (controlTableHash != 0L) lastControlTableHash = controlTableHash
+        }
+
         if (!isWindowChange && !pkgChanged && (timestampMs - lastContentEventMs) < contentThrottleMs) {
             return false
         }
@@ -51,7 +71,16 @@ class ScreenMutationTracker(
         if (ring.size >= capacity) {
             ring.removeFirst()
         }
-        ring.addLast(MutationEvent(timestampMs, pkg.ifEmpty { latestPackage }, isWindowChange || pkgChanged, summary))
+        val ev = MutationEvent(
+            timestampMs = timestampMs,
+            packageName = pkg.ifEmpty { latestPackage },
+            isWindowChange = isWindowChange || pkgChanged,
+            summary = summary,
+            regionKey = regionKey,
+            controlTableHash = controlTableHash
+        )
+        ring.addLast(ev)
+        onMutationRecorded?.invoke(ev)
         return true
     }
 
@@ -80,6 +109,9 @@ class ScreenMutationTracker(
     fun reset() {
         ring.clear()
         lastContentEventMs = 0L
+        lastControlTableHash = 0L
+        lastAnimatingRegionKey = null
+        consecutiveSameRegionCount = 0
         latestPackage = ""
         lastEventMs = 0L
     }

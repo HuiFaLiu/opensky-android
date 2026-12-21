@@ -1,13 +1,29 @@
 package app.opensky.android
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import app.opensky.android.voice.AudioRoutingProfile
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
-class VoiceOutputManager(context: Context) {
+enum class VoiceFeedbackPolicy {
+    SILENT,
+    MILESTONES_ONLY,
+    SUMMARY_ONLY,
+    ALWAYS
+}
+
+class VoiceOutputManager(
+    context: Context,
+    @Volatile var feedbackPolicy: VoiceFeedbackPolicy = VoiceFeedbackPolicy.MILESTONES_ONLY,
+    @Volatile var routingProfile: AudioRoutingProfile = AudioRoutingProfile.MEDIA_SAFE,
+    @Volatile var onSpeakingStateChanged: ((Boolean) -> Unit)? = null
+) {
     private val appContext = context.applicationContext
     private var tts: TextToSpeech? = null
+    private val utteranceSeq = AtomicLong(0L)
     @Volatile
     private var ready = false
     @Volatile
@@ -16,6 +32,8 @@ class VoiceOutputManager(context: Context) {
     private var shutDown = false
     @Volatile
     private var speaking = false
+    @Volatile
+    private var activeUtteranceId: String? = null
     @Volatile
     private var lastSpeechEndMs = 0L
     @Volatile
@@ -27,28 +45,66 @@ class VoiceOutputManager(context: Context) {
         return lastSpeechEndMs > 0L && elapsed in 0L..cooldownMs
     }
 
+    internal fun currentActiveUtteranceId(): String? = activeUtteranceId
+
+    internal fun beginUtteranceTracking(): String {
+        val uid = "opensky_${utteranceSeq.incrementAndGet()}"
+        activeUtteranceId = uid
+        speaking = true
+        onSpeakingStateChanged?.invoke(true)
+        return uid
+    }
+
+    internal fun handleUtteranceStarted(utteranceId: String?) {
+        if (utteranceId != null && utteranceId != activeUtteranceId) return
+        speaking = true
+        onSpeakingStateChanged?.invoke(true)
+    }
+
+    internal fun handleUtteranceEnded(utteranceId: String?) {
+        // B-09 fix: ignore stale callbacks from previous interrupted utterances
+        if (utteranceId != null && utteranceId != activeUtteranceId) return
+        speaking = false
+        activeUtteranceId = null
+        lastSpeechEndMs = System.currentTimeMillis()
+        onSpeakingStateChanged?.invoke(false)
+    }
+
+    private fun audioAttributesFor(profile: AudioRoutingProfile): AudioAttributes {
+        val usage = when (profile) {
+            AudioRoutingProfile.DUPLEX_AEC -> AudioAttributes.USAGE_VOICE_COMMUNICATION
+            AudioRoutingProfile.MEDIA_SAFE -> AudioAttributes.USAGE_ASSISTANT
+        }
+        return AudioAttributes.Builder()
+            .setUsage(usage)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+    }
+
     private fun configureEngine(engine: TextToSpeech) {
         runCatching {
             engine.setSpeechRate(1.08f)
+            engine.setAudioAttributes(audioAttributesFor(routingProfile))
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
-                    speaking = true
+                    handleUtteranceStarted(utteranceId)
                 }
 
                 override fun onDone(utteranceId: String?) {
-                    speaking = false
-                    lastSpeechEndMs = System.currentTimeMillis()
+                    handleUtteranceEnded(utteranceId)
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    speaking = false
-                    lastSpeechEndMs = System.currentTimeMillis()
+                    handleUtteranceEnded(utteranceId)
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
-                    speaking = false
-                    lastSpeechEndMs = System.currentTimeMillis()
+                    handleUtteranceEnded(utteranceId)
+                }
+
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    handleUtteranceEnded(utteranceId)
                 }
             })
         }
@@ -130,28 +186,27 @@ class VoiceOutputManager(context: Context) {
 
     private fun speakNow(clean: String) {
         val engine = synchronized(this) { if (shutDown || !ready) null else tts } ?: return
+        val uid = beginUtteranceTracking()
         runCatching {
             val hasCjk = clean.any { it.code in 0x4E00..0x9FFF }
             engine.language = if (hasCjk) Locale.CHINA else Locale.US
-            speaking = true
+            engine.setAudioAttributes(audioAttributesFor(routingProfile))
             val ret = engine.speak(
                 trimToSentence(clean, 180),
                 TextToSpeech.QUEUE_FLUSH,
                 null,
-                "opensky_${System.currentTimeMillis()}"
+                uid
             )
             if (ret != TextToSpeech.SUCCESS) {
-                speaking = false
-                lastSpeechEndMs = System.currentTimeMillis()
+                handleUtteranceEnded(uid)
             }
         }.onFailure {
-            speaking = false
-            lastSpeechEndMs = System.currentTimeMillis()
+            handleUtteranceEnded(uid)
         }
     }
 
     fun speak(text: String) {
-        if (shutDown) return
+        if (shutDown || feedbackPolicy == VoiceFeedbackPolicy.SILENT) return
         val clean = text.trim()
         if (clean.isEmpty()) return
         if (!ready) {
@@ -161,11 +216,18 @@ class VoiceOutputManager(context: Context) {
         speakNow(clean)
     }
 
+    fun speakMilestone(text: String) {
+        if (feedbackPolicy == VoiceFeedbackPolicy.SILENT || feedbackPolicy == VoiceFeedbackPolicy.SUMMARY_ONLY) return
+        speak(text)
+    }
+
     fun stop() {
         synchronized(this) {
             pendingText = null
+            activeUtteranceId = null
             speaking = false
             lastSpeechEndMs = System.currentTimeMillis()
+            onSpeakingStateChanged?.invoke(false)
             runCatching { tts?.stop() }
         }
     }
@@ -174,7 +236,9 @@ class VoiceOutputManager(context: Context) {
         synchronized(this) {
             shutDown = true
             pendingText = null
+            activeUtteranceId = null
             speaking = false
+            onSpeakingStateChanged?.invoke(false)
             runCatching {
                 tts?.stop()
                 tts?.shutdown()

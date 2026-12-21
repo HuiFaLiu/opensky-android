@@ -1,0 +1,193 @@
+package app.opensky.android.agent
+
+import app.opensky.android.CaptureChannel
+import app.opensky.android.OpenskyAccessibilityService
+import app.opensky.android.OverlayCallbacks
+import app.opensky.android.PrefsStore
+import app.opensky.core.NormalizedControl
+import app.opensky.core.PerceptionProfile
+import app.opensky.core.PerceptionTier
+import app.opensky.core.RiskDegradationPolicy
+import app.opensky.core.TakeoverReason
+import app.opensky.core.TreeHealthReport
+import app.opensky.core.VisualFrameRecord
+import app.opensky.core.VisualMemoryBuffer
+import app.opensky.core.ZoomRegion
+
+data class TurnObservation(
+    val packageName: String,
+    val controls: List<NormalizedControl>,
+    val visibleText: String,
+    val uiFingerprint: Long,
+    val treeHealth: TreeHealthReport,
+    val screenshotBase64: String?,
+    val frameHash: Long,
+    val captureChannel: CaptureChannel,
+    val requiresHumanYield: Boolean = false,
+    val yieldReason: String? = null,
+    val takeoverReason: TakeoverReason? = null
+)
+
+/**
+ * Encapsulates per-turn hybrid perception (v3.0 M3):
+ *  1. Event-driven waitForUiQuiet()
+ *  2. A11y control tree + TreeHealthScorer
+ *  3. RiskDegradationPolicy pre-capture check (password / sensitive / FLAG_SECURE)
+ *  4. On-demand screenshot via API 34+ takeScreenshotOfWindow() or API 30-33 alpha-fade
+ *  5. VisualMemoryBuffer ring storage
+ */
+class TurnObservationManager(
+    private val prefs: PrefsStore,
+    private val callbacks: OverlayCallbacks
+) {
+    val visualMemory = VisualMemoryBuffer(maxFrames = 8)
+
+    fun reset() {
+        visualMemory.reset()
+    }
+
+    suspend fun observe(
+        svc: OpenskyAccessibilityService,
+        tier: PerceptionTier,
+        turnIndex: Int,
+        zoomRegion: ZoomRegion? = null,
+        forceScreenshot: Boolean = false
+    ): TurnObservation {
+        val profile = when (tier) {
+            PerceptionTier.FAST -> PerceptionProfile.FAST
+            PerceptionTier.DETAILED -> PerceptionProfile.DETAILED
+            PerceptionTier.RECOVERY -> PerceptionProfile.RECOVERY
+        }
+        val arbiter = svc.humanPriorityArbiter
+
+        // 1. Wait for UI idle (event-driven SharedFlow + busy-screen animation suppression)
+        svc.waitForUiQuiet(quietMs = 260L, maxWaitMs = 1_100L)
+
+        // 2. Check HumanPriorityArbiter screenshot hard lock BEFORE touching screen
+        if (!arbiter.isScreenshotAllowed) {
+            val actualReason = arbiter.lastSnapshot?.reason ?: TakeoverReason.OUTSIDE_PHYSICAL_TOUCH
+            return TurnObservation(
+                packageName = svc.currentPackageName(),
+                controls = emptyList(),
+                visibleText = "",
+                uiFingerprint = 0L,
+                treeHealth = TreeHealthReport(0f, true, false, false, false, true, "yielded"),
+                screenshotBase64 = null,
+                frameHash = 0L,
+                captureChannel = CaptureChannel.TREE_ONLY_API26_29,
+                requiresHumanYield = true,
+                yieldReason = "已让权给人工操作",
+                takeoverReason = actualReason
+            )
+        }
+
+        // 3. A11y control extraction + TreeHealthScorer
+        val controls = svc.captureControls(maxNodesOverride = profile.rawMaxNodes).take(profile.maxControls)
+        val visibleText = svc.captureVisiblePageText(maxChars = profile.maxVisibleTextChars)
+        val pkg = svc.currentPackageName()
+        val fp = svc.fastUiFingerprint()
+        arbiter.updateObservationContext(pkg = pkg, treeHash = fp.toString())
+        val health = svc.scoreTreeHealth(controls)
+
+        // 4. RiskDegradationPolicy check on real focused password / sensitive A11y signals
+        val preDecision = RiskDegradationPolicy.evaluate(
+            isPasswordFocused = svc.hasFocusedPasswordField,
+            sparseSensitiveTree = svc.hasAccessibilitySensitiveNode && controls.size <= 2
+        )
+        if (preDecision is RiskDegradationPolicy.DegradationDecision.YieldToHuman) {
+            arbiter.onSecurityBarrierDetected(preDecision.userMessageZh)
+            return TurnObservation(
+                packageName = pkg,
+                controls = emptyList(),
+                visibleText = "",
+                uiFingerprint = fp,
+                treeHealth = health,
+                screenshotBase64 = null,
+                frameHash = 0L,
+                captureChannel = CaptureChannel.TREE_ONLY_API26_29,
+                requiresHumanYield = true,
+                yieldReason = preDecision.userMessageZh,
+                takeoverReason = TakeoverReason.SECURITY_OR_PRIVACY_BARRIER
+            )
+        }
+
+        // 5. On-demand screenshot (include Turn 1 visual context when tree score < 0.72 or forced)
+        val needScreenshot = forceScreenshot ||
+            zoomRegion != null ||
+            tier != PerceptionTier.FAST ||
+            health.shouldForceScreenshot ||
+            (turnIndex == 1 && health.score < 0.72f)
+        var shotB64: String? = null
+        var frameHash = 0L
+        var channel = CaptureChannel.TREE_ONLY_API26_29
+
+        if (needScreenshot) {
+            val somList = if (prefs.somVisualEnabled && zoomRegion == null) controls else emptyList()
+            val canZeroFlicker = svc.canUseZeroFlickerWindowCapture()
+            val shot = if (canZeroFlicker) {
+                svc.takeScreenJpeg(
+                    somControls = somList,
+                    cropRegion = zoomRegion,
+                    profile = profile
+                )
+            } else {
+                callbacks.withOverlayHiddenForCapture {
+                    svc.takeScreenJpeg(
+                        somControls = somList,
+                        cropRegion = zoomRegion,
+                        profile = profile
+                    )
+                }
+            }
+            if (shot != null) {
+                val postDecision = RiskDegradationPolicy.evaluate(
+                    lowEntropyBlackFrame = shot.isLikelySecureBlack,
+                    sparseSensitiveTree = health.hasSensitiveContent || controls.size <= 2
+                )
+                if (postDecision is RiskDegradationPolicy.DegradationDecision.YieldToHuman) {
+                    arbiter.onSecurityBarrierDetected(postDecision.userMessageZh)
+                    return TurnObservation(
+                        packageName = pkg,
+                        controls = emptyList(),
+                        visibleText = "",
+                        uiFingerprint = fp,
+                        treeHealth = health,
+                        screenshotBase64 = null,
+                        frameHash = 0L,
+                        captureChannel = shot.captureChannel,
+                        requiresHumanYield = true,
+                        yieldReason = postDecision.userMessageZh,
+                        takeoverReason = TakeoverReason.SECURITY_OR_PRIVACY_BARRIER
+                    )
+                }
+                shotB64 = shot.base64Jpeg
+                frameHash = shot.frameHash
+                channel = shot.captureChannel
+            }
+        }
+
+        visualMemory.record(
+            VisualFrameRecord(
+                turn = turnIndex,
+                packageName = pkg,
+                timestampMs = System.currentTimeMillis(),
+                frameHash = frameHash,
+                uiFingerprint = fp,
+                actionSummary = "turn#$turnIndex (${controls.size} controls)",
+                visualCue = visibleText.take(240),
+                thumbnailBase64 = shotB64?.take(12_000)
+            )
+        )
+
+        return TurnObservation(
+            packageName = pkg,
+            controls = controls,
+            visibleText = visibleText,
+            uiFingerprint = fp,
+            treeHealth = health,
+            screenshotBase64 = shotB64,
+            frameHash = frameHash,
+            captureChannel = channel
+        )
+    }
+}

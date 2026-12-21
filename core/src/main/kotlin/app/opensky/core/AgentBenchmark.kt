@@ -252,7 +252,7 @@ object TokenCostEstimator {
             PerceptionTier.RECOVERY -> 1_450L
         }
         // KV-Cache hit shaves prefill time (~120ms saved when prefix is warm)
-        val cacheSavings = if (cachedPrefixTokens > 0) 110L else 0L
+        val cacheSavings = if (cachedPrefixTokens >= 1_024) 110L else 0L
         return (base - cacheSavings).coerceAtLeast(320L)
     }
 }
@@ -313,10 +313,7 @@ class AgentBenchmarkRunner(
             }
             val hint = stabilizer.formatHint()
             if (hint.isNotBlank()) memory.addNote(hint)
-        } else if (!adaptiveEnabled && partialSeq.isNotEmpty()) {
-            // Baseline waits for full utterance + trailing silence + cloud STT serial round-trip
-            totalLatencyMs += 950L
-        }
+        } // v3.0 anti-self-congratulation: zero artificial +950ms baseline penalty
         val tierCounts = linkedMapOf(
             PerceptionTier.FAST to 0,
             PerceptionTier.DETAILED to 0,
@@ -398,8 +395,8 @@ class AgentBenchmarkRunner(
             } else {
                 PrefixCacheStepStats(
                     cachedTokens = 0,
-                    uncachedTokens = turnNewTokens,
-                    effectiveBilledTokens = turnNewTokens,
+                    uncachedTokens = 1_100 + turnNewTokens,
+                    effectiveBilledTokens = 1_100 + turnNewTokens,
                     compactedThisTurn = false
                 )
             }

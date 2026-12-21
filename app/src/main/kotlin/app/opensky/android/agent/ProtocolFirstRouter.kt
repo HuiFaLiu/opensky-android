@@ -1,0 +1,94 @@
+package app.opensky.android.agent
+
+import app.opensky.android.PrefsStore
+import app.opensky.core.ActionStep
+import app.opensky.core.LocalCommandRouter
+import app.opensky.core.SavedWorkflow
+import app.opensky.core.WorkflowCommand
+import app.opensky.core.WorkflowEngine
+
+sealed interface ProtocolRouteDecision {
+    data class WorkflowAction(val command: WorkflowCommand, val matchedWorkflow: SavedWorkflow? = null) : ProtocolRouteDecision
+    data class McpHandled(val serverName: String, val toolName: String, val output: String) : ProtocolRouteDecision
+    data class LocalAction(val steps: List<ActionStep>, val summary: String) : ProtocolRouteDecision
+    data class PureChat(val prompt: String) : ProtocolRouteDecision
+    object EscalateToVision : ProtocolRouteDecision
+}
+
+/**
+ * Protocol-First Tier-0 Router (v3.0 M3):
+ * 1. Saved Workflows (0-token deterministic execution)
+ * 2. User-configured generic MCP JSON-RPC tools (0-UI-interaction fast lane)
+ * 3. Standard AOSP LocalCommandRouter (0-hardcoded-app-schemes)
+ * 4. Pure chat detection -> text-only reply without screenshot
+ * 5. Otherwise escalate to hybrid A11y + on-demand SoM Vision loop
+ */
+class ProtocolFirstRouter(
+    private val localRouter: LocalCommandRouter,
+    private val prefs: PrefsStore,
+    private val mcpClient: McpJsonRpcClient = McpJsonRpcClient()
+) {
+    private val workflowEngine = WorkflowEngine(localRouter)
+
+    private val pureChatCue = Regex(
+        """^(解释|翻译|总结|写一首|写一段|什么是|为什么|怎么理解|帮我算|计算一下|讲个笑话|你好|你是谁|explain|translate|summarize|what is|why is|who are you)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val deviceActionCue = Regex(
+        """(打开|点击|点一下|滑动|上滑|下滑|输入|搜索|发给|发送|截图|返回|主页|亮度|音量|手电筒|设置|通知|闹钟|定时|open|tap|click|scroll|swipe|type|search|settings)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    suspend fun route(rawInput: String): ProtocolRouteDecision {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return ProtocolRouteDecision.PureChat("")
+
+        // 1. Saved Workflows
+        val workflows = prefs.getWorkflows()
+        val wfCmd = workflowEngine.parseCommand(trimmed)
+        if (wfCmd != null) {
+            val matched = workflows.firstOrNull { it.name.equals(wfCmd.name, ignoreCase = true) }
+            return ProtocolRouteDecision.WorkflowAction(wfCmd, matched)
+        }
+
+        // 2. Generic MCP JSON-RPC Tools (explicit "mcp:<server>/<tool>" or "@mcp <tool> <arg>")
+        val mcpMatch = Regex("""^(?:mcp:|@mcp\s+)([a-zA-Z0-9_\-.]+)(?:/([a-zA-Z0-9_\-.]+))?(?:\s+(.*))?$""", RegexOption.IGNORE_CASE)
+            .matchEntire(trimmed)
+        if (mcpMatch != null) {
+            val servers = mcpClient.parseServerConfigs(prefs.mcpServersJson)
+            val first = mcpMatch.groupValues[1]
+            val second = mcpMatch.groupValues[2]
+            val argText = mcpMatch.groupValues[3].trim()
+            val server = if (second.isNotEmpty()) {
+                servers.firstOrNull { it.name.equals(first, ignoreCase = true) }
+            } else {
+                servers.firstOrNull()
+            }
+            val toolName = if (second.isNotEmpty()) second else first
+            if (server != null) {
+                val args = org.json.JSONObject().apply { if (argText.isNotEmpty()) put("query", argText) }
+                val res = mcpClient.callTool(server, toolName, args)
+                if (res.ok) {
+                    return ProtocolRouteDecision.McpHandled(server.name, toolName, res.content)
+                }
+            }
+        }
+
+        // 3. Standard AOSP LocalCommandRouter (zero per-app private schemes)
+        val localStep = localRouter.route(trimmed)
+        if (localStep != null) {
+            return ProtocolRouteDecision.LocalAction(
+                steps = listOf(localStep),
+                summary = StepDescriber.describe(localStep)
+            )
+        }
+
+        // 4. Pure conversational query (no device/UI intent)
+        if (pureChatCue.containsMatchIn(trimmed) && !deviceActionCue.containsMatchIn(trimmed)) {
+            return ProtocolRouteDecision.PureChat(trimmed)
+        }
+
+        // 5. Hybrid A11y + Vision loop
+        return ProtocolRouteDecision.EscalateToVision
+    }
+}

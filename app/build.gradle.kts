@@ -11,12 +11,36 @@ android {
         applicationId = "app.opensky.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 28
-        versionName = "2.8.0-duplex-stream"
+        versionCode = 30
+        versionName = "3.0.0-true-pipeline"
+    }
+
+    flavorDimensions += "vad"
+    productFlavors {
+        create("cloudOnly") {
+            dimension = "vad"
+            versionNameSuffix = "-cloud"
+        }
+        create("fullNeuralVad") {
+            dimension = "vad"
+            isDefault = true
+            versionNameSuffix = "-neuralvad"
+        }
     }
 
     buildFeatures {
         compose = true
+        buildConfig = false
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+
+    androidResources {
+        noCompress += "onnx"
     }
 
     composeOptions {
@@ -25,6 +49,17 @@ android {
 
     buildTypes {
         release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+        debug {
             isMinifyEnabled = false
         }
     }
@@ -41,12 +76,6 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
-            all {
-                val ts = file("/tmp/my_cacerts.jks")
-                if (ts.exists()) {
-                    it.jvmArgs("-Djavax.net.ssl.trustStore=${ts.absolutePath}", "-Djavax.net.ssl.trustStorePassword=changeit")
-                }
-            }
         }
     }
 }

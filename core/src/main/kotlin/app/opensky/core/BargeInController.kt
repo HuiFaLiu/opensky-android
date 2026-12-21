@@ -3,12 +3,13 @@ package app.opensky.core
 /**
  * Full-Duplex Barge-In Controller (全双工语音打断与无缝转向控制器).
  *
- * Classifies mid-execution voice utterances so the user can either:
- *  - HARD_STOP: immediately halt the running agent ("停", "取消", "别动", "stop")
- *  - STEER_IN_PLACE: cancel only the in-flight VLM call / pending click and inject a
- *    high-priority steering directive into the active PrefixCacheSession & TaskMemory
- *    without losing prior task state ("等等，别点提交，返回上一页看价格")
- *  - IGNORE: ambient noise / very short filler
+ * v2.9.0 hardening (B-10):
+ *  - Removed unconditional `raw.length >= 3` steering that caused ambient 3-character chatter
+ *    ("吃饭了", "对对对", TV background speech) to cancel in-flight VLM calls.
+ *  - Requires either:
+ *      1) Hard-stop command with sufficient SNR (default >= 10 dB), OR
+ *      2) Explicit wake prefix ("浮光...") OR strong steering control cue ("等等/停一下/改成/换成/别点/返回/scroll/instead...")
+ *         with sufficient SNR.
  */
 object BargeInController {
 
@@ -34,7 +35,18 @@ object BargeInController {
         "wait", "hold on", "actually", "instead"
     )
 
-    fun classifyInterrupt(utterance: String, activeGoal: String = ""): Decision {
+    private val steerContainsCues = listOf(
+        "改成", "换成", "换个", "别点", "不要点", "往下", "往上", "返回",
+        "instead", "don't click", "scroll", "go back"
+    )
+
+    fun classifyInterrupt(
+        utterance: String,
+        activeGoal: String = "",
+        snrDb: Float = 15f,
+        wakePrefix: String = "浮光",
+        minControlSnrDb: Float = 10f
+    ): Decision {
         val raw = utterance.trim()
             .trim('，', '。', '！', '？', ',', '.', '!', '?')
             .trim()
@@ -42,6 +54,7 @@ object BargeInController {
 
         val lower = raw.lowercase()
         if (lower in hardStopExact) {
+            if (snrDb < minControlSnrDb) return IGNORE_DECISION
             return Decision(
                 action = Action.HARD_STOP,
                 cleanedDirective = raw,
@@ -49,23 +62,26 @@ object BargeInController {
             )
         }
 
-        // Pure single-character filler noise (e.g. "嗯", "啊") should not interrupt execution
         if (raw.length < 2) return IGNORE_DECISION
 
+        val wakeLower = wakePrefix.trim().lowercase()
+        val hasWakePrefix = wakeLower.isNotEmpty() && lower.startsWith(wakeLower)
         val hasExplicitSteerCue = steerLeadPrefixes.any { lower.startsWith(it) } ||
-            lower.contains("改成") || lower.contains("换成") || lower.contains("别点") ||
-            lower.contains("不要点") || lower.contains("往下") || lower.contains("往上") ||
-            lower.contains("返回") || lower.contains("换个") || lower.contains("instead") ||
-            lower.contains("don't click") || lower.contains("scroll")
+            steerContainsCues.any { lower.contains(it) }
 
-        // Any substantive utterance (>= 3 chars or containing an explicit steering cue) steers in place
-        if (hasExplicitSteerCue || raw.length >= 3) {
+        if (hasWakePrefix || (hasExplicitSteerCue && snrDb >= minControlSnrDb)) {
+            val cleaned = if (hasWakePrefix) {
+                raw.drop(wakePrefix.trim().length).trimStart('，', ',', ' ', '：', ':', '。')
+            } else {
+                raw
+            }
+            if (cleaned.length < 2) return IGNORE_DECISION
             val goalSuffix = if (activeGoal.isNotBlank()) " (previous goal: ${activeGoal.take(60)})" else ""
-            val injection = "[USER_BARGE_IN_STEER: User interrupted mid-execution and said: \"$raw\"$goalSuffix. " +
+            val injection = "[USER_BARGE_IN_STEER: User interrupted mid-execution and said: \"$cleaned\"$goalSuffix. " +
                 "Immediately abort any previous pending click/plan and follow this new instruction on the current screen.]"
             return Decision(
                 action = Action.STEER_IN_PLACE,
-                cleanedDirective = raw,
+                cleanedDirective = cleaned,
                 promptInjection = injection
             )
         }

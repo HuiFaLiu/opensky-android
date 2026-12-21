@@ -207,26 +207,31 @@ class OpenskyBenchmarkTest {
 
     @Test
     fun prefixCacheSessionHitsCacheAndCompactsLocallyAt85PercentWithoutLlm() {
-        val cache = PrefixCacheSession(maxContextTokens = 1_000, highWaterRatio = 0.85, targetRatio = 0.50, systemPromptTokens = 200)
-        // Turn 1: cold prefix (0 cached)
+        // Sub-check A: prefix < 1024 tokens MUST NOT claim cache hits
+        val tiny = PrefixCacheSession(maxContextTokens = 4_000, systemPromptTokens = 200)
+        assertEquals(0, tiny.accountOutgoingTurn(200).cachedTokens)
+        tiny.appendCompletedTurn(1, "T1", "open_app", 220)
+        assertEquals("Prefix < 1024 tokens must report 0 cached", 0, tiny.accountOutgoingTurn(200).cachedTokens)
+
+        // Sub-check B: prefix >= 1024 tokens hits cache and compacts locally at 85%->50%
+        val cache = PrefixCacheSession(maxContextTokens = 2_000, highWaterRatio = 0.85, targetRatio = 0.50, systemPromptTokens = 1_100)
         val t1 = cache.accountOutgoingTurn(200)
         assertEquals(0, t1.cachedTokens)
-        assertEquals(400, t1.uncachedTokens)
+        assertEquals(1_300, t1.uncachedTokens)
         assertFalse(cache.appendCompletedTurn(1, "T1", "open_app", 220))
 
-        // Turn 2: warm prefix (420 cached -> 25% billed)
         val t2 = cache.accountOutgoingTurn(200)
-        assertEquals(420, t2.cachedTokens)
+        assertEquals(1_320, t2.cachedTokens)
         assertEquals(200, t2.uncachedTokens)
         assertTrue(t2.effectiveBilledTokens < t2.cachedTokens + t2.uncachedTokens)
         assertFalse(cache.appendCompletedTurn(2, "T2", "click_number 1", 220))
 
-        // Turn 3: crosses 850 high-water (200 + 220 + 220 + 220 = 860) -> local 85%->50% compaction triggers!
+        // Turn 3: crosses 1700 high-water (1100 + 220*3 = 1760) -> local 85%->50% compaction triggers!
         cache.accountOutgoingTurn(200)
         val compacted = cache.appendCompletedTurn(3, "T3", "type query", 220)
         assertTrue("Should compact locally at >=85% context", compacted)
         assertEquals(1, cache.compactionCount)
-        assertTrue(cache.currentPrefixTokens < 850)
+        assertTrue(cache.currentPrefixTokens < 1_700)
         assertTrue(cache.cacheHitRate > 0.30)
         assertTrue(cache.toConversationTurns().any { it.content.contains("Prior compacted trajectory") })
     }

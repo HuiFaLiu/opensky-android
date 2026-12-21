@@ -232,3 +232,34 @@ object ActionValidator {
         else -> null
     }
 }
+
+/**
+ * Explicit outcome of a single VLM planning round (B-01 fix).
+ * Distinguishes normal completion from mid-think barge-in, human takeover, cancellation,
+ * and transport failure so an interrupted plan is NEVER misclassified as an empty plan / task done.
+ */
+sealed interface PlanOutcome<out T> {
+    data class Completed<T>(
+        val plan: T,
+        val executedDuringStream: List<ActionStep> = emptyList()
+    ) : PlanOutcome<T>
+
+    data class InterruptedByBargeIn(
+        val hint: String,
+        val executedDuringStream: List<ActionStep> = emptyList()
+    ) : PlanOutcome<Nothing>
+
+    data class InterruptedByHumanTakeover(
+        val reason: TakeoverReason,
+        val executedDuringStream: List<ActionStep> = emptyList()
+    ) : PlanOutcome<Nothing>
+
+    data class Cancelled(
+        val executedDuringStream: List<ActionStep> = emptyList()
+    ) : PlanOutcome<Nothing>
+
+    data class Failed(
+        val error: Throwable,
+        val executedDuringStream: List<ActionStep> = emptyList()
+    ) : PlanOutcome<Nothing>
+}

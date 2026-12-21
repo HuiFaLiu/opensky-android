@@ -417,9 +417,8 @@ class GeminiLiveClient(
             return (1200L shl (clamped - 1)).coerceAtMost(8000L)
         }
 
-        fun buildEndpointUrl(apiKey: String): String =
-            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" +
-                java.net.URLEncoder.encode(apiKey, "UTF-8")
+        fun buildEndpointUrl(@Suppress("UNUSED_PARAMETER") apiKey: String = ""): String =
+            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
         fun buildSetupJson(model: String, preferences: String = "", resumeHandle: String? = null): JSONObject {
             val systemText = buildString {

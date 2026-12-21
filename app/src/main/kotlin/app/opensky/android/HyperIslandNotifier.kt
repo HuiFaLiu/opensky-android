@@ -360,4 +360,31 @@ class HyperIslandNotifier(private val context: Context) {
         clearAutoDismiss()
         runCatching { nm?.cancel(NOTIFICATION_ID) }
     }
+
+    private val _isPromotedActive = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val isPromotedActive: kotlinx.coroutines.flow.StateFlow<Boolean> = _isPromotedActive
+
+    fun showProgress(step: Int, totalSteps: Int, statusText: String) {
+        showExecuting(step, totalSteps, statusText)
+        refreshPromotedFlag()
+    }
+
+    fun clear() {
+        cancel()
+        _isPromotedActive.value = false
+    }
+
+    private fun refreshPromotedFlag() {
+        val flagPromoted = 0x00008000 // Notification.FLAG_PROMOTED_ONGOING (API 36)
+        val active = runCatching {
+            val nm = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            nm.activeNotifications.firstOrNull { it.id == NOTIFICATION_ID }?.notification
+        }.getOrNull()
+        val promoted = if (android.os.Build.VERSION.SDK_INT >= 36 && active != null) {
+            (active.flags and flagPromoted) != 0
+        } else {
+            false
+        }
+        _isPromotedActive.value = promoted
+    }
 }

@@ -41,8 +41,32 @@ data class AiPlanResult(
     val isDone: Boolean = false,
     val note: String = "",
     val planStatus: String = "",
-    val truncatedToolJson: Boolean = false
+    val truncatedToolJson: Boolean = false,
+    val tokenUsage: app.opensky.core.ProviderTokenUsage? = null
 )
+
+object ModelDialectAdapter {
+    enum class Dialect { QWEN_VL, UI_TARS, GUI_OWL, AUTOGLM, GEMINI, OPENAI }
+
+    fun detect(modelName: String, baseUrl: String): Dialect {
+        val m = modelName.lowercase()
+        val u = baseUrl.lowercase()
+        return when {
+            u.contains("generativelanguage.googleapis.com") || m.contains("gemini") -> Dialect.GEMINI
+            m.contains("ui-tars") || m.contains("uitars") -> Dialect.UI_TARS
+            m.contains("gui-owl") || m.contains("guiowl") -> Dialect.GUI_OWL
+            m.contains("autoglm") || m.contains("glm-4v") -> Dialect.AUTOGLM
+            m.contains("qwen") || u.contains("dashscope") -> Dialect.QWEN_VL
+            else -> Dialect.OPENAI
+        }
+    }
+
+    fun applyStreamingOptions(payload: JSONObject, dialect: Dialect) {
+        if (dialect != Dialect.GEMINI) {
+            payload.put("stream_options", JSONObject().put("include_usage", true))
+        }
+    }
+}
 
 data class ConnectionTestResult(
     val ok: Boolean,
@@ -141,7 +165,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         when {
             isGeminiNative(key, baseUrl) -> {
                 val model = prefs.modelName.ifBlank { "gemini-2.5-flash" }.removePrefix("models/")
-                val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+                val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse"
                 val payload = JSONObject()
                     .put(
                         "contents",
@@ -246,7 +270,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         return@withContext try {
             val res = if (isGeminiNative(key, baseUrl)) {
                 val model = prefs.modelName.ifBlank { "gemini-2.5-flash" }.removePrefix("models/")
-                val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$key"
+                val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse"
                 val body = JSONObject()
                     .put(
                         "contents",
@@ -260,6 +284,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     .put("generationConfig", JSONObject().put("thinkingConfig", JSONObject().put("thinkingBudget", 0)))
                 val req = Request.Builder()
                     .url(endpoint)
+                    .header("x-goog-api-key", key)
                     .header("Content-Type", "application/json")
                     .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
@@ -315,7 +340,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
 
         if (isGeminiNative(key, baseUrl)) {
             val model = prefs.modelName.ifBlank { "gemini-2.5-flash" }.removePrefix("models/")
-            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$key"
+            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse"
             val contents = JSONArray()
             history.takeLast(8).forEach { turn ->
                 val role = if (turn.role == "assistant") "model" else "user"
@@ -338,6 +363,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 .put("generationConfig", JSONObject().put("thinkingConfig", JSONObject().put("thinkingBudget", 0)))
             val req = Request.Builder()
                 .url(endpoint)
+                .header("x-goog-api-key", key)
                 .header("Content-Type", "application/json")
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
@@ -556,7 +582,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
             }
         }
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt))
-        conversationHistory.takeLast(6).forEach { turn ->
+        conversationHistory.forEach { turn ->
             messages.put(JSONObject().put("role", turn.role).put("content", turn.content))
         }
         messages.put(JSONObject().put("role", "user").put("content", userContent))
@@ -569,6 +595,9 @@ class VisionAiClient(private val prefs: PrefsStore) {
             .put("messages", messages)
             .put("tools", JSONArray().put(buildOpenAiToolSchema()))
             .put("tool_choice", "auto")
+        if (stream && (isDashScopeOrQwen(baseUrl, model) || baseUrl.contains("api.openai.com"))) {
+            payload.put("stream_options", JSONObject().put("include_usage", true))
+        }
 
         if (useVendorExt) {
             val allowThink = adaptiveThink || profile.enableThinking
@@ -614,11 +643,12 @@ class VisionAiClient(private val prefs: PrefsStore) {
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
         if (key.isNotEmpty()) reqBuilder.header("Authorization", "Bearer $key")
 
+        val t0 = System.currentTimeMillis()
         val (call, resp) = executeCallWithTransientRetry(reqBuilder.build())
         resp.use { r ->
             if (!r.isSuccessful) {
                 val err = r.body?.string().orEmpty()
-                val hasVendorExt = payload.has("enable_thinking") || payload.has("vl_high_resolution_images") || payload.has("parallel_tool_calls")
+                val hasVendorExt = payload.has("enable_thinking") || payload.has("vl_high_resolution_images") || payload.has("parallel_tool_calls") || payload.has("stream_options")
                 if (r.code == 400 && hasVendorExt) {
                     val cacheKey = "${baseUrl.trimEnd('/')}|$model"
                     strippedParamModels.add(cacheKey)
@@ -626,6 +656,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                         remove("enable_thinking")
                         remove("vl_high_resolution_images")
                         remove("parallel_tool_calls")
+                        remove("stream_options")
                         val msgs = optJSONArray("messages")
                         if (msgs != null) {
                             for (i in 0 until msgs.length()) {
@@ -647,17 +678,22 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     resp2.use { r2 ->
                         if (!r2.isSuccessful) error("AI HTTP ${r2.code}: ${r2.body?.string()?.take(240)}")
                         val ct2 = r2.header("Content-Type").orEmpty().lowercase()
-                        if (!ct2.contains("text/event-stream")) return parseOpenAiResponse(r2.body?.string().orEmpty())
-                        return readSseStreamCancellable(call2, r2, onStreamText, onStepPreview)
+                        val res2 = if (!ct2.contains("text/event-stream")) parseOpenAiResponse(r2.body?.string().orEmpty())
+                        else readSseStreamCancellable(call2, r2, onStreamText, onStepPreview)
+                        app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, res2.tokenUsage)
+                        return res2
                     }
                 }
                 error("AI HTTP ${r.code}: ${err.take(240)}")
             }
             val ct = r.header("Content-Type").orEmpty().lowercase()
-            if (!ct.contains("text/event-stream")) {
-                return parseOpenAiResponse(r.body?.string().orEmpty())
+            val res = if (!ct.contains("text/event-stream")) {
+                parseOpenAiResponse(r.body?.string().orEmpty())
+            } else {
+                readSseStreamCancellable(call, r, onStreamText, onStepPreview)
             }
-            return readSseStreamCancellable(call, r, onStreamText, onStepPreview)
+            app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, res.tokenUsage)
+            return res
         }
     }
 
@@ -678,7 +714,16 @@ class VisionAiClient(private val prefs: PrefsStore) {
             while (reader.readLine().also { line = it } != null) {
                 coroutineContext.ensureActive()
                 if (assembler.feedLine(line!!)) {
-                    break // Early exit on finish_reason / [DONE] (aligned with opensky/app/chat-stream.js)
+                    // Bounded 80ms SSE tail drain so usage chunk & [DONE] arrive and OkHttp reuses HTTP/1.1 connection
+                    val drainDeadlineNs = System.nanoTime() + 80_000_000L
+                    while (System.nanoTime() < drainDeadlineNs) {
+                        val tailLine = runCatching {
+                            if (bodyStream.available() > 0) reader.readLine() else null
+                        }.getOrNull() ?: break
+                        assembler.feedLine(tailLine)
+                        if (tailLine.trim() == "data: [DONE]") break
+                    }
+                    break
                 }
             }
         } finally {
@@ -697,7 +742,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         profile: PerceptionProfile = PerceptionProfile.FAST
     ): AiPlanResult {
         val model = prefs.modelName.ifBlank { "gemini-2.5-flash" }.removePrefix("models/")
-        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$key"
+        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse"
 
         val parts = JSONArray().apply {
             put(JSONObject().put("text", userPrompt))
@@ -712,7 +757,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         }
 
         val contents = JSONArray()
-        conversationHistory.takeLast(6).forEach { turn ->
+        conversationHistory.forEach { turn ->
             val role = if (turn.role == "assistant") "model" else "user"
             contents.put(
                 JSONObject().put("role", role).put(
@@ -742,10 +787,56 @@ class VisionAiClient(private val prefs: PrefsStore) {
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
+        val t0 = System.currentTimeMillis()
         executeWithTransientRetry(req).use { resp ->
+            if (!resp.isSuccessful) {
+                val raw = resp.body?.string().orEmpty()
+                error("Gemini HTTP ${resp.code}: ${raw.take(240)}")
+            }
+            val ct = resp.header("Content-Type").orEmpty().lowercase()
+            if (ct.contains("text/event-stream")) {
+                val bodyStream = resp.body?.byteStream() ?: error("Empty Gemini SSE stream")
+                val reader = BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8))
+                val textAcc = StringBuilder()
+                val stepsAcc = mutableListOf<ActionStep>()
+                var noteOut = ""
+                var planStatusOut = ""
+                var latestUsage: app.opensky.core.ProviderTokenUsage? = null
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    coroutineContext.ensureActive()
+                    val t = line!!.trim()
+                    if (!t.startsWith("data:")) continue
+                    val jsonStr = t.removePrefix("data:").trim()
+                    if (jsonStr.isEmpty() || jsonStr == "[DONE]") continue
+                    val root = runCatching { JSONObject(jsonStr) }.getOrNull() ?: continue
+                    val usageObj = root.optJSONObject("usageMetadata")
+                    if (usageObj != null) {
+                        latestUsage = app.opensky.core.ProviderTokenUsage(
+                            promptTokens = usageObj.optInt("promptTokenCount", 0),
+                            completionTokens = usageObj.optInt("candidatesTokenCount", 0),
+                            cachedPromptTokens = usageObj.optInt("cachedContentTokenCount", 0),
+                            source = "gemini_metadata"
+                        )
+                    }
+                    val candidates = root.optJSONArray("candidates") ?: continue
+                    val partsArr = candidates.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: continue
+                    if (partsArr.length() == 0) continue
+                    val parsed = parseGeminiResponse(jsonStr)
+                    if (parsed.spokenReply.isNotBlank()) textAcc.append(parsed.spokenReply)
+                    if (parsed.steps.isNotEmpty()) stepsAcc.addAll(parsed.steps)
+                    if (parsed.note.isNotBlank()) noteOut = parsed.note
+                    if (parsed.planStatus.isNotBlank()) planStatusOut = parsed.planStatus
+                }
+                val result = finalizePlan(textAcc.toString().trim(), stepsAcc, noteOut, planStatusOut)
+                    .copy(tokenUsage = latestUsage)
+                app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, latestUsage)
+                return result
+            }
             val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) error("Gemini HTTP ${resp.code}: ${raw.take(240)}")
-            return parseGeminiResponse(raw)
+            val parsed = parseGeminiResponse(raw)
+            app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, parsed.tokenUsage)
+            return parsed
         }
     }
 
@@ -817,12 +908,19 @@ class VisionAiClient(private val prefs: PrefsStore) {
 
     class SseStreamAssembler(
         private val onStreamText: ((String) -> Unit)? = null,
-        private val onStepPreview: ((ActionStep) -> Unit)? = null
+        private val onStepPreview: ((ActionStep) -> Unit)? = null,
+        private val attemptId: Long = 1L
     ) {
         private val textBuf = StringBuilder()
         private val toolArgBuffers = linkedMapOf<Int, StringBuilder>()
         private val stepExtractors = linkedMapOf<Int, app.opensky.core.StreamingStepExtractor>()
         private var finishedByLength = false
+        private var previewOffset = 0
+        private var capturedUsage: app.opensky.core.ProviderTokenUsage? = null
+        private val streamGuard = app.opensky.core.StreamGuard(
+            attemptId = attemptId,
+            onOrderedStep = { _, step -> onStepPreview?.invoke(step) }
+        )
 
         /** Returns true when stream can be closed early (finish_reason or [DONE]). */
         fun feedLine(rawLine: String): Boolean {
@@ -831,6 +929,17 @@ class VisionAiClient(private val prefs: PrefsStore) {
             val data = line.removePrefix("data:").trim()
             if (data == "[DONE]") return true
             val obj = runCatching { JSONObject(data) }.getOrNull() ?: return false
+            val usageObj = obj.optJSONObject("usage")
+            if (usageObj != null) {
+                val cached = usageObj.optJSONObject("prompt_tokens_details")?.optInt("cached_tokens", 0)
+                    ?: usageObj.optInt("prompt_cache_hit_tokens", 0)
+                capturedUsage = app.opensky.core.ProviderTokenUsage(
+                    promptTokens = usageObj.optInt("prompt_tokens", 0),
+                    completionTokens = usageObj.optInt("completion_tokens", 0),
+                    cachedPromptTokens = cached,
+                    source = "openai_details"
+                )
+            }
             val choices = obj.optJSONArray("choices") ?: return false
             if (choices.length() == 0) return false
             val choice = choices.optJSONObject(0) ?: return false
@@ -855,17 +964,28 @@ class VisionAiClient(private val prefs: PrefsStore) {
                                 for (stepJson in extractor.feedDelta(frag)) {
                                     val so = runCatching { JSONObject(stepJson) }.getOrNull() ?: continue
                                     val act = MobileAction.fromWire(so.optString("action", "")) ?: continue
-                                    onStepPreview.invoke(
-                                        ActionStep(
-                                            action = act,
-                                            x = so.opt("x")?.toString()?.toIntOrNull(),
-                                            y = so.opt("y")?.toString()?.toIntOrNull(),
-                                            dy = so.opt("dy")?.toString()?.toIntOrNull(),
-                                            text = so.optString("text", "").takeIf { it.isNotBlank() },
-                                            number = so.opt("number")?.toString()?.toIntOrNull(),
-                                            submit = so.optBoolean("submit", false)
-                                        )
+                                    val optsArr = so.optJSONArray("options")
+                                    val opts = if (optsArr != null) {
+                                        (0 until optsArr.length()).mapNotNull { optsArr.optString(it, "").takeIf { s -> s.isNotBlank() } }
+                                    } else emptyList()
+                                    val previewStep = ActionStep(
+                                        action = act,
+                                        x = so.opt("x")?.toString()?.toIntOrNull(),
+                                        y = so.opt("y")?.toString()?.toIntOrNull(),
+                                        x2 = so.opt("x2")?.toString()?.toIntOrNull(),
+                                        y2 = so.opt("y2")?.toString()?.toIntOrNull(),
+                                        w = so.opt("w")?.toString()?.toIntOrNull(),
+                                        h = so.opt("h")?.toString()?.toIntOrNull(),
+                                        dy = so.opt("dy")?.toString()?.toIntOrNull(),
+                                        text = so.optString("text", "").takeIf { it.isNotBlank() },
+                                        options = opts,
+                                        number = so.opt("number")?.toString()?.toIntOrNull(),
+                                        submit = so.optBoolean("submit", false),
+                                        durationMs = so.opt("duration_ms")?.toString()?.toIntOrNull(),
+                                        effect = app.opensky.core.RiskEffect.fromWire(so.optString("effect", "none")),
+                                        reason = so.optString("reason", "").takeIf { it.isNotBlank() }
                                     )
+                                    streamGuard.onChunk(previewOffset++, previewStep, attemptId)
                                 }
                             }
                         }
@@ -876,6 +996,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 val fr = choice.optString("finish_reason", "")
                 if (fr == "length") {
                     finishedByLength = true
+                    streamGuard.onFinishReason(fr)
                     return true
                 }
                 if (fr == "tool_calls" || fr == "stop") return true
@@ -888,29 +1009,32 @@ class VisionAiClient(private val prefs: PrefsStore) {
             var noteOut = ""
             var planStatusOut = ""
             var hadTruncatedToolJson = finishedByLength
-            for ((_, sb) in toolArgBuffers) {
-                val rawArgs = sb.toString().trim()
-                if (rawArgs.isEmpty()) continue
-                val args = runCatching { JSONObject(rawArgs) }.getOrNull()
-                if (args == null) {
-                    hadTruncatedToolJson = true
-                    continue
+            if (!finishedByLength) {
+                for ((_, sb) in toolArgBuffers) {
+                    val rawArgs = sb.toString().trim()
+                    if (rawArgs.isEmpty()) continue
+                    val args = runCatching { JSONObject(rawArgs) }.getOrNull()
+                    if (args == null) {
+                        hadTruncatedToolJson = true
+                        continue
+                    }
+                    args.optString("note", "").trim().takeIf { it.isNotEmpty() }?.let { noteOut = it }
+                    args.optString("plan_status", "").trim().takeIf { it.isNotEmpty() }?.let { planStatusOut = it }
+                    steps.addAll(GeminiLiveClient.parseStepsArray(args.optJSONArray("steps")))
                 }
-                args.optString("note", "").trim().takeIf { it.isNotEmpty() }?.let { noteOut = it }
-                args.optString("plan_status", "").trim().takeIf { it.isNotEmpty() }?.let { planStatusOut = it }
-                steps.addAll(GeminiLiveClient.parseStepsArray(args.optJSONArray("steps")))
             }
             val content = textBuf.toString().trim()
-            if (steps.isEmpty() && content.contains("\"steps\"")) {
+            if (!finishedByLength && steps.isEmpty() && content.contains("\"steps\"")) {
                 steps.addAll(extractStepsFromTextFallback(content))
             }
+            streamGuard.finish()
             return finalizePlan(
                 content = content,
                 steps = steps,
                 note = noteOut,
                 planStatus = planStatusOut,
                 truncatedToolJson = hadTruncatedToolJson
-            )
+            ).copy(tokenUsage = capturedUsage)
         }
     }
 

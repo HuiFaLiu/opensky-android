@@ -339,14 +339,14 @@ class EndToEndAgentTest {
     @Test
     fun voiceWaveViewTracksLiveAmplitudeAndOverlayRunningStateFlowDefaultsFalse() {
         val ctx = RuntimeEnvironment.getApplication()
-        val wave = VoiceWaveView(ctx)
+        val wave = app.opensky.android.overlay.CompactVoiceWaveView(ctx)
         val initial = wave.currentAmplitude
         wave.setLiveAmplitude(1.0f)
         assertTrue(wave.currentAmplitude > initial)
         assertTrue(wave.currentAmplitude <= 1.0f)
         wave.setLiveAmplitude(-5.0f)
         assertTrue(wave.currentAmplitude >= 0.12f)
-        assertFalse(OverlayService.runningState.value)
+        assertFalse(OverlayService.isRunning)
     }
 
     @Test
@@ -463,12 +463,12 @@ class EndToEndAgentTest {
         assertEquals(MobileAction.OPEN_APP, parsed.steps[0].action)
 
         val sse = VisionAiClient.SseStreamAssembler()
-        sse.feedLine("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"mobile_action","arguments":"{\"note\":\"价格 ¥199\",\"plan_status\":\"1/3\",\"steps\":[{\"action\":\"system_action\",\"text\":\"taobao_search:耳机\"}]}"}}]}}]}""")
+        sse.feedLine("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"mobile_action","arguments":"{\"note\":\"价格 ¥199\",\"plan_status\":\"1/3\",\"steps\":[{\"action\":\"system_action\",\"text\":\"web_search:耳机\"}]}"}}]}}]}""")
         sse.feedLine("""data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}""")
         val streamed = sse.finish()
         assertEquals("价格 ¥199", streamed.note)
         assertEquals("1/3", streamed.planStatus)
-        assertEquals("taobao_search:耳机", streamed.steps[0].text)
+        assertEquals("web_search:耳机", streamed.steps[0].text)
     }
 
     @Test

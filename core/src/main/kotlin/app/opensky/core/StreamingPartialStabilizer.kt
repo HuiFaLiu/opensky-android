@@ -3,10 +3,8 @@ package app.opensky.core
 /**
  * Stabilizes live incremental ASR partial transcripts before triggering speculative early actions.
  *
- * Prevents false triggers from single-frame ASR flicker ("帮我打..." -> "帮我打开微...") by requiring
- * either:
- *  - Two consecutive partials agreeing on the same candidate dedupKey, OR
- *  - A clear continuation boundary (speech >= 350ms AND trailing clause text beyond the action target).
+ * v3.0 R-03 hardening: enforces `openAppOnly = true` so speculative live dictation ONLY pre-launches
+ * OPEN_APP (with an Undo chip), never issuing irreversible SCROLL/BACK/RECALL_SCREEN mid-sentence.
  */
 class StreamingPartialStabilizer {
     private var lastCandidateKey: String? = null
@@ -18,7 +16,8 @@ class StreamingPartialStabilizer {
         val raw = StreamingIntentGate.evaluatePartial(
             partialText = partialText,
             speechDurationMs = speechDurationMs,
-            alreadyDispatchedKeys = dispatchedKeys
+            alreadyDispatchedKeys = dispatchedKeys,
+            openAppOnly = true
         )
         return when (raw) {
             is StreamingIntentGate.Decision.Blocked -> {
