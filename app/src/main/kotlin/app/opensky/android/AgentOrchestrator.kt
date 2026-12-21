@@ -395,6 +395,9 @@ class AgentOrchestrator(
 
         actionGuard.reset()
         val taskMemory = TaskMemory()
+        val prefixCache = app.opensky.core.PrefixCacheSession()
+        val visualMemory = app.opensky.core.VisualMemoryBuffer(maxFrames = 8)
+        var recalledFramesHint = ""
         val maxTurns = prefs.maxAgentTurns
         val historyLogs = mutableListOf<String>()
         val pills = mutableListOf<StepPillItem>()
@@ -411,8 +414,9 @@ class AgentOrchestrator(
         conversationMemory.recordUser(goal)
         val tierController = AdaptiveTierController()
         var peakTier = PerceptionTier.FAST
-        var stagnantStreak = 0
         var lastTurnFailed = false
+        var loopDetected = false
+        var unexpectedAppExit = false
         var cachedShot: ScreenshotResult? = null
         var cachedNumbered: List<NormalizedControl>? = null
         var cachedTier: PerceptionTier? = null
@@ -457,7 +461,7 @@ class AgentOrchestrator(
                 TierSignals(
                     turnIndex = turn,
                     maxTurns = maxTurns,
-                    stagnantStreak = stagnantStreak,
+                    stagnantStreak = actionGuard.stagnantStreak,
                     hasGuardHint = !guardHint.isNullOrBlank(),
                     lastStepFailed = lastTurnFailed,
                     rawControlCount = acc.lastCaptureRawCount,
@@ -465,7 +469,9 @@ class AgentOrchestrator(
                     visibleTextTruncated = acc.lastVisibleTextTruncated,
                     returnedFromZoom = returnedFromZoom,
                     isCloseUp = activeZoom != null,
-                    isSparseUi = (turn > 1 && acc.lastCaptureRawCount == 0)
+                    isSparseUi = (turn > 1 && acc.lastCaptureRawCount == 0),
+                    loopDetected = loopDetected,
+                    unexpectedAppExit = unexpectedAppExit
                 )
             )
             val turnProfile = tierDecision.profile
@@ -496,10 +502,22 @@ class AgentOrchestrator(
             lastNumberedControls = numberedSnapshot
             val beforeHash = shot?.frameHash ?: 0L
             val beforePkg = acc.currentPackageName()
+            val plannedUiFp = acc.fastUiFingerprint()
             val ctrlLabels = lastNumberedControls.map { it.name.lowercase() }.toSet()
             val visiblePageText = acc.captureVisiblePageText(
                 maxChars = turnProfile.maxVisibleTextChars,
                 excludeLabels = ctrlLabels
+            )
+            visualMemory.record(
+                app.opensky.core.VisualFrameRecord(
+                    turn = turn,
+                    packageName = beforePkg,
+                    timestampMs = System.currentTimeMillis(),
+                    frameHash = beforeHash,
+                    uiFingerprint = plannedUiFp,
+                    actionSummary = "",
+                    visualCue = visiblePageText.take(100)
+                )
             )
 
             if (shot?.isLikelySecureBlack == true) {
@@ -527,14 +545,14 @@ class AgentOrchestrator(
                                 controls = lastNumberedControls,
                                 screenshotBase64 = if (shot?.isLikelySecureBlack == true) null else shot?.base64Jpeg,
                                 stepHistory = historyLogs,
-                                conversationHistory = emptyList(),
+                                conversationHistory = prefixCache.toConversationTurns(),
                                 turnIndex = turn,
                                 maxTurns = maxTurns,
                                 foregroundPackage = beforePkg,
                                 installedApps = if (includeApps) installedApps else emptyList(),
                                 closeUpMode = activeZoom != null,
                                 returnedFromZoom = returnedFromZoom,
-                                guardHint = guardHint,
+                                guardHint = listOfNotNull(guardHint, recalledFramesHint.takeIf { it.isNotBlank() }).joinToString("\n").ifBlank { null },
                                 memoryContext = memPrompt,
                                 visiblePageText = visiblePageText,
                                 profile = turnProfile,
@@ -570,6 +588,24 @@ class AgentOrchestrator(
             if (plan.spokenReply.isNotBlank()) lastSpoken = plan.spokenReply
             if (plan.note.isNotBlank()) taskMemory.addNote(plan.note)
             if (plan.planStatus.isNotBlank()) taskMemory.updatePlanStatus(plan.planStatus)
+
+            recalledFramesHint = ""
+            // Handle on-demand historical screen recall (VisualMemoryBuffer rewind)
+            val recallStep = plan.steps.firstOrNull { it.action == MobileAction.RECALL_SCREEN }
+            if (recallStep != null) {
+                val recallTurn = recallStep.number
+                val recallQuery = recallStep.text
+                val frames = when {
+                    recallTurn != null -> listOfNotNull(visualMemory.recallByTurn(recallTurn))
+                    !recallQuery.isNullOrBlank() -> visualMemory.recallByQuery(recallQuery)
+                    else -> visualMemory.recallRecentTimeline()
+                }
+                recalledFramesHint = visualMemory.formatRecallContext(frames)
+                pills.add(StepPillItem("回溯历史帧(${frames.size})", StepBadgeState.DONE))
+                taskMemory.recordTurn(turn, "recall_screen -> ${frames.size} frames", beforePkg)
+                prefixCache.appendCompletedTurn(turn, "T$turn pkg=$beforePkg", "recall_screen(${frames.size})", 90, hadImage = false)
+                continue
+            }
 
             // Handle pure zoom inspection step (ported from opensky/app/zoom.js)
             val zoomStep = plan.steps.firstOrNull { it.action == MobileAction.ZOOM }
@@ -615,13 +651,23 @@ class AgentOrchestrator(
                 cachedShot = null
                 cachedNumbered = null
                 cachedTier = null
-                stagnantStreak = 0
+                actionGuard.reset()
+                loopDetected = false
+                unexpectedAppExit = false
                 guardHint = null
                 callbacks.setExecutionCompactMode(true, "收到回复，继续执行...")
                 continue
             }
 
             if (plan.steps.isEmpty()) {
+                if (plan.truncatedToolJson && turn < maxTurns) {
+                    lastTurnFailed = true
+                    guardHint = "上一轮模型输出达到长度上限导致工具参数 JSON 截断，请精简回复并立即调用 mobile_action 执行下一步。"
+                    cachedShot = null
+                    cachedNumbered = null
+                    cachedTier = null
+                    continue
+                }
                 if (!plan.isDone && consecutiveEmptyPlans == 0 && turn < maxTurns) {
                     consecutiveEmptyPlans++
                     guardHint = "上一轮未返回任何操作步骤且未标记 done。如果任务尚未完成，请立即调用 mobile_action 执行下一步；如果已全部完成，请明确设置 done 动作并总结结果。"
@@ -668,10 +714,32 @@ class AgentOrchestrator(
                 )
             )
 
+            // Zero-token pre-execution Stale-Frame Guard: abort stale clicks if screen mutated while VLM was thinking!
+            val livePkgNow = acc.currentPackageName()
+            val liveUiFpNow = acc.fastUiFingerprint()
+            val staleVerdict = app.opensky.core.StaleFrameGuard.check(
+                plannedPkg = beforePkg,
+                plannedUiFp = plannedUiFp,
+                livePkg = livePkgNow,
+                liveUiFp = liveUiFpNow,
+                steps = mappedSteps
+            )
+            if (staleVerdict.isStale) {
+                pills.add(StepPillItem("拦截过期点击", StepBadgeState.DONE))
+                historyLogs.add("stale_frame_intercept($beforePkg->$livePkgNow)")
+                taskMemory.recordTurn(turn, "stale_frame_intercept -> re-observe", livePkgNow)
+                guardHint = staleVerdict.reason
+                cachedShot = null
+                cachedNumbered = null
+                cachedTier = null
+                prefixCache.appendCompletedTurn(turn, "T$turn pkg=$beforePkg", "stale_frame_intercept", 80, hadImage = false)
+                continue
+            }
+
             var halted = false
             var batchFailureHint: String? = null
             var hadHeavyTransition = false
-            val turnBeforeUiFp = acc.fastUiFingerprint()
+            val turnBeforeUiFp = liveUiFpNow
             for ((sIdx, step) in mappedSteps.withIndex()) {
                 if (!sessionGuard.isCurrent(sessionId)) return
                 val stepLabel = describeStep(step)
@@ -790,16 +858,29 @@ class AgentOrchestrator(
                 cachedTier = turnProfile.tier
                 afterFrameHash = afterShot?.frameHash ?: 0L
             }
-            val unchangedScreen = (afterFrameHash == beforeHash && turnAfterUiFp == turnBeforeUiFp)
-            stagnantStreak = if (unchangedScreen) stagnantStreak + 1 else 0
-            val guardCheck = actionGuard.recordAndCheck(
-                mappedSteps,
-                beforeHash,
-                afterFrameHash,
-                turnBeforeUiFp,
-                turnAfterUiFp
+            val afterPkgFinal = acc.currentPackageName()
+            val isLauncherAfter = afterPkgFinal.isNotBlank() && afterPkgFinal in acc.getHomeLauncherPackages()
+            val verdict = actionGuard.evaluate(
+                steps = mappedSteps,
+                beforeHash = beforeHash,
+                afterHash = afterFrameHash,
+                beforeUiFp = turnBeforeUiFp,
+                afterUiFp = turnAfterUiFp,
+                beforePkg = beforePkg,
+                afterPkg = afterPkgFinal,
+                isLauncherAfter = isLauncherAfter
             )
-            guardHint = listOfNotNull(batchFailureHint, guardCheck).joinToString(" ").ifBlank { null }
+            loopDetected = verdict.kind == app.opensky.core.GuardKind.OSCILLATION_LOOP
+            unexpectedAppExit = verdict.kind == app.opensky.core.GuardKind.UNEXPECTED_APP_EXIT
+            guardHint = listOfNotNull(batchFailureHint, verdict.message).joinToString(" ").ifBlank { null }
+            val stepSummaryForCache = mappedSteps.joinToString(",") { describeStep(it) }
+            prefixCache.appendCompletedTurn(
+                turnIndex = turn,
+                userSummary = "T$turn pkg=$beforePkg ui=${lastNumberedControls.size}",
+                assistantSummary = stepSummaryForCache.take(120),
+                turnTokens = 120,
+                hadImage = false
+            )
         }
 
         val finalBody = lastSpoken.ifBlank { "已执行 $maxTurns 轮自主操作，请检查当前界面状态。" }
@@ -889,6 +970,7 @@ class AgentOrchestrator(
 
     private fun describeStep(step: ActionStep): String = when (step.action) {
         MobileAction.OPEN_APP -> "打开 ${step.text ?: "应用"}"
+        MobileAction.RECALL_SCREEN -> "回溯历史画面"
         MobileAction.CLICK_CONTROL -> "点击 ${step.text ?: "控件"}"
         MobileAction.CLICK_NUMBER -> "点击 #${step.number}"
         MobileAction.TAP -> "点击 (${step.x},${step.y})"

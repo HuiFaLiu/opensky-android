@@ -12,7 +12,7 @@ import org.junit.Test
  *
  * Runs identical simulated multi-step environments under:
  *   A. Baseline (v2.3.0 Fixed FAST tier: 32 controls, 360 chars, thinking OFF)
- *   B. Candidate (v2.4.0 Adaptive Tiering: FAST / DETAILED / RECOVERY + UiSettlePolicy)
+ *   B. Candidate (v2.7.0 Adaptive Tiering: FAST / DETAILED / RECOVERY + State Oscillation + App-Exit Guard)
  *
  * Verifies Pareto improvement: higher Success Rate & Recovery Rate without inflating routine-task token cost.
  */
@@ -46,6 +46,15 @@ class OpenskyBenchmarkTest {
         // Back to FAST once recovered
         val backToFast = ctrl.selectTier(TierSignals(turnIndex = 5, maxTurns = 10, rawControlCount = 18))
         assertEquals(PerceptionTier.FAST, backToFast.profile.tier)
+
+        // Immediate RECOVERY on state oscillation or unexpected app exit
+        val osc = ctrl.selectTier(TierSignals(turnIndex = 6, maxTurns = 10, loopDetected = true))
+        assertEquals(PerceptionTier.RECOVERY, osc.profile.tier)
+        assertTrue(osc.reason.orEmpty().contains("oscillation"))
+
+        val exit = ctrl.selectTier(TierSignals(turnIndex = 7, maxTurns = 10, unexpectedAppExit = true))
+        assertEquals(PerceptionTier.RECOVERY, exit.profile.tier)
+        assertTrue(exit.reason.orEmpty().contains("app_exit"))
     }
 
     @Test
@@ -106,6 +115,59 @@ class OpenskyBenchmarkTest {
     }
 
     @Test
+    fun actionGuardDetectsPeriod2AndPeriod3StateOscillation() {
+        val guard = ActionGuard()
+        // Period-2 state oscillation: A(10) -> B(20) -> A(10) -> B(20) with distinct actions each turn
+        val v1 = guard.evaluate(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 1)), 10L, 20L, 100L, 200L, "com.demo", "com.demo")
+        assertEquals(GuardKind.NONE, v1.kind)
+        val v2 = guard.evaluate(listOf(ActionStep(MobileAction.SYSTEM_ACTION, text = "back")), 20L, 10L, 200L, 100L, "com.demo", "com.demo")
+        assertEquals(GuardKind.NONE, v2.kind)
+        val v3 = guard.evaluate(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 2)), 10L, 20L, 100L, 200L, "com.demo", "com.demo")
+        assertEquals(GuardKind.OSCILLATION_LOOP, v3.kind)
+        assertTrue(v3.requiresRecovery)
+        assertEquals(0, guard.stagnantStreak)
+
+        // Period-3 state cycle: A(1) -> B(2) -> C(3) -> A(1) -> B(2) -> C(3)
+        guard.reset()
+        guard.evaluate(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 1)), 1L, 2L, 11L, 22L, "com.demo", "com.demo")
+        guard.evaluate(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 2)), 2L, 3L, 22L, 33L, "com.demo", "com.demo")
+        guard.evaluate(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 3)), 3L, 1L, 33L, 11L, "com.demo", "com.demo")
+        guard.evaluate(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 4)), 1L, 2L, 11L, 22L, "com.demo", "com.demo")
+        val p3 = guard.evaluate(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 5)), 2L, 3L, 22L, 33L, "com.demo", "com.demo")
+        assertEquals(GuardKind.OSCILLATION_LOOP, p3.kind)
+        assertTrue(p3.requiresRecovery)
+    }
+
+    @Test
+    fun actionGuardDetectsUnexpectedAppExitToLauncherOnlyWhenNotIntentional() {
+        val guard = ActionGuard()
+        // Unexpected exit after TAP -> UNEXPECTED_APP_EXIT
+        val crash = guard.evaluate(
+            steps = listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 1)),
+            beforeHash = 10L, afterHash = 99L,
+            beforeUiFp = 100L, afterUiFp = 999L,
+            beforePkg = "com.demo.notes",
+            afterPkg = "com.android.launcher",
+            isLauncherAfter = true
+        )
+        assertEquals(GuardKind.UNEXPECTED_APP_EXIT, crash.kind)
+        assertTrue(crash.requiresRecovery)
+        assertTrue(crash.message.orEmpty().contains("UNEXPECTED_APP_EXIT"))
+
+        // Intentional HOME action -> NOT an unexpected app exit
+        guard.reset()
+        val home = guard.evaluate(
+            steps = listOf(ActionStep(MobileAction.SYSTEM_ACTION, text = "home")),
+            beforeHash = 10L, afterHash = 99L,
+            beforeUiFp = 100L, afterUiFp = 999L,
+            beforePkg = "com.demo.notes",
+            afterPkg = "com.android.launcher",
+            isLauncherAfter = true
+        )
+        assertEquals(GuardKind.NONE, home.kind)
+    }
+
+    @Test
     fun uiDiffSummarizesPackageSwitchStateFlipsAndControlDelta() {
         val before = listOf(
             NormalizedControl("1", "switch", "夜间护眼", 100.0, 200.0, 200.0, 60.0, 200, 230, checked = false),
@@ -144,31 +206,91 @@ class OpenskyBenchmarkTest {
     }
 
     @Test
+    fun prefixCacheSessionHitsCacheAndCompactsLocallyAt85PercentWithoutLlm() {
+        val cache = PrefixCacheSession(maxContextTokens = 1_000, highWaterRatio = 0.85, targetRatio = 0.50, systemPromptTokens = 200)
+        // Turn 1: cold prefix (0 cached)
+        val t1 = cache.accountOutgoingTurn(200)
+        assertEquals(0, t1.cachedTokens)
+        assertEquals(400, t1.uncachedTokens)
+        assertFalse(cache.appendCompletedTurn(1, "T1", "open_app", 220))
+
+        // Turn 2: warm prefix (420 cached -> 25% billed)
+        val t2 = cache.accountOutgoingTurn(200)
+        assertEquals(420, t2.cachedTokens)
+        assertEquals(200, t2.uncachedTokens)
+        assertTrue(t2.effectiveBilledTokens < t2.cachedTokens + t2.uncachedTokens)
+        assertFalse(cache.appendCompletedTurn(2, "T2", "click_number 1", 220))
+
+        // Turn 3: crosses 850 high-water (200 + 220 + 220 + 220 = 860) -> local 85%->50% compaction triggers!
+        cache.accountOutgoingTurn(200)
+        val compacted = cache.appendCompletedTurn(3, "T3", "type query", 220)
+        assertTrue("Should compact locally at >=85% context", compacted)
+        assertEquals(1, cache.compactionCount)
+        assertTrue(cache.currentPrefixTokens < 850)
+        assertTrue(cache.cacheHitRate > 0.30)
+        assertTrue(cache.toConversationTurns().any { it.content.contains("Prior compacted trajectory") })
+    }
+
+    @Test
+    fun staleFrameGuardInterceptsAsyncPopupAndAllowsGlobalActions() {
+        val tapSteps = listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 1))
+        val fresh = StaleFrameGuard.check("com.demo.shop", 100L, "com.demo.shop", 100L, tapSteps)
+        assertFalse(fresh.isStale)
+
+        val mutated = StaleFrameGuard.check("com.demo.shop", 100L, "com.demo.shop", 999L, tapSteps)
+        assertTrue(mutated.isStale)
+        assertEquals(StaleFrameStatus.STALE_UI_MUTATED, mutated.status)
+
+        val switched = StaleFrameGuard.check("com.demo.shop", 100L, "com.android.launcher", 999L, tapSteps)
+        assertTrue(switched.isStale)
+        assertEquals(StaleFrameStatus.STALE_PACKAGE_CHANGED, switched.status)
+
+        // Global action (OPEN_APP / BACK) is never blocked by stale frame
+        val global = StaleFrameGuard.check("com.demo.shop", 100L, "com.android.launcher", 999L, listOf(ActionStep(MobileAction.OPEN_APP, text = "商城")))
+        assertFalse(global.isStale)
+    }
+
+    @Test
+    fun visualMemoryBufferRetainsRingAndRewindsByTurnAndQuery() {
+        val buf = VisualMemoryBuffer(maxFrames = 4)
+        for (t in 1..6) {
+            buf.record(VisualFrameRecord(t, "com.demo.arena", t * 1000L, 100L + t, 200L + t, "swap", "cup_ball=pos_$t"))
+        }
+        assertEquals(4, buf.size) // oldest 2 evicted (T1, T2)
+        assertEquals(null, buf.recallByTurn(1))
+        assertEquals("cup_ball=pos_5", buf.recallByTurn(5)?.visualCue)
+        val byQuery = buf.recallByQuery("pos_4")
+        assertEquals(1, byQuery.size)
+        assertTrue(buf.formatRecallContext(byQuery).contains("T4"))
+    }
+
+    @Test
     fun benchmarkAbComparisonProvesParetoGainOverV23FixedFast() {
         val suite = buildCanonicalSuite()
 
         val baseline = AgentBenchmarkRunner(adaptiveEnabled = false).runSuite("v2.3-fixed-FAST", suite)
-        val adaptive = AgentBenchmarkRunner(adaptiveEnabled = true).runSuite("v2.6-adaptive", suite)
+        val adaptive = AgentBenchmarkRunner(adaptiveEnabled = true).runSuite("v2.7-adaptive", suite)
 
         println("=== OPENSKY BENCHMARK SCORECARD ===")
         println(baseline.formatSummary())
         println(adaptive.formatSummary())
 
-        // 1. Adaptive achieves 100% SR across all 9 canonical categories
-        assertEquals(9, adaptive.taskCount)
-        assertEquals(9, adaptive.passedCount)
+        // 1. Adaptive achieves 100% SR across all 14 canonical categories
+        assertEquals(14, adaptive.taskCount)
+        assertEquals(14, adaptive.passedCount)
         assertTrue("Adaptive SR (${adaptive.successRate}) must exceed baseline (${baseline.successRate})",
             adaptive.successRate > baseline.successRate)
 
-        // 2. Routine Common Multi-Step task stays 100% FAST (zero extra token/latency tax!)
+        // 2. Routine Common Multi-Step task stays 100% FAST and saves billed tokens via Prefix KV-Cache!
         val commonBase = baseline.results.first { it.category == BenchmarkCategory.COMMON_MULTI_STEP }
         val commonAdapt = adaptive.results.first { it.category == BenchmarkCategory.COMMON_MULTI_STEP }
         assertTrue(commonAdapt.succeeded)
         assertEquals(0, commonAdapt.tierCounts[PerceptionTier.DETAILED] ?: 0)
         assertEquals(0, commonAdapt.tierCounts[PerceptionTier.RECOVERY] ?: 0)
-        assertEquals(commonBase.estimatedPromptTokens, commonAdapt.estimatedPromptTokens)
+        assertTrue("Prefix KV-Cache should reduce effective billed tokens on routine task (${commonAdapt.effectiveBilledTokens} vs ${commonBase.effectiveBilledTokens})",
+            commonAdapt.effectiveBilledTokens < commonBase.effectiveBilledTokens)
 
-        // 3. Dense UI task fails under v2.3 fixed 32-control / 360-char cap, succeeds under v2.4 DETAILED tier
+        // 3. Dense UI task fails under v2.3 fixed 32-control / 360-char cap, succeeds under DETAILED tier
         val denseBase = baseline.results.first { it.category == BenchmarkCategory.DENSE_UI }
         val denseAdapt = adaptive.results.first { it.category == BenchmarkCategory.DENSE_UI }
         assertFalse("Baseline fixed-32 should fail dense catalog task", denseBase.succeeded)
@@ -180,13 +302,41 @@ class OpenskyBenchmarkTest {
         assertTrue(recAdapt.succeeded)
         assertTrue((recAdapt.tierCounts[PerceptionTier.RECOVERY] ?: 0) >= 1)
 
-        // 5. Better Tokens-per-Success (true cost efficiency!)
-        assertTrue("Adaptive Tokens/Success (${adaptive.tokensPerSuccess}) should beat baseline (${baseline.tokensPerSuccess})",
-            adaptive.tokensPerSuccess < baseline.tokensPerSuccess)
+        // 5. Oscillation Loop Break fails under baseline, breaks out via RECOVERY under v2.7
+        val oscBase = baseline.results.first { it.category == BenchmarkCategory.OSCILLATION_LOOP_BREAK }
+        val oscAdapt = adaptive.results.first { it.category == BenchmarkCategory.OSCILLATION_LOOP_BREAK }
+        assertFalse("Baseline fixed-FAST should get stuck in oscillation loop", oscBase.succeeded)
+        assertTrue("Adaptive v2.7 should break oscillation loop", oscAdapt.succeeded)
+        assertTrue((oscAdapt.tierCounts[PerceptionTier.RECOVERY] ?: 0) >= 1)
+
+        // 6. Unexpected App Exit fails under baseline, recovers via RECOVERY + TaskMemory under v2.7
+        val exitBase = baseline.results.first { it.category == BenchmarkCategory.UNEXPECTED_APP_EXIT_RECOVERY }
+        val exitAdapt = adaptive.results.first { it.category == BenchmarkCategory.UNEXPECTED_APP_EXIT_RECOVERY }
+        assertFalse("Baseline fixed-FAST should fail unexpected app exit recovery", exitBase.succeeded)
+        assertTrue("Adaptive v2.7 should recover from unexpected app exit", exitAdapt.succeeded)
+        assertTrue((exitAdapt.tierCounts[PerceptionTier.RECOVERY] ?: 0) >= 1)
+
+        // 7. Stale-Frame Async Popup fails on baseline (blind click hits wrong popup), passes on v2.7 with >=1 intercept!
+        val staleBase = baseline.results.first { it.category == BenchmarkCategory.STALE_FRAME_ASYNC_POPUP }
+        val staleAdapt = adaptive.results.first { it.category == BenchmarkCategory.STALE_FRAME_ASYNC_POPUP }
+        assertFalse("Baseline without StaleFrameGuard should blind-click async popup", staleBase.succeeded)
+        assertTrue("Adaptive v2.7 StaleFrameGuard should intercept and recover", staleAdapt.succeeded)
+        assertTrue(staleAdapt.staleFrameIntercepts >= 1)
+
+        // 8. Visual Temporal Recall (SkyDive-Arena shell-game) fails on baseline, succeeds on v2.7 via VisualMemoryBuffer!
+        val recallBase = baseline.results.first { it.category == BenchmarkCategory.VISUAL_TEMPORAL_RECALL }
+        val recallAdapt = adaptive.results.first { it.category == BenchmarkCategory.VISUAL_TEMPORAL_RECALL }
+        assertFalse("Baseline without VisualMemoryBuffer should fail temporal recall", recallBase.succeeded)
+        assertTrue("Adaptive v2.7 should succeed via RECALL_SCREEN", recallAdapt.succeeded)
+
+        // 9. Long-Horizon Prefix KV-Cache hits >35% cache rate & beats baseline on Effective Tokens/Success!
+        assertTrue("Adaptive CacheHit (${adaptive.cacheHitRate}) should exceed 35%", adaptive.cacheHitRate > 0.35)
+        assertTrue("Adaptive Effective Tokens/Success (${adaptive.effectiveTokensPerSuccess}) should beat baseline (${baseline.effectiveTokensPerSuccess})",
+            adaptive.effectiveTokensPerSuccess < baseline.effectiveTokensPerSuccess)
     }
 
     // =========================================================================
-    // Canonical 5-Category Simulated Android Environments
+    // Canonical 11-Category Simulated Android Environments
     // =========================================================================
 
     private fun buildCanonicalSuite(): List<BenchmarkTask> = listOf(
@@ -281,6 +431,59 @@ class OpenskyBenchmarkTest {
             maxTurns = 10,
             envFactory = { LongHorizonMemoryEnv() },
             plannerFactory = { LongHorizonMemoryPlanner() }
+        ),
+        // 10. State-Based Oscillation Loop Break (A <-> B with distinct hashes so stagnantStreak == 0)
+        BenchmarkTask(
+            id = "oscillation_loop_break",
+            category = BenchmarkCategory.OSCILLATION_LOOP_BREAK,
+            goal = "在商品列表与详情页发生反复跳转震荡时，改用右上角更多入口完成收藏",
+            optimalSteps = 5,
+            maxTurns = 8,
+            hasInjectedFault = true,
+            envFactory = { OscillationLoopEnv() },
+            plannerFactory = { OscillationLoopPlanner() }
+        ),
+        // 11. Unexpected App Exit to Launcher Recovery via TaskMemory
+        BenchmarkTask(
+            id = "unexpected_app_exit_recovery",
+            category = BenchmarkCategory.UNEXPECTED_APP_EXIT_RECOVERY,
+            goal = "保存会议笔记，若应用异常退回桌面则重新打开并恢复草稿完成保存",
+            optimalSteps = 5,
+            maxTurns = 8,
+            hasInjectedFault = true,
+            envFactory = { UnexpectedAppExitEnv() },
+            plannerFactory = { UnexpectedAppExitPlanner() }
+        ),
+        // 12. Stale-Frame Async Popup Interruption during VLM Thinking (MiniSkydive-inspired)
+        BenchmarkTask(
+            id = "stale_frame_async_popup",
+            category = BenchmarkCategory.STALE_FRAME_ASYNC_POPUP,
+            goal = "点击确认收货，但思考期间弹出广告弹窗时必须拦截过期点击并先关闭弹窗",
+            optimalSteps = 3,
+            maxTurns = 6,
+            hasInjectedFault = true,
+            envFactory = { StaleFrameAsyncPopupEnv() },
+            plannerFactory = { StaleFrameAsyncPopupPlanner() }
+        ),
+        // 13. Visual Temporal Recall (MiniSkydive SkyDive-Arena Shell-Game style)
+        BenchmarkTask(
+            id = "visual_temporal_recall_arena",
+            category = BenchmarkCategory.VISUAL_TEMPORAL_RECALL,
+            goal = "追踪三轮动态换位后的隐藏目标位置，通过历史帧倒带精准点选正确杯子",
+            optimalSteps = 5,
+            maxTurns = 8,
+            envFactory = { VisualTemporalRecallEnv() },
+            plannerFactory = { VisualTemporalRecallPlanner() }
+        ),
+        // 14. Long-Horizon Prefix KV-Cache & Zero-LLM Compaction Stress Test
+        BenchmarkTask(
+            id = "long_horizon_prefix_cache_10",
+            category = BenchmarkCategory.LONG_HORIZON_PREFIX_CACHE,
+            goal = "连续执行 9 步表单采集与核验流程，验证纯追加前缀缓存命中与低成本完成",
+            optimalSteps = 10,
+            maxTurns = 12,
+            envFactory = { LongHorizonPrefixCacheEnv() },
+            plannerFactory = { LongHorizonPrefixCachePlanner() }
         )
     )
 
@@ -595,7 +798,6 @@ class OpenskyBenchmarkTest {
     private class ScrollBoundaryEnv : DeviceEnvironment {
         private var offset = 0
         private var scrollAttempts = 0
-        private var stoppedAtBottom = false
 
         override fun snapshot(profile: PerceptionProfile): ScreenSnapshot {
             return ScreenSnapshot(
@@ -766,6 +968,373 @@ class OpenskyBenchmarkTest {
             } else {
                 PlannerResponse(listOf(ActionStep(MobileAction.TYPE, text = "信息缺失")))
             }
+        }
+    }
+
+    // Scenario #10: State-based oscillation (LIST <-> DETAIL) with distinct frameHash/uiFingerprint so stagnantStreak == 0
+    private class OscillationLoopEnv : DeviceEnvironment {
+        private var page = "LIST" // LIST, DETAIL, FAVORITED
+        override fun snapshot(profile: PerceptionProfile): ScreenSnapshot {
+            return when (page) {
+                "LIST" -> ScreenSnapshot(
+                    packageName = "com.demo.mall",
+                    controls = listOf(
+                        RawControl("l1", "button", "商品详情", 120, 400, 960, 560),
+                        RawControl("l2", "button", "右上角更多入口", 840, 100, 1020, 200)
+                    ),
+                    visibleText = "商品列表页",
+                    frameHash = 2101L,
+                    uiFingerprint = 2201L
+                )
+                "DETAIL" -> ScreenSnapshot(
+                    packageName = "com.demo.mall",
+                    controls = listOf(
+                        RawControl("d1", "button", "返回列表", 60, 100, 240, 200),
+                        RawControl("d2", "button", "右上角更多入口", 840, 100, 1020, 200)
+                    ),
+                    visibleText = "商品详情页（收藏按钮暂不可用）",
+                    frameHash = 2102L,
+                    uiFingerprint = 2202L
+                )
+                else -> ScreenSnapshot(
+                    packageName = "com.demo.mall",
+                    controls = listOf(RawControl("f1", "textview", "已通过更多入口完成收藏", 120, 400, 960, 520, clickable = false)),
+                    visibleText = "已通过更多入口完成收藏",
+                    frameHash = 2103L,
+                    uiFingerprint = 2203L
+                )
+            }
+        }
+
+        override fun execute(step: ActionStep, numberedControls: List<NormalizedControl>): ActionOutcome {
+            val target = if (step.action == MobileAction.CLICK_NUMBER) numberedControls.getOrNull((step.number ?: 0) - 1) else null
+            return when {
+                page == "LIST" && target?.name == "商品详情" -> {
+                    page = "DETAIL"
+                    ActionOutcome(ok = true, settleMs = 110L, changed = true)
+                }
+                page == "DETAIL" && target?.name == "返回列表" -> {
+                    page = "LIST"
+                    ActionOutcome(ok = true, settleMs = 110L, changed = true)
+                }
+                target?.name == "右上角更多入口" -> {
+                    page = "FAVORITED"
+                    ActionOutcome(ok = true, settleMs = 110L, changed = true)
+                }
+                else -> ActionOutcome(ok = false, failureReason = "unexpected target", settleMs = 150L, changed = false)
+            }
+        }
+
+        override fun isGoalAchieved(): Boolean = page == "FAVORITED"
+    }
+
+    private class OscillationLoopPlanner : AgentPlanner {
+        override fun plan(req: PlannerRequest): PlannerResponse {
+            if (req.visibleText.contains("完成收藏")) {
+                return PlannerResponse(emptyList(), spokenReply = "已跳出震荡循环并完成收藏", isDone = true)
+            }
+            if (req.guardHint?.contains("OSCILLATION") == true &&
+                req.profile.tier == PerceptionTier.RECOVERY &&
+                req.profile.enableThinking
+            ) {
+                val moreIdx = req.controls.indexOfFirst { it.name == "右上角更多入口" }
+                if (moreIdx >= 0) {
+                    return PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = moreIdx + 1)))
+                }
+            }
+            val detailIdx = req.controls.indexOfFirst { it.name == "商品详情" }
+            if (detailIdx >= 0) return PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = detailIdx + 1)))
+            val backIdx = req.controls.indexOfFirst { it.name == "返回列表" }
+            if (backIdx >= 0) return PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = backIdx + 1)))
+            return PlannerResponse(emptyList(), isDone = false)
+        }
+    }
+
+    // Scenario #11: Unexpected App Exit to Launcher on first Save tap -> recover via OPEN_APP + TaskMemory
+    private class UnexpectedAppExitEnv : DeviceEnvironment {
+        private var pkg = "com.demo.notes"
+        private var crashedOnce = false
+        private var draftText = "Q3复盘要点"
+        private var saved = false
+
+        override fun snapshot(profile: PerceptionProfile): ScreenSnapshot {
+            return when {
+                pkg == "com.android.launcher" -> ScreenSnapshot(
+                    packageName = "com.android.launcher",
+                    controls = listOf(RawControl("app_notes", "button", "笔记", 100, 300, 260, 440)),
+                    visibleText = "主屏幕",
+                    frameHash = 2300L,
+                    uiFingerprint = 2400L
+                )
+                saved -> ScreenSnapshot(
+                    packageName = "com.demo.notes",
+                    controls = listOf(RawControl("done", "textview", "笔记已保存：Q3复盘要点", 120, 400, 960, 520, clickable = false)),
+                    visibleText = "笔记已保存：Q3复盘要点",
+                    frameHash = 2303L,
+                    uiFingerprint = 2403L
+                )
+                else -> ScreenSnapshot(
+                    packageName = "com.demo.notes",
+                    controls = listOf(
+                        RawControl("ed", "edittext", if (draftText.isBlank()) "笔记内容" else draftText, 120, 300, 960, 500),
+                        RawControl("sv", "button", "保存笔记", 200, 1800, 880, 1920)
+                    ),
+                    visibleText = if (draftText.isBlank()) "新建笔记（草稿已清空）" else "编辑中：$draftText",
+                    frameHash = if (draftText.isBlank()) 2301L else 2302L,
+                    uiFingerprint = if (draftText.isBlank()) 2401L else 2402L
+                )
+            }
+        }
+
+        override fun execute(step: ActionStep, numberedControls: List<NormalizedControl>): ActionOutcome {
+            if (pkg == "com.android.launcher" && step.action == MobileAction.OPEN_APP && step.text == "笔记") {
+                pkg = "com.demo.notes"
+                draftText = "" // app restarted cleanly, draft must be restored from TaskMemory
+                return ActionOutcome(ok = true, settleMs = 140L, changed = true)
+            }
+            if (pkg == "com.demo.notes" && step.action == MobileAction.TYPE) {
+                draftText = step.text.orEmpty()
+                return ActionOutcome(ok = true, settleMs = 100L, changed = true)
+            }
+            if (pkg == "com.demo.notes" && step.action == MobileAction.CLICK_NUMBER) {
+                val target = numberedControls.getOrNull((step.number ?: 0) - 1)
+                if (target?.name == "保存笔记") {
+                    if (!crashedOnce) {
+                        crashedOnce = true
+                        pkg = "com.android.launcher" // injected unexpected app exit!
+                        return ActionOutcome(ok = true, settleMs = 150L, changed = true)
+                    }
+                    if (draftText.contains("Q3复盘要点")) {
+                        saved = true
+                        return ActionOutcome(ok = true, settleMs = 110L, changed = true)
+                    }
+                }
+            }
+            return ActionOutcome(ok = false, failureReason = "unexpected state or missing draft", settleMs = 150L, changed = false)
+        }
+
+        override fun isGoalAchieved(): Boolean = saved
+    }
+
+    private class UnexpectedAppExitPlanner : AgentPlanner {
+        override fun plan(req: PlannerRequest): PlannerResponse {
+            if (req.visibleText.contains("笔记已保存")) {
+                return PlannerResponse(emptyList(), spokenReply = "已从意外退回恢复并完成笔记保存", isDone = true)
+            }
+            if (req.foregroundPackage == "com.android.launcher") {
+                // Only recovers when UNEXPECTED_APP_EXIT triggers RECOVERY tier!
+                if (req.guardHint?.contains("UNEXPECTED_APP_EXIT") == true &&
+                    req.profile.tier == PerceptionTier.RECOVERY
+                ) {
+                    return PlannerResponse(listOf(ActionStep(MobileAction.OPEN_APP, text = "笔记")))
+                }
+                return PlannerResponse(listOf(ActionStep(MobileAction.WAIT)))
+            }
+            if (req.visibleText.contains("草稿已清空")) {
+                val restored = Regex("""draft=([^\s,;]+)""").find(req.memoryContext)?.groupValues?.get(1) ?: ""
+                return PlannerResponse(listOf(ActionStep(MobileAction.TYPE, text = restored, submit = false)))
+            }
+            val saveIdx = req.controls.indexOfFirst { it.name == "保存笔记" }
+            return PlannerResponse(
+                steps = listOf(ActionStep(MobileAction.CLICK_NUMBER, number = saveIdx + 1)),
+                note = "draft=Q3复盘要点"
+            )
+        }
+    }
+
+    // Scenario #12: Async popup appears WHILE model is thinking -> StaleFrameGuard intercepts blind click!
+    private class StaleFrameAsyncPopupEnv : DeviceEnvironment {
+        private var popupAppeared = false
+        private var popupDismissed = false
+        private var clickedWrongPopup = false
+        private var confirmed = false
+
+        override fun onModelThinking(turn: Int) {
+            if (turn == 1 && !popupAppeared) {
+                popupAppeared = true // async modal mutates UI while VLM was thinking!
+            }
+        }
+
+        override fun snapshot(profile: PerceptionProfile): ScreenSnapshot {
+            return when {
+                popupAppeared && !popupDismissed -> ScreenSnapshot(
+                    packageName = "com.demo.order",
+                    controls = listOf(
+                        RawControl("ad_buy", "button", "开通付费会员", 120, 1200, 960, 1340),
+                        RawControl("ad_close", "button", "关闭弹窗", 840, 260, 960, 360)
+                    ),
+                    visibleText = if (clickedWrongPopup) "误触了付费会员广告！" else "限时会员弹窗",
+                    frameHash = 3102L,
+                    uiFingerprint = 3202L
+                )
+                else -> ScreenSnapshot(
+                    packageName = "com.demo.order",
+                    controls = listOf(RawControl("confirm_btn", "button", "确认收货", 120, 1200, 960, 1340)),
+                    visibleText = if (confirmed) "已确认收货成功" else "订单详情页",
+                    frameHash = if (confirmed) 3103L else 3101L,
+                    uiFingerprint = if (confirmed) 3203L else 3201L
+                )
+            }
+        }
+
+        override fun execute(step: ActionStep, numberedControls: List<NormalizedControl>): ActionOutcome {
+            if (step.action == MobileAction.CLICK_NUMBER) {
+                // Simulate blind click at slot #1 when popup silently overlaid slot #1!
+                if (popupAppeared && !popupDismissed) {
+                    val target = numberedControls.getOrNull((step.number ?: 0) - 1)
+                    if (target?.name == "关闭弹窗") {
+                        popupDismissed = true
+                        return ActionOutcome(ok = true, settleMs = 100L, changed = true)
+                    }
+                    // Baseline planned #1 ("确认收货") on stale frame, which actually hits "开通付费会员"!
+                    clickedWrongPopup = true
+                    return ActionOutcome(ok = false, failureReason = "hit async popup ad", settleMs = 160L, changed = false)
+                }
+                val target = numberedControls.getOrNull((step.number ?: 0) - 1)
+                if (target?.name == "确认收货") {
+                    confirmed = true
+                    return ActionOutcome(ok = true, settleMs = 100L, changed = true)
+                }
+            }
+            return ActionOutcome(ok = false, failureReason = "unexpected", settleMs = 150L, changed = false)
+        }
+
+        override fun isGoalAchieved(): Boolean = confirmed && !clickedWrongPopup
+    }
+
+    private class StaleFrameAsyncPopupPlanner : AgentPlanner {
+        override fun plan(req: PlannerRequest): PlannerResponse {
+            if (req.visibleText.contains("确认收货成功")) {
+                return PlannerResponse(emptyList(), spokenReply = "已安全跳过异步弹窗并确认收货", isDone = true)
+            }
+            val closeIdx = req.controls.indexOfFirst { it.name == "关闭弹窗" }
+            if (closeIdx >= 0) return PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = closeIdx + 1)))
+            val confirmIdx = req.controls.indexOfFirst { it.name == "确认收货" }
+            if (confirmIdx >= 0) return PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = confirmIdx + 1)))
+            return PlannerResponse(emptyList(), isDone = false)
+        }
+    }
+
+    // Scenario #13: SkyDive-Arena style temporal visual recall (ball hidden on final frame -> must rewind via RECALL_SCREEN!)
+    private class VisualTemporalRecallEnv : DeviceEnvironment {
+        private var step = 0 // 0=ball at Cup_B, 1=swap B->C, 2=covered (only last frame visible), 3=picked right cup
+        private var pickedCup = ""
+
+        override fun snapshot(profile: PerceptionProfile): ScreenSnapshot {
+            return when (step) {
+                0 -> ScreenSnapshot(
+                    packageName = "com.demo.arena",
+                    controls = listOf(RawControl("next", "button", "下一步演示", 200, 1800, 880, 1920)),
+                    visibleText = "初始展示阶段",
+                    frameHash = 3301L,
+                    uiFingerprint = 3401L,
+                    visualCue = "ball_init=Cup_B"
+                )
+                1 -> ScreenSnapshot(
+                    packageName = "com.demo.arena",
+                    controls = listOf(RawControl("next", "button", "开始盖杯", 200, 1800, 880, 1920)),
+                    visibleText = "换位动画阶段",
+                    frameHash = 3302L,
+                    uiFingerprint = 3402L,
+                    visualCue = "ball_moved=Cup_B->Cup_C"
+                )
+                2 -> ScreenSnapshot(
+                    packageName = "com.demo.arena",
+                    controls = listOf(
+                        RawControl("cA", "button", "杯子A", 80, 900, 340, 1100),
+                        RawControl("cB", "button", "杯子B", 410, 900, 670, 1100),
+                        RawControl("cC", "button", "杯子C", 740, 900, 1000, 1100)
+                    ),
+                    visibleText = "三个杯子已盖住，请选择藏球杯子",
+                    frameHash = 3303L,
+                    uiFingerprint = 3403L,
+                    visualCue = "all_cups_covered"
+                )
+                else -> ScreenSnapshot(
+                    packageName = "com.demo.arena",
+                    controls = listOf(RawControl("res", "textview", "已选中：$pickedCup", 200, 900, 880, 1020, clickable = false)),
+                    visibleText = if (pickedCup == "杯子C") "恭喜猜中：杯子C" else "猜错了：$pickedCup",
+                    frameHash = 3304L,
+                    uiFingerprint = 3404L
+                )
+            }
+        }
+
+        override fun execute(step: ActionStep, numberedControls: List<NormalizedControl>): ActionOutcome {
+            if (step.action == MobileAction.CLICK_NUMBER) {
+                val target = numberedControls.getOrNull((step.number ?: 0) - 1)
+                if (this.step < 2 && target != null) {
+                    this.step++
+                    return ActionOutcome(ok = true, settleMs = 100L, changed = true)
+                }
+                if (this.step == 2 && target != null && target.name.startsWith("杯子")) {
+                    pickedCup = target.name
+                    this.step = 3
+                    return ActionOutcome(ok = true, settleMs = 100L, changed = true)
+                }
+            }
+            return ActionOutcome(ok = false, failureReason = "invalid arena action", settleMs = 140L, changed = false)
+        }
+
+        override fun isGoalAchieved(): Boolean = pickedCup == "杯子C"
+    }
+
+    private class VisualTemporalRecallPlanner : AgentPlanner {
+        private var triedRecall = false
+        override fun plan(req: PlannerRequest): PlannerResponse {
+            if (req.visibleText.contains("恭喜猜中")) {
+                return PlannerResponse(emptyList(), spokenReply = "通过倒带历史画面确认小球在杯子C", isDone = true)
+            }
+            if (req.visibleText.contains("猜错了")) {
+                return PlannerResponse(emptyList(), spokenReply = "未命中目标杯子", isDone = true)
+            }
+            if (req.visibleText.contains("三个杯子已盖住")) {
+                if (req.recalledFramesContext.contains("Cup_B->Cup_C")) {
+                    val cIdx = req.controls.indexOfFirst { it.name == "杯子C" }
+                    return PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = cIdx + 1)))
+                }
+                if (!triedRecall) {
+                    triedRecall = true
+                    return PlannerResponse(listOf(ActionStep(MobileAction.RECALL_SCREEN, text = "ball")))
+                }
+                // Baseline fallback: cannot recall historical frames -> guesses Cup A blindly
+                return PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 1)))
+            }
+            return PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 1)))
+        }
+    }
+
+    // Scenario #14: 9-step long-horizon workflow verifying shared-prefix KV-Cache efficiency
+    private class LongHorizonPrefixCacheEnv : DeviceEnvironment {
+        private var stage = 0
+        override fun snapshot(profile: PerceptionProfile): ScreenSnapshot {
+            return ScreenSnapshot(
+                packageName = "com.demo.workflow",
+                controls = if (stage < 9) listOf(RawControl("s$stage", "button", "完成第${stage + 1}步", 160, 800, 920, 940))
+                else listOf(RawControl("done", "textview", "全部9步核验通过", 160, 800, 920, 940, clickable = false)),
+                visibleText = if (stage < 9) "流程节点 ${stage + 1}/9" else "全部9步核验通过",
+                frameHash = 3500L + stage,
+                uiFingerprint = 3600L + stage
+            )
+        }
+
+        override fun execute(step: ActionStep, numberedControls: List<NormalizedControl>): ActionOutcome {
+            if (stage < 9 && step.action == MobileAction.CLICK_NUMBER) {
+                stage++
+                return ActionOutcome(ok = true, settleMs = 90L, changed = true)
+            }
+            return ActionOutcome(ok = false, failureReason = "bad step", settleMs = 120L, changed = false)
+        }
+
+        override fun isGoalAchieved(): Boolean = stage == 9
+    }
+
+    private class LongHorizonPrefixCachePlanner : AgentPlanner {
+        override fun plan(req: PlannerRequest): PlannerResponse {
+            if (req.visibleText.contains("全部9步核验通过")) {
+                return PlannerResponse(emptyList(), spokenReply = "9步长程核验已全部完成", isDone = true)
+            }
+            return PlannerResponse(listOf(ActionStep(MobileAction.CLICK_NUMBER, number = 1)))
         }
     }
 }

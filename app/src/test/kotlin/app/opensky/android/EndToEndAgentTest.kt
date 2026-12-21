@@ -580,4 +580,23 @@ class EndToEndAgentTest {
         assertTrue(emptyRes.steps.isEmpty())
         assertFalse(emptyRes.isDone)
     }
+
+    @Test
+    fun sseStreamAssemblerFlagsLengthAndTruncatedToolJson() {
+        val truncated = VisionAiClient.SseStreamAssembler()
+        assertFalse(truncated.feedLine("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"mobile_action","arguments":"{\"steps\":[{\"action\":\"click_number\""}}]}}]}"""))
+        assertTrue(truncated.feedLine("""data: {"choices":[{"delta":{},"finish_reason":"length"}]}"""))
+        val res = truncated.finish()
+        assertTrue(res.truncatedToolJson)
+        assertTrue(res.steps.isEmpty())
+
+        val valid = VisionAiClient.SseStreamAssembler()
+        assertFalse(valid.feedLine("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"mobile_action","arguments":"{\"steps\":[{\"action\":\"system_action\",\"text\":\"back\"}]}"}}]}}]}"""))
+        assertTrue(valid.feedLine("""data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"""))
+        val okRes = valid.finish()
+        assertFalse(okRes.truncatedToolJson)
+        assertEquals(1, okRes.steps.size)
+        assertEquals(MobileAction.SYSTEM_ACTION, okRes.steps[0].action)
+        assertEquals("back", okRes.steps[0].text)
+    }
 }

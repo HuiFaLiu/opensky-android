@@ -1,9 +1,65 @@
 package app.opensky.core
 
+enum class GuardSeverity {
+    NONE,
+    HINT,
+    WARNING,
+    CRITICAL
+}
+
+enum class GuardKind {
+    NONE,
+    CLICK_NO_EFFECT,
+    SCROLL_BOUNDARY,
+    REPEAT_ACTION,
+    STAGNANT_LOOP,
+    OSCILLATION_LOOP,
+    UNEXPECTED_APP_EXIT
+}
+
+data class GuardVerdict(
+    val kind: GuardKind,
+    val severity: GuardSeverity,
+    val message: String?
+) {
+    val requiresRecovery: Boolean
+        get() = severity == GuardSeverity.CRITICAL ||
+            kind == GuardKind.OSCILLATION_LOOP ||
+            kind == GuardKind.UNEXPECTED_APP_EXIT
+
+    companion object {
+        val OK = GuardVerdict(GuardKind.NONE, GuardSeverity.NONE, null)
+    }
+}
+
+data class StateKey(
+    val packageName: String,
+    val uiFingerprint: Long,
+    val frameHash: Long
+) {
+    fun matches(other: StateKey): Boolean {
+        val pkgCompatible = packageName == other.packageName ||
+            (packageName.isBlank() && other.packageName.isBlank())
+        if (!pkgCompatible) return false
+        if (uiFingerprint != 0L && other.uiFingerprint != 0L) {
+            return uiFingerprint == other.uiFingerprint
+        }
+        if (frameHash != 0L && other.frameHash != 0L) {
+            return frameHash == other.frameHash
+        }
+        return false
+    }
+
+    fun isMeaningful(): Boolean = uiFingerprint != 0L || frameHash != 0L
+}
+
 /**
- * Prevents blind infinite loops in multi-turn autonomous execution:
+ * Prevents blind infinite loops and unexpected app exits in multi-turn autonomous execution:
  * - Detects repeated identical actions when EITHER visual hash OR deep UI fingerprint is unchanged
- * - Detects A -> B -> A -> B oscillation cycles across a 6-turn sliding window
+ * - Detects state-based oscillation cycles (period-2 A↔B↔A↔B, period-3 A→B→C→A→B→C, frequent revisits)
+ *   even when screen hashes change between states (stagnantStreak == 0)
+ * - Falls back to action-signature oscillation when state fingerprints are unavailable
+ * - Detects unexpected app exits back to the home launcher
  * - Tracks consecutive stagnant turns (3+ triggers CRITICAL escalation)
  */
 class ActionGuard {
@@ -11,6 +67,7 @@ class ActionGuard {
     private var repeatCount: Int = 0
     private var consecutiveStagnantTurns: Int = 0
     private val recentSignatures = ArrayDeque<String>()
+    private val recentStates = ArrayDeque<StateKey>()
 
     val stagnantStreak: Int
         get() = consecutiveStagnantTurns
@@ -20,6 +77,7 @@ class ActionGuard {
         repeatCount = 0
         consecutiveStagnantTurns = 0
         recentSignatures.clear()
+        recentStates.clear()
     }
 
     fun signatureOf(steps: List<ActionStep>): String =
@@ -36,13 +94,16 @@ class ActionGuard {
             }
         }
 
-    fun recordAndCheck(
+    fun evaluate(
         steps: List<ActionStep>,
         beforeHash: Long,
         afterHash: Long,
         beforeUiFp: Long = 0L,
-        afterUiFp: Long = 0L
-    ): String? {
+        afterUiFp: Long = 0L,
+        beforePkg: String = "",
+        afterPkg: String = "",
+        isLauncherAfter: Boolean = false
+    ): GuardVerdict {
         val sig = signatureOf(steps)
         val hashUnchanged = (beforeHash != 0L && beforeHash == afterHash)
         val uiUnchanged = (beforeUiFp != 0L && beforeUiFp == afterUiFp)
@@ -50,7 +111,17 @@ class ActionGuard {
         val screenUnchanged = hashUnchanged || uiUnchanged
 
         recentSignatures.addLast(sig)
-        while (recentSignatures.size > 6) recentSignatures.removeFirst()
+        while (recentSignatures.size > 8) recentSignatures.removeFirst()
+
+        val beforeState = StateKey(beforePkg, beforeUiFp, beforeHash)
+        val afterState = StateKey(afterPkg, afterUiFp, afterHash)
+        if (recentStates.isEmpty() && beforeState.isMeaningful()) {
+            recentStates.addLast(beforeState)
+        }
+        if (afterState.isMeaningful()) {
+            recentStates.addLast(afterState)
+            while (recentStates.size > 8) recentStates.removeFirst()
+        }
 
         if (screenUnchanged) {
             consecutiveStagnantTurns += 1
@@ -65,36 +136,126 @@ class ActionGuard {
             repeatCount = 1
         }
 
-        // Detect A -> B -> A -> B oscillation cycle in recent 4 turns
-        val oscillating = recentSignatures.size >= 4 && run {
+        // 1. Unexpected app exit back to launcher (crash or inadvertent Back-out)
+        val intentionalHomeOrSwitch = steps.any {
+            (it.action == MobileAction.SYSTEM_ACTION && it.text.orEmpty().lowercase() in setOf("home", "recents")) ||
+                it.action == MobileAction.OPEN_APP ||
+                it.action == MobileAction.ASK_USER
+        }
+        if (isLauncherAfter &&
+            beforePkg.isNotBlank() &&
+            afterPkg.isNotBlank() &&
+            beforePkg != afterPkg &&
+            !intentionalHomeOrSwitch
+        ) {
+            return GuardVerdict(
+                kind = GuardKind.UNEXPECTED_APP_EXIT,
+                severity = GuardSeverity.CRITICAL,
+                message = "UNEXPECTED_APP_EXIT: The app ($beforePkg) unexpectedly exited to the home launcher ($afterPkg) after ${sig.ifBlank { "the last action" }}. Re-open the target app and use TaskMemory to resume from where you left off."
+            )
+        }
+
+        // 2. State-based oscillation (period-2, period-3, or frequent revisit) & signature period-2 fallback
+        val stateOscillating = detectStateOscillation(screenUnchanged)
+        val sigOscillating = recentSignatures.size >= 4 && run {
             val list = recentSignatures.toList()
             val n = list.size
             list[n - 1] == list[n - 3] && list[n - 2] == list[n - 4] && list[n - 1] != list[n - 2]
         }
 
-        if (oscillating) {
-            return "OSCILLATION LOOP DETECTED: You are alternating between two actions ($sig) without making progress. Stop repeating; press Back, use a DeepLink system_action, or try a completely different control."
+        if (stateOscillating || sigOscillating) {
+            return GuardVerdict(
+                kind = GuardKind.OSCILLATION_LOOP,
+                severity = GuardSeverity.CRITICAL,
+                message = "OSCILLATION LOOP DETECTED: You are cycling between previously visited screens/actions ($sig) without making progress. Stop repeating; press Back, use a DeepLink system_action, or try a completely different control."
+            )
         }
 
+        // 3. Consecutive stagnant turns
         if (consecutiveStagnantTurns >= 3) {
-            return "CRITICAL LOOP DETECTED: The screen has NOT changed for $consecutiveStagnantTurns consecutive turns! Do NOT click similar buttons again. Dismiss popups, scroll, press Back, or switch to a DeepLink/different app."
+            return GuardVerdict(
+                kind = GuardKind.STAGNANT_LOOP,
+                severity = GuardSeverity.CRITICAL,
+                message = "CRITICAL LOOP DETECTED: The screen has NOT changed for $consecutiveStagnantTurns consecutive turns! Do NOT click similar buttons again. Dismiss popups, scroll, press Back, or switch to a DeepLink/different app."
+            )
         }
 
+        // 4. Scroll boundary detection on 1st stagnant scroll
         val isSingleScroll = steps.size == 1 && steps[0].action == MobileAction.SCROLL
         if (screenUnchanged && isSingleScroll) {
             val isDown = (steps[0].dy ?: 0) >= 0
             val boundary = if (isDown) "BOTTOM_OF_LIST" else "TOP_OF_LIST"
             val dirText = if (isDown) "down" else "up"
             val oppText = if (isDown) "up" else "down"
-            return "$boundary: Scrolling $dirText had NO effect on the screen. You have likely reached the end of the scrollable container. Stop scrolling $dirText; switch tabs, use search, scroll $oppText, or finish with what is currently visible."
+            return GuardVerdict(
+                kind = GuardKind.SCROLL_BOUNDARY,
+                severity = GuardSeverity.WARNING,
+                message = "$boundary: Scrolling $dirText had NO effect on the screen. You have likely reached the end of the scrollable container. Stop scrolling $dirText; switch tabs, use search, scroll $oppText, or finish with what is currently visible."
+            )
         }
 
+        // 5. Repeat action / single no-effect click
         return when {
-            repeatCount >= 2 && screenUnchanged ->
-                "WARNING: Your previous action ($sig) had NO visible effect on the screen. Do NOT repeat the same action. Try a different control, scroll, zoom, or go back."
-            screenUnchanged && steps.any { it.action in setOf(MobileAction.TAP, MobileAction.CLICK_NUMBER, MobileAction.CLICK_CONTROL) } ->
-                "HINT: The last click did not visibly change the screen. Verify the exact target coordinates or use zoom / a different control."
-            else -> null
+            repeatCount >= 2 && screenUnchanged -> GuardVerdict(
+                kind = GuardKind.REPEAT_ACTION,
+                severity = GuardSeverity.WARNING,
+                message = "WARNING: Your previous action ($sig) had NO visible effect on the screen. Do NOT repeat the same action. Try a different control, scroll, zoom, or go back."
+            )
+            screenUnchanged && steps.any {
+                it.action in setOf(MobileAction.TAP, MobileAction.CLICK_NUMBER, MobileAction.CLICK_CONTROL)
+            } -> GuardVerdict(
+                kind = GuardKind.CLICK_NO_EFFECT,
+                severity = GuardSeverity.HINT,
+                message = "HINT: The last click did not visibly change the screen. Verify the exact target coordinates or use zoom / a different control."
+            )
+            else -> GuardVerdict.OK
         }
+    }
+
+    fun recordAndCheck(
+        steps: List<ActionStep>,
+        beforeHash: Long,
+        afterHash: Long,
+        beforeUiFp: Long = 0L,
+        afterUiFp: Long = 0L
+    ): String? = evaluate(
+        steps = steps,
+        beforeHash = beforeHash,
+        afterHash = afterHash,
+        beforeUiFp = beforeUiFp,
+        afterUiFp = afterUiFp
+    ).message
+
+    private fun detectStateOscillation(screenUnchanged: Boolean): Boolean {
+        val list = recentStates.toList()
+        val n = list.size
+        // Period-2 state cycle: A -> B -> A -> B
+        if (n >= 4 &&
+            list[n - 1].matches(list[n - 3]) &&
+            list[n - 2].matches(list[n - 4]) &&
+            !list[n - 1].matches(list[n - 2])
+        ) {
+            return true
+        }
+        // Period-3 state cycle: A -> B -> C -> A -> B -> C
+        if (n >= 6 &&
+            list[n - 1].matches(list[n - 4]) &&
+            list[n - 2].matches(list[n - 5]) &&
+            list[n - 3].matches(list[n - 6]) &&
+            (!list[n - 1].matches(list[n - 2]) || !list[n - 2].matches(list[n - 3]))
+        ) {
+            return true
+        }
+        // Frequent revisit (>= 3 matches in last 6 states) when screen actually transitioned
+        if (!screenUnchanged && n >= 5) {
+            val window = list.takeLast(6)
+            val latest = window.last()
+            val matches = window.count { it.matches(latest) }
+            val hasOtherState = window.any { !it.matches(latest) }
+            if (matches >= 3 && hasOtherState) {
+                return true
+            }
+        }
+        return false
     }
 }

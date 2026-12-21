@@ -117,6 +117,7 @@ class OverlayService : Service(), OverlayCallbacks {
     private var islandState: IslandVisualState = IslandVisualState.IDLE
     private var islandMorphAnimator: ValueAnimator? = null
     private var islandToastJob: Job? = null
+    private var glowFlashJob: Job? = null
     private var labelExpiryJob: Job? = null
     private lateinit var orbParams: WindowManager.LayoutParams
     private var isCollapsed = false
@@ -220,15 +221,19 @@ class OverlayService : Service(), OverlayCallbacks {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_REFRESH_ISLAND -> refreshIslandGeometry(animate = true)
+            ACTION_REFRESH_ISLAND -> refreshIslandGeometry(animate = intent.getBooleanExtra("animate", true))
             ACTION_REFRESH_VOICE -> {
                 if (prefs.alwaysReadyVoice) voiceManager.startAlwaysReadyStandby()
                 else voiceManager.stopAlwaysReadyStandby()
+                if (::inputField.isInitialized) {
+                    inputField.hint = "说「${prefs.wakeWord}…」或输入指令"
+                }
                 updateQuickMenuVisuals()
             }
             HyperIslandNotifier.ACTION_STOP_TASK -> {
                 voiceManager.stop(cancel = true)
                 setListeningVisual(false)
+                glowFlashJob?.cancel()
                 activeTaskJob?.cancel()
                 orchestrator.stopAll()
                 hyperIsland.cancel()
@@ -245,8 +250,10 @@ class OverlayService : Service(), OverlayCallbacks {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         cachedOverlayContext = null
+        val spec = buildIslandSpec(islandState)
         barContainer?.let { bar ->
             barParams.width = (resources.displayMetrics.widthPixels * 0.90f).toInt()
+            barParams.y = spec.drawerAnchorY.coerceAtLeast(dp(44f))
             runCatching { wm.updateViewLayout(bar, barParams) }
         }
         refreshIslandGeometry(animate = true)
@@ -274,6 +281,7 @@ class OverlayService : Service(), OverlayCallbacks {
         pendingShowImeRunnable?.let { r -> barContainer?.removeCallbacks(r) }
         pendingShowImeRunnable = null
         islandToastJob?.cancel()
+        glowFlashJob?.cancel()
         labelExpiryJob?.cancel()
         numbersExpiryJob?.cancel()
         activeTaskJob?.cancel()
@@ -1020,10 +1028,13 @@ class OverlayService : Service(), OverlayCallbacks {
                 textSize = 10f
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
-                background = pillBg(Color.parseColor("#EF4444"), 999f)
+                background = android.graphics.drawable.InsetDrawable(pillBg(OpenskyTokens.INT_STOP, 999f), dp(4f))
                 visibility = View.GONE
-                layoutParams = LinearLayout.LayoutParams(dp(24f), dp(24f))
+                layoutParams = LinearLayout.LayoutParams(dp(32f), dp(32f))
                 setOnClickListener {
+                    voiceManager.stop(cancel = true)
+                    setListeningVisual(false)
+                    glowFlashJob?.cancel()
                     activeTaskJob?.cancel()
                     orchestrator.stopAll()
                     hyperIsland.cancel()
@@ -1300,12 +1311,16 @@ class OverlayService : Service(), OverlayCallbacks {
                 }
                 return@launch
             }
-            // Non-intrusive completion: never reopen input bar; dismiss glow & timeline, show FloatingResultCard
+            // Non-intrusive completion: never reopen input bar; flash SUCCESS glow briefly, show FloatingResultCard
             if (card.isCompletion && !card.isError) {
                 lastCompletedCard = card
                 dismissStepTimelineDrawer()
-                ambientGlow?.hide()
                 isExecutingCompact = false
+                if (prefs.ambientGlowEnabled) {
+                    flashAmbientGlow(AmbientGlowOverlay.GlowMood.SUCCESS, 1800L)
+                } else {
+                    ambientGlow?.hide()
+                }
                 if (prefs.hyperIslandEnabled) {
                     hyperIsland.showCompleted(card.body, suppressFloat = islandUsingTopBar)
                 }
@@ -1327,8 +1342,24 @@ class OverlayService : Service(), OverlayCallbacks {
                 }
                 return@launch
             }
+            if (card.isError && !card.isProgress && prefs.ambientGlowEnabled) {
+                flashAmbientGlow(AmbientGlowOverlay.GlowMood.ERROR, 1800L)
+            }
             if (isCollapsed) expandBar()
             renderResponseCardNow(card)
+        }
+    }
+
+    private fun flashAmbientGlow(mood: AmbientGlowOverlay.GlowMood, durationMs: Long) {
+        glowFlashJob?.cancel()
+        ambientGlow?.show(mood)
+        glowFlashJob = scope.launch {
+            delay(durationMs)
+            if (isExecutingCompact && prefs.ambientGlowEnabled) {
+                ambientGlow?.show(AmbientGlowOverlay.GlowMood.WORKING)
+            } else {
+                ambientGlow?.hide()
+            }
         }
     }
 
@@ -1368,7 +1399,13 @@ class OverlayService : Service(), OverlayCallbacks {
     }
 
     override fun clearResponseCard() {
-        scope.launch { responseSheet.visibility = View.GONE }
+        scope.launch {
+            responseSheet.visibility = View.GONE
+            if (!isExecutingCompact) {
+                glowFlashJob?.cancel()
+                ambientGlow?.hide()
+            }
+        }
     }
 
     override fun showNumberBadges(controls: List<NormalizedControl>) {
@@ -1421,8 +1458,9 @@ class OverlayService : Service(), OverlayCallbacks {
                 liveTotalSteps = 0
                 liveTier = null
                 islandToastJob?.cancel()
+                glowFlashJob?.cancel()
                 if (prefs.ambientGlowEnabled) {
-                    ambientGlow?.show()
+                    ambientGlow?.show(AmbientGlowOverlay.GlowMood.WORKING)
                 }
                 if (prefs.hyperIslandEnabled) {
                     hyperIsland.showExecuting(statusText.ifBlank { "正在执行任务..." }, suppressFloat = islandUsingTopBar)
@@ -1916,11 +1954,23 @@ class OverlayService : Service(), OverlayCallbacks {
                     approvalAnimator?.cancel()
                     approvalAnimator = timerAnim
 
+                    if (prefs.ambientGlowEnabled) {
+                        glowFlashJob?.cancel()
+                        ambientGlow?.show(AmbientGlowOverlay.GlowMood.WAITING_CONFIRM)
+                    }
+                    fun restoreGlowAfterApproval() {
+                        if (isExecutingCompact && prefs.ambientGlowEnabled) {
+                            ambientGlow?.show(AmbientGlowOverlay.GlowMood.WORKING)
+                        } else {
+                            ambientGlow?.hide()
+                        }
+                    }
                     fun dismissWith(result: Boolean) {
                         timerAnim.cancel()
                         if (approvalAnimator === timerAnim) approvalAnimator = null
                         approvalView?.let { runCatching { wm.removeView(it) } }
                         approvalView = null
+                        restoreGlowAfterApproval()
                         if (cont.isActive) cont.resume(result)
                     }
 
@@ -1972,6 +2022,7 @@ class OverlayService : Service(), OverlayCallbacks {
                             if (approvalView === card) {
                                 runCatching { wm.removeView(card) }
                                 approvalView = null
+                                restoreGlowAfterApproval()
                             }
                         }
                         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) cleanup()
@@ -2065,6 +2116,17 @@ class OverlayService : Service(), OverlayCallbacks {
                         ).apply { bottomMargin = dp(12f) }
                     }
 
+                    if (prefs.ambientGlowEnabled) {
+                        glowFlashJob?.cancel()
+                        ambientGlow?.show(AmbientGlowOverlay.GlowMood.WAITING_CONFIRM)
+                    }
+                    fun restoreGlowAfterClarify() {
+                        if (isExecutingCompact && prefs.ambientGlowEnabled) {
+                            ambientGlow?.show(AmbientGlowOverlay.GlowMood.WORKING)
+                        } else {
+                            ambientGlow?.hide()
+                        }
+                    }
                     fun dismissWith(answer: String?) {
                         timerAnim.cancel()
                         if (clarifyAnimator === timerAnim) clarifyAnimator = null
@@ -2076,6 +2138,7 @@ class OverlayService : Service(), OverlayCallbacks {
                             runCatching { wm.removeView(card) }
                             clarifyView = null
                         }
+                        restoreGlowAfterClarify()
                         if (cont.isActive) cont.resume(answer)
                     }
 

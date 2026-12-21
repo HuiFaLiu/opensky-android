@@ -141,9 +141,13 @@ class OpenskyAccessibilityService : AccessibilityService() {
     private val nodeSeq = AtomicInteger(0)
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
-    private var cachedInstalledApps: List<String> = emptyList()
+    private var cachedInstalledAppEntries: List<Pair<String, String>> = emptyList()
     @Volatile
     private var cachedInstalledAppsAtMs: Long = 0L
+    @Volatile
+    private var cachedHomeLaunchers: Set<String> = emptySet()
+    @Volatile
+    private var cachedHomeLaunchersAtMs: Long = 0L
     @Volatile
     private var lastScreenshotAtMs: Long = 0L
     private val screenshotMutex = Mutex()
@@ -609,7 +613,15 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 if (previous != null) {
                     mainHandler.postDelayed({
                         if (clipboardGen.get() == gen) {
-                            runCatching { cm.setPrimaryClip(previous) }
+                            runCatching {
+                                val current = cm.primaryClip
+                                val isStillOurs = current?.description?.label?.toString() == "opensky" &&
+                                    current.itemCount > 0 &&
+                                    current.getItemAt(0)?.text?.toString() == text
+                                if (isStillOurs) {
+                                    cm.setPrimaryClip(previous)
+                                }
+                            }
                         }
                     }, 550L)
                 }
@@ -877,10 +889,10 @@ class OpenskyAccessibilityService : AccessibilityService() {
         true
     }.getOrDefault(false)
 
-    fun listInstalledAppNames(maxCount: Int = 80): List<String> {
+    private fun getCachedInstalledApps(): List<Pair<String, String>> {
         val now = System.currentTimeMillis()
-        if (cachedInstalledApps.isNotEmpty() && now - cachedInstalledAppsAtMs < 60_000L) {
-            return cachedInstalledApps.take(maxCount)
+        if (cachedInstalledAppEntries.isNotEmpty() && now - cachedInstalledAppsAtMs < 60_000L) {
+            return cachedInstalledAppEntries
         }
         return runCatching {
             val pm = packageManager
@@ -892,27 +904,55 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 pm.queryIntentActivities(launcherIntent, 0)
             }
             val ownPkg = packageName
-            val priorityKeywords = listOf(
-                "音乐", "music", "网易云", "汽水", "酷狗", "酷我", "spotify",
-                "哔哩", "抖音", "快手", "小红书", "视频", "youtube", "爱奇艺", "腾讯视频", "优酷",
-                "微信", "qq", "支付宝", "淘宝", "京东", "拼多多", "美团", "饿了么",
-                "高德", "百度", "浏览器", "chrome", "设置", "笔记", "备忘录", "notes", "便签", "小米", "文件", "相机", "相册", "时钟", "日历", "短信", "电话"
-            )
-            val names = apps
-                .filter { it.activityInfo?.packageName != ownPkg }
-                .mapNotNull { info ->
-                    val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
-                    if (label.isEmpty() || label.length > 24) null else label
-                }
-                .distinct()
-                .sortedWith(compareByDescending<String> { name ->
-                    val low = name.lowercase()
-                    if (priorityKeywords.any { low.contains(it) }) 1 else 0
-                }.thenBy { it.length })
-            cachedInstalledApps = names
+            val entries = apps.mapNotNull { info ->
+                val pkg = info.activityInfo?.packageName?.trim().orEmpty()
+                if (pkg.isEmpty() || pkg == ownPkg) return@mapNotNull null
+                val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+                label to pkg
+            }.distinctBy { it.first to it.second }
+            cachedInstalledAppEntries = entries
             cachedInstalledAppsAtMs = now
-            names.take(maxCount)
+            entries
         }.getOrDefault(emptyList())
+    }
+
+    fun getHomeLauncherPackages(): Set<String> {
+        val now = System.currentTimeMillis()
+        if (cachedHomeLaunchers.isNotEmpty() && now - cachedHomeLaunchersAtMs < 300_000L) {
+            return cachedHomeLaunchers
+        }
+        return runCatching {
+            val pm = packageManager
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val homes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(homeIntent, PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(homeIntent, 0)
+            }
+            val pkgs = homes.mapNotNull { it.activityInfo?.packageName?.trim()?.takeIf { p -> p.isNotEmpty() } }.toSet()
+            cachedHomeLaunchers = pkgs
+            cachedHomeLaunchersAtMs = now
+            pkgs
+        }.getOrDefault(emptySet())
+    }
+
+    fun listInstalledAppNames(maxCount: Int = 80): List<String> {
+        val priorityKeywords = listOf(
+            "音乐", "music", "网易云", "汽水", "酷狗", "酷我", "spotify",
+            "哔哩", "抖音", "快手", "小红书", "视频", "youtube", "爱奇艺", "腾讯视频", "优酷",
+            "微信", "qq", "支付宝", "淘宝", "京东", "拼多多", "美团", "饿了么",
+            "高德", "百度", "浏览器", "chrome", "设置", "笔记", "备忘录", "notes", "便签", "小米", "文件", "相机", "相册", "时钟", "日历", "短信", "电话"
+        )
+        return getCachedInstalledApps()
+            .map { it.first }
+            .filter { it.isNotEmpty() && it.length <= 24 }
+            .distinct()
+            .sortedWith(compareByDescending<String> { name ->
+                val low = name.lowercase()
+                if (priorityKeywords.any { low.contains(it) }) 1 else 0
+            }.thenBy { it.length })
+            .take(maxCount)
     }
 
     fun openAppByName(query: String): Boolean = runCatching {
@@ -933,22 +973,13 @@ class OpenskyAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Ranked search across all launchable apps
+        // 2. Ranked search across cached launchable apps (avoids ~150ms PackageManager IPC per call)
         val terms = (listOf(clean) + aliasCandidates.map { it.lowercase() }).distinct()
-        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0))
-        } else {
-            @Suppress("DEPRECATION")
-            pm.queryIntentActivities(launcherIntent, 0)
-        }
+        val entries = getCachedInstalledApps()
 
         var bestPkg: String? = null
         var bestScore = -1
-        for (info in apps) {
-            val label = info.loadLabel(pm)?.toString().orEmpty()
-            val pkg = info.activityInfo?.packageName.orEmpty()
-            if (pkg.isEmpty()) continue
+        for ((label, pkg) in entries) {
             val score = scoreAppMatch(label, pkg, terms)
             if (score > bestScore) {
                 bestScore = score
@@ -1003,7 +1034,13 @@ class OpenskyAccessibilityService : AccessibilityService() {
                                 if (cont.isActive) cont.resume(null)
                                 return
                             }
-                            val (hash, isBlack) = computeFrameHashAndBlackCheck(soft)
+                            // Scale down BEFORE dHash & early-recycle full-res hardware/software bitmaps to cut RAM peak & CPU time!
+                            val wantSom = cropRegion == null && somControls.isNotEmpty()
+                            val maxEdge = when {
+                                cropRegion != null -> maxOf(960, profile.maxEdgePx)
+                                wantSom -> profile.maxEdgePx
+                                else -> profile.maxEdgeNoSomPx
+                            }
                             sourceBmp = if (cropRegion != null) {
                                 val cx = ((cropRegion.x / 1000.0) * soft.width).toInt().coerceIn(0, (soft.width - 2).coerceAtLeast(0))
                                 val cy = ((cropRegion.y / 1000.0) * soft.height).toInt().coerceIn(0, (soft.height - 2).coerceAtLeast(0))
@@ -1013,19 +1050,25 @@ class OpenskyAccessibilityService : AccessibilityService() {
                             } else {
                                 soft
                             }
-                            // Low-token sweet spot: 640px stays within 1 Gemini 768px tile (-50% vision tokens) & cuts Qwen3-VL patches -42%
-                            val useSom = cropRegion == null && somControls.isNotEmpty() && !isBlack
-                            val maxEdge = when {
-                                cropRegion != null -> maxOf(960, profile.maxEdgePx)
-                                useSom -> profile.maxEdgePx
-                                else -> profile.maxEdgeNoSomPx
+                            scaled = scaleDownIfNeeded(sourceBmp, maxEdge)
+                            // Early-release large full-screen bitmaps before dHash/SoM/JPEG encoding
+                            runCatching { hw?.recycle() }
+                            hw = null
+                            if (sourceBmp !== soft) {
+                                runCatching { soft?.recycle() }
+                                soft = null
+                            } else if (scaled !== soft) {
+                                runCatching { soft?.recycle() }
+                                soft = null
+                                sourceBmp = null
                             }
+                            val (hash, isBlack) = computeFrameHashAndBlackCheck(scaled)
+                            val useSom = wantSom && !isBlack
                             val quality = when {
                                 cropRegion != null -> maxOf(78, profile.jpegQuality)
                                 useSom -> profile.jpegQuality
                                 else -> (profile.jpegQuality - 5).coerceAtLeast(58)
                             }
-                            scaled = scaleDownIfNeeded(sourceBmp, maxEdge)
                             val finalBmp = if (useSom) {
                                 annotated = SoMRenderer.annotateCopy(scaled, somControls)
                                 annotated ?: scaled

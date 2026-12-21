@@ -17,6 +17,7 @@ enum class MobileAction(val wire: String) {
     ZOOM("zoom"),
     WAIT("wait"),
     ASK_USER("ask_user"),
+    RECALL_SCREEN("recall_screen"),
     DONE("done");
 
     companion object {
@@ -37,6 +38,7 @@ enum class MobileAction(val wire: String) {
             "zoom" -> ZOOM
             "wait" -> WAIT
             "ask_user", "ask", "clarify", "handoff" -> ASK_USER
+            "recall_screen", "recall", "rewind" -> RECALL_SCREEN
             "done", "finish", "complete" -> DONE
             else -> null
         }

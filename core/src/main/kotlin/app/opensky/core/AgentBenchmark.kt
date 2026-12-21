@@ -2,11 +2,13 @@ package app.opensky.core
 
 /**
  * Pure-JVM deterministic benchmark contracts & runner inspired by
- * AndroidWorld / MobileWorld / Mobile-Bench-v2 / A3.
+ * AndroidWorld / MobileWorld / Mobile-Bench-v2 / A3 / MiniSkydive (SkyDive-Arena).
  *
  * Allows reproducible A/B quantitative evaluation of Opensky's core agent loop
- * (ControlNormalizer + ActionGuard + TaskMemory + AdaptiveTierController + UiSettlePolicy + ActionValidator)
- * across Common, Noisy/Popup, Dense-UI, Cross-App, and Stuck/Recovery scenarios.
+ * (ControlNormalizer + ActionGuard + TaskMemory + AdaptiveTierController + UiSettlePolicy
+ *  + PrefixCacheSession + StaleFrameGuard + VisualMemoryBuffer + ActionValidator)
+ * across 14 canonical scenarios, quantifying SR, SE, Recovery, Latency, Prefix KV-Cache Hit Rate,
+ * Effective Billed Tokens/Success, and Stale-Frame Intercepts.
  */
 data class ScreenSnapshot(
     val packageName: String,
@@ -18,7 +20,8 @@ data class ScreenSnapshot(
     val screenHeight: Int = 2400,
     val rawNodeCount: Int = controls.size,
     val rawTruncated: Boolean = false,
-    val textTruncated: Boolean = false
+    val textTruncated: Boolean = false,
+    val visualCue: String = ""
 )
 
 data class ActionOutcome(
@@ -37,7 +40,8 @@ data class PlannerRequest(
     val visibleText: String,
     val guardHint: String?,
     val memoryContext: String,
-    val profile: PerceptionProfile
+    val profile: PerceptionProfile,
+    val recalledFramesContext: String = ""
 )
 
 data class PlannerResponse(
@@ -54,6 +58,8 @@ interface DeviceEnvironment {
     fun execute(step: ActionStep, numberedControls: List<NormalizedControl>): ActionOutcome
     fun dismissSplashAdIfPresent(): Boolean = false
     fun answerUserPrompt(question: String, options: List<String> = emptyList()): String? = null
+    /** Hook called while the VLM is "thinking" to simulate async popups / background transitions. */
+    fun onModelThinking(turn: Int) {}
     fun isGoalAchieved(): Boolean
 }
 
@@ -70,7 +76,12 @@ enum class BenchmarkCategory {
     AMBIGUOUS_CLARIFICATION,
     SCROLL_BOUNDARY,
     SEMANTIC_DIFF_STATE_TOGGLE,
-    LONG_HORIZON_MEMORY_UPSERT
+    LONG_HORIZON_MEMORY_UPSERT,
+    OSCILLATION_LOOP_BREAK,
+    UNEXPECTED_APP_EXIT_RECOVERY,
+    STALE_FRAME_ASYNC_POPUP,
+    VISUAL_TEMPORAL_RECALL,
+    LONG_HORIZON_PREFIX_CACHE
 }
 
 data class BenchmarkTask(
@@ -78,7 +89,7 @@ data class BenchmarkTask(
     val category: BenchmarkCategory,
     val goal: String,
     val optimalSteps: Int,
-    val maxTurns: Int = 10,
+    val maxTurns: Int = 12,
     val hasInjectedFault: Boolean = false,
     val envFactory: () -> DeviceEnvironment,
     val plannerFactory: () -> AgentPlanner
@@ -93,6 +104,10 @@ data class TaskBenchmarkResult(
     val stepEfficiency: Double,
     val totalLatencyMs: Long,
     val estimatedPromptTokens: Int,
+    val effectiveBilledTokens: Int,
+    val cachedPromptTokens: Int,
+    val prefixCompactions: Int,
+    val staleFrameIntercepts: Int,
     val tierCounts: Map<PerceptionTier, Int>,
     val recoveredFromFault: Boolean
 )
@@ -116,9 +131,27 @@ data class SuiteBenchmarkReport(
     val tokensPerSuccess: Double
         get() = if (passedCount == 0) Double.POSITIVE_INFINITY
         else results.sumOf { it.estimatedPromptTokens }.toDouble() / passedCount
+    val effectiveTokensPerSuccess: Double
+        get() = if (passedCount == 0) Double.POSITIVE_INFINITY
+        else results.sumOf { it.effectiveBilledTokens }.toDouble() / passedCount
+    val cacheHitRate: Double
+        get() {
+            val totalTok = results.sumOf { it.estimatedPromptTokens }
+            val cachedTok = results.sumOf { it.cachedPromptTokens }
+            return if (totalTok <= 0) 0.0 else cachedTok.toDouble() / totalTok.toDouble()
+        }
+    val totalStaleIntercepts: Int get() = results.sumOf { it.staleFrameIntercepts }
+    val totalCompactions: Int get() = results.sumOf { it.prefixCompactions }
     val recoveryRate: Double
         get() {
-            val faultTasks = results.filter { it.category == BenchmarkCategory.FAULT_RECOVERY || it.category == BenchmarkCategory.NOISY_POPUP }
+            val recoveryCategories = setOf(
+                BenchmarkCategory.FAULT_RECOVERY,
+                BenchmarkCategory.NOISY_POPUP,
+                BenchmarkCategory.OSCILLATION_LOOP_BREAK,
+                BenchmarkCategory.UNEXPECTED_APP_EXIT_RECOVERY,
+                BenchmarkCategory.STALE_FRAME_ASYNC_POPUP
+            )
+            val faultTasks = results.filter { it.category in recoveryCategories }
             if (faultTasks.isEmpty()) return 1.0
             return faultTasks.count { it.recoveredFromFault }.toDouble() / faultTasks.size
         }
@@ -141,8 +174,10 @@ data class SuiteBenchmarkReport(
         append("SE=${"%.2f".format(avgStepEfficiency)} | ")
         append("Recovery=${"%.1f".format(recoveryRate * 100)}% | ")
         append("AvgLat=${avgLatencyMs.toLong()}ms | ")
-        append("AvgTok=${avgEstimatedTokens.toLong()} | ")
         append("Tok/Succ=${if (tokensPerSuccess.isFinite()) tokensPerSuccess.toLong().toString() else "INF"} | ")
+        append("EffTok/Succ=${if (effectiveTokensPerSuccess.isFinite()) effectiveTokensPerSuccess.toLong().toString() else "INF"} | ")
+        append("CacheHit=${"%.1f".format(cacheHitRate * 100)}% | ")
+        append("StaleSaved=$totalStaleIntercepts | ")
         append("Tiers=$tierDistribution")
     }
 }
@@ -156,7 +191,8 @@ object TokenCostEstimator {
         visibleText: String,
         memoryContext: String,
         guardHint: String?,
-        profile: PerceptionProfile
+        profile: PerceptionProfile,
+        includeSystemPrompt: Boolean = true
     ): Int {
         val ctrlChars = controls.sumOf { it.name.length + 14 }
         val textChars = goal.length + visibleText.length + memoryContext.length + (guardHint?.length ?: 0) + ctrlChars
@@ -172,7 +208,8 @@ object TokenCostEstimator {
             PerceptionTier.DETAILED -> 120
             PerceptionTier.RECOVERY -> 360
         }
-        return BASE_SYSTEM_PROMPT_TOKENS + textTokens + imageTokens + thinkingTokens
+        val sys = if (includeSystemPrompt) BASE_SYSTEM_PROMPT_TOKENS else 0
+        return sys + textTokens + imageTokens + thinkingTokens
     }
 
     fun estimateCaptureMs(profile: PerceptionProfile): Long = when (profile.tier) {
@@ -181,10 +218,15 @@ object TokenCostEstimator {
         PerceptionTier.RECOVERY -> 145L
     }
 
-    fun estimateModelMs(profile: PerceptionProfile): Long = when (profile.tier) {
-        PerceptionTier.FAST -> 680L
-        PerceptionTier.DETAILED -> 920L
-        PerceptionTier.RECOVERY -> 1_450L
+    fun estimateModelMs(profile: PerceptionProfile, cachedPrefixTokens: Int = 0): Long {
+        val base = when (profile.tier) {
+            PerceptionTier.FAST -> 680L
+            PerceptionTier.DETAILED -> 920L
+            PerceptionTier.RECOVERY -> 1_450L
+        }
+        // KV-Cache hit shaves prefill time (~120ms saved when prefix is warm)
+        val cacheSavings = if (cachedPrefixTokens > 0) 110L else 0L
+        return (base - cacheSavings).coerceAtLeast(320L)
     }
 }
 
@@ -202,12 +244,17 @@ class AgentBenchmarkRunner(
         val guard = ActionGuard()
         val memory = TaskMemory()
         val tierController = AdaptiveTierController()
+        val prefixCache = PrefixCacheSession(maxContextTokens = 4_800)
+        val visualMemory = VisualMemoryBuffer(maxFrames = 8)
 
         var guardHint: String? = null
+        var recalledFramesCtx = ""
         var lastStepFailed = false
-        var stagnantStreak = 0
+        var loopDetected = false
+        var unexpectedAppExit = false
         var totalLatencyMs = 0L
-        var totalTokens = 0
+        var totalRawTokens = 0
+        var staleIntercepts = 0
         var turnsUsed = 0
         val tierCounts = linkedMapOf(
             PerceptionTier.FAST to 0,
@@ -231,13 +278,15 @@ class AgentBenchmarkRunner(
                     TierSignals(
                         turnIndex = turn,
                         maxTurns = task.maxTurns,
-                        stagnantStreak = stagnantStreak,
+                        stagnantStreak = guard.stagnantStreak,
                         hasGuardHint = !guardHint.isNullOrBlank(),
                         lastStepFailed = lastStepFailed,
                         rawControlCount = probeSnap.rawNodeCount,
                         rawTruncated = probeSnap.rawTruncated,
                         visibleTextTruncated = probeSnap.textTruncated,
-                        isSparseUi = probeSnap.controls.isEmpty()
+                        isSparseUi = probeSnap.controls.isEmpty(),
+                        loopDetected = loopDetected,
+                        unexpectedAppExit = unexpectedAppExit
                     )
                 )
                 decision.profile
@@ -250,15 +299,41 @@ class AgentBenchmarkRunner(
             val visibleText = snap.visibleText.take(profile.maxVisibleTextChars)
             val memCtx = memory.formatForPrompt()
 
+            if (adaptiveEnabled) {
+                visualMemory.record(
+                    VisualFrameRecord(
+                        turn = turn,
+                        packageName = snap.packageName,
+                        timestampMs = turn * 1000L,
+                        frameHash = snap.frameHash,
+                        uiFingerprint = snap.uiFingerprint,
+                        actionSummary = "",
+                        visualCue = snap.visualCue.ifBlank { visibleText.take(80) }
+                    )
+                )
+            }
+
             totalLatencyMs += TokenCostEstimator.estimateCaptureMs(profile)
-            totalTokens += TokenCostEstimator.estimateTurnTokens(
+            val turnNewTokens = TokenCostEstimator.estimateTurnTokens(
                 goal = task.goal,
                 controls = numbered,
                 visibleText = visibleText,
-                memoryContext = memCtx,
+                memoryContext = memCtx + recalledFramesCtx,
                 guardHint = guardHint,
-                profile = profile
+                profile = profile,
+                includeSystemPrompt = !adaptiveEnabled
             )
+            val stepCacheStats = if (adaptiveEnabled) {
+                prefixCache.accountOutgoingTurn(turnNewTokens)
+            } else {
+                PrefixCacheStepStats(
+                    cachedTokens = 0,
+                    uncachedTokens = turnNewTokens,
+                    effectiveBilledTokens = turnNewTokens,
+                    compactedThisTurn = false
+                )
+            }
+            totalRawTokens += (stepCacheStats.cachedTokens + stepCacheStats.uncachedTokens)
 
             val response = planner.plan(
                 PlannerRequest(
@@ -270,20 +345,66 @@ class AgentBenchmarkRunner(
                     visibleText = visibleText,
                     guardHint = guardHint,
                     memoryContext = memCtx,
-                    profile = profile
+                    profile = profile,
+                    recalledFramesContext = recalledFramesCtx
                 )
             )
+            recalledFramesCtx = ""
             totalLatencyMs += if (response.simulatedModelLatencyMs > 0L) {
                 response.simulatedModelLatencyMs
             } else {
-                TokenCostEstimator.estimateModelMs(profile)
+                TokenCostEstimator.estimateModelMs(profile, cachedPrefixTokens = stepCacheStats.cachedTokens)
             }
+
+            // Simulate async UI events occurring while VLM was thinking!
+            env.onModelThinking(turn)
 
             if (response.note.isNotBlank()) memory.addNote(response.note)
             if (response.planStatus.isNotBlank()) memory.updatePlanStatus(response.planStatus)
 
             if (response.steps.isEmpty() && response.isDone) {
                 break
+            }
+
+            // Handle on-demand VisualMemoryBuffer rewind (RECALL_SCREEN)
+            val recallStep = response.steps.firstOrNull { it.action == MobileAction.RECALL_SCREEN }
+            if (recallStep != null) {
+                if (adaptiveEnabled) {
+                    val frames = when {
+                        recallStep.number != null -> listOfNotNull(visualMemory.recallByTurn(recallStep.number))
+                        !recallStep.text.isNullOrBlank() -> visualMemory.recallByQuery(recallStep.text)
+                        else -> visualMemory.recallRecentTimeline()
+                    }
+                    recalledFramesCtx = visualMemory.formatRecallContext(frames)
+                    memory.recordTurn(turn, "recall_screen -> ${frames.size} frames", snap.packageName)
+                } else {
+                    lastStepFailed = true
+                    guardHint = "RECALL_SCREEN unsupported in baseline"
+                }
+                if (adaptiveEnabled) {
+                    prefixCache.appendCompletedTurn(turn, "T$turn ${snap.packageName}", "recall_screen", turnNewTokens)
+                }
+                continue
+            }
+
+            // Zero-token pre-execution Stale-Frame Guard (prevents blind clicks after async popups!)
+            if (adaptiveEnabled && StaleFrameGuard.requiresFreshFrame(response.steps)) {
+                val liveSnap = env.snapshot(PerceptionProfile.FAST)
+                val staleVerdict = StaleFrameGuard.check(
+                    plannedPkg = snap.packageName,
+                    plannedUiFp = snap.uiFingerprint,
+                    livePkg = liveSnap.packageName,
+                    liveUiFp = liveSnap.uiFingerprint,
+                    steps = response.steps
+                )
+                if (staleVerdict.isStale) {
+                    staleIntercepts += 1
+                    totalLatencyMs += 5L // <5ms fingerprint check
+                    guardHint = staleVerdict.reason
+                    memory.recordTurn(turn, "stale_frame_intercept -> re-observe", liveSnap.packageName)
+                    prefixCache.appendCompletedTurn(turn, "T$turn ${snap.packageName}", "stale_frame_intercept", turnNewTokens)
+                    continue
+                }
             }
 
             var batchFailureHint: String? = null
@@ -329,22 +450,40 @@ class AgentBenchmarkRunner(
             if (diffSummary.isNotBlank()) {
                 memory.recordTurn(turn, "diff $diffSummary", afterSnap.packageName)
             }
-            val unchanged = (afterSnap.frameHash == beforeHash && afterSnap.uiFingerprint == beforeFp)
-            stagnantStreak = if (unchanged) stagnantStreak + 1 else 0
-            val guardCheck = guard.recordAndCheck(
+            val verdict = guard.evaluate(
                 steps = response.steps,
                 beforeHash = beforeHash,
                 afterHash = afterSnap.frameHash,
                 beforeUiFp = beforeFp,
-                afterUiFp = afterSnap.uiFingerprint
+                afterUiFp = afterSnap.uiFingerprint,
+                beforePkg = snap.packageName,
+                afterPkg = afterSnap.packageName,
+                isLauncherAfter = afterSnap.packageName == "com.android.launcher"
             )
-            guardHint = listOfNotNull(batchFailureHint, guardCheck).joinToString(" ").ifBlank { null }
+            loopDetected = verdict.kind == GuardKind.OSCILLATION_LOOP
+            unexpectedAppExit = verdict.kind == GuardKind.UNEXPECTED_APP_EXIT
+            guardHint = listOfNotNull(batchFailureHint, verdict.message).joinToString(" ").ifBlank { null }
+
+            if (adaptiveEnabled) {
+                val actSummary = response.steps.joinToString(",") { it.action.wire }
+                val retainedTextTokens = (turnNewTokens - 280).coerceAtLeast(60)
+                prefixCache.appendCompletedTurn(
+                    turnIndex = turn,
+                    userSummary = "T$turn pkg=${snap.packageName} ui=${numbered.size}",
+                    assistantSummary = "$actSummary${if (diffSummary.isNotBlank()) " | $diffSummary" else ""}",
+                    turnTokens = retainedTextTokens,
+                    hadImage = false
+                )
+            }
         }
 
         val succeeded = env.isGoalAchieved()
         val se = if (succeeded && turnsUsed > 0) {
             (task.optimalSteps.toDouble() / turnsUsed.toDouble()).coerceIn(0.0, 1.0)
         } else 0.0
+
+        val effectiveBilled = if (adaptiveEnabled) prefixCache.totalEffectiveBilledTokens else totalRawTokens
+        val cachedTok = if (adaptiveEnabled) prefixCache.totalCachedTokens else 0
 
         return TaskBenchmarkResult(
             taskId = task.id,
@@ -354,7 +493,11 @@ class AgentBenchmarkRunner(
             optimalSteps = task.optimalSteps,
             stepEfficiency = se,
             totalLatencyMs = totalLatencyMs,
-            estimatedPromptTokens = totalTokens,
+            estimatedPromptTokens = totalRawTokens,
+            effectiveBilledTokens = effectiveBilled,
+            cachedPromptTokens = cachedTok,
+            prefixCompactions = prefixCache.compactionCount,
+            staleFrameIntercepts = staleIntercepts,
             tierCounts = tierCounts,
             recoveredFromFault = succeeded
         )

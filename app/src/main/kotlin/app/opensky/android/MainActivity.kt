@@ -272,7 +272,7 @@ private fun OpenskyDashboard(
                         .size(46.dp)
                         .clip(CircleShape)
                         .background(Brush.linearGradient(listOf(OpenskyTokens.Sky, OpenskyTokens.Indigo)))
-                        .border(1.dp, Color(0x66FFFFFF), CircleShape),
+                        .border(1.dp, OpenskyTokens.TextPrimary.copy(alpha = 0.40f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
@@ -646,7 +646,7 @@ private fun OpenskyDashboard(
                         onClick = { HyperIslandNotifier(islandCtx).showPreviewDemo() },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF141B2D),
+                        color = OpenskyTokens.SurfaceBottom,
                         border = BorderStroke(1.dp, OpenskyTokens.Line)
                     ) {
                         Box(
@@ -660,7 +660,7 @@ private fun OpenskyDashboard(
                         onClick = { HyperIslandNotifier.openLiveUpdateSettings(islandCtx) },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF141B2D),
+                        color = OpenskyTokens.SurfaceBottom,
                         border = BorderStroke(1.dp, OpenskyTokens.Line)
                     ) {
                         Box(
@@ -755,7 +755,21 @@ private fun OpenskyDashboard(
                         }
                     }
                 }
+                val cutoutDiag = remember(islandMode) {
+                    val info = CutoutDetector.detect(islandCtx)
+                    val posLabel = when (info.position) {
+                        CutoutPosition.CENTER -> "居中挖孔"
+                        CutoutPosition.LEFT -> "左上挖孔"
+                        CutoutPosition.RIGHT -> "右上挖孔"
+                        CutoutPosition.NONE -> "无挖孔"
+                    }
+                    val srcLabel = if (info.isEstimated) "估算" else "实测"
+                    "挖孔：$posLabel · 顶栏 ${info.safeInsetTop}px · $srcLabel"
+                }
+                var lastSliderPreviewMs by remember { mutableStateOf(0L) }
                 Spacer(Modifier.height(6.dp))
+                Text(cutoutDiag, fontSize = 11.sp, color = OpenskyTokens.TextHint)
+                Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -779,7 +793,19 @@ private fun OpenskyDashboard(
                 }
                 Slider(
                     value = islandOffsetX.toFloat(),
-                    onValueChange = { islandOffsetX = it.toInt() },
+                    onValueChange = {
+                        islandOffsetX = it.toInt()
+                        val now = System.currentTimeMillis()
+                        if (OverlayService.isRunning && now - lastSliderPreviewMs >= 60L) {
+                            lastSliderPreviewMs = now
+                            prefs.islandOffsetX = islandOffsetX
+                            appCtx.startService(
+                                Intent(appCtx, OverlayService::class.java)
+                                    .setAction(OverlayService.ACTION_REFRESH_ISLAND)
+                                    .putExtra("animate", false)
+                            )
+                        }
+                    },
                     onValueChangeFinished = {
                         prefs.islandOffsetX = islandOffsetX
                         if (OverlayService.isRunning) {
@@ -790,7 +816,19 @@ private fun OpenskyDashboard(
                 )
                 Slider(
                     value = islandOffsetY.toFloat(),
-                    onValueChange = { islandOffsetY = it.toInt() },
+                    onValueChange = {
+                        islandOffsetY = it.toInt()
+                        val now = System.currentTimeMillis()
+                        if (OverlayService.isRunning && now - lastSliderPreviewMs >= 60L) {
+                            lastSliderPreviewMs = now
+                            prefs.islandOffsetY = islandOffsetY
+                            appCtx.startService(
+                                Intent(appCtx, OverlayService::class.java)
+                                    .setAction(OverlayService.ACTION_REFRESH_ISLAND)
+                                    .putExtra("animate", false)
+                            )
+                        }
+                    },
                     onValueChangeFinished = {
                         prefs.islandOffsetY = islandOffsetY
                         if (OverlayService.isRunning) {
@@ -910,7 +948,20 @@ private fun OpenskyDashboard(
                             prefs.voiceReplyMode = voiceReplyMode
                             prefs.fastNoThinking = fastNoThinking
                             prefs.cloudAsrEnabled = cloudAsrEnabled
-                            onSaveToast("配置已保存")
+                            prefs.ambientGlowEnabled = ambientGlowEnabled
+                            prefs.hyperIslandEnabled = hyperIslandEnabled
+                            prefs.maxAgentTurns = maxAgentTurns
+                            prefs.wakeWord = wakeWord
+                            prefs.islandDisplayMode = islandMode
+                            prefs.islandOffsetX = islandOffsetX
+                            prefs.islandOffsetY = islandOffsetY
+                            prefs.userPreferences = userPreferences
+                            prefs.alwaysReadyVoice = alwaysReadyVoice
+                            if (OverlayService.isRunning) {
+                                appCtx.startService(Intent(appCtx, OverlayService::class.java).setAction(OverlayService.ACTION_REFRESH_ISLAND))
+                                appCtx.startService(Intent(appCtx, OverlayService::class.java).setAction(OverlayService.ACTION_REFRESH_VOICE))
+                            }
+                            onSaveToast("配置已保存并同步到浮光")
                         },
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
@@ -920,7 +971,7 @@ private fun OpenskyDashboard(
                     ) {
                         Icon(Icons.Rounded.Key, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("保存配置", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text("保存并同步到浮光", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                 }
 
@@ -959,6 +1010,23 @@ private fun OpenskyDashboard(
                                 color = OpenskyTokens.TextSecondary
                             )
                         }
+                        Surface(
+                            shape = CircleShape,
+                            color = OpenskyTokens.Accent.copy(alpha = 0.22f),
+                            border = BorderStroke(1.dp, OpenskyTokens.Ice.copy(alpha = 0.5f)),
+                            modifier = Modifier.clickable {
+                                onQuickCommand("运行工作流 ${wf.name}")
+                            }
+                        ) {
+                            Text(
+                                "运行",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = OpenskyTokens.Ice,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
                         Surface(
                             shape = CircleShape,
                             color = OpenskyTokens.Fill,
@@ -1053,7 +1121,7 @@ private fun PermissionRow(
             modifier = Modifier
                 .size(36.dp)
                 .clip(CircleShape)
-                .background(if (granted) Color(0x264FE0B0) else Color(0x26FFC861)),
+                .background(if (granted) OpenskyTokens.Ok.copy(alpha = 0.15f) else OpenskyTokens.Warn.copy(alpha = 0.15f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -1166,12 +1234,12 @@ private fun NightMountainBackdrop(modifier: Modifier = Modifier) {
             0.84f to 0.26f, 0.91f to 0.12f, 0.36f to 0.34f, 0.74f to 0.31f
         )
         stars.forEach { (sx, sy) ->
-            drawCircle(Color(0x66E1F0FF), radius = 2.5f, center = Offset(w * sx, h * sy))
+            drawCircle(OpenskyTokens.TextPrimary.copy(alpha = 0.40f), radius = 2.5f, center = Offset(w * sx, h * sy))
         }
         // Soft horizon glow
         drawCircle(
             brush = Brush.radialGradient(
-                listOf(Color(0x4449A5F8), Color.Transparent),
+                listOf(OpenskyTokens.Sky.copy(alpha = 0.27f), Color.Transparent),
                 center = Offset(w * 0.75f, h * 0.4f),
                 radius = w * 0.65f
             ),
@@ -1189,6 +1257,6 @@ private fun NightMountainBackdrop(modifier: Modifier = Modifier) {
             lineTo(w, h)
             close()
         }
-        drawPath(ridge, Color(0x4004102C))
+        drawPath(ridge, OpenskyTokens.SkyTop.copy(alpha = 0.45f))
     }
 }

@@ -47,10 +47,15 @@ class AmbientGlowOverlay(
         view.setMood(mood)
         if (!tempHiddenForCapture) {
             view.animate().cancel()
-            view.visibility = View.VISIBLE
-            view.alpha = 0f
-            view.startFlow()
-            view.animate().alpha(1f).setDuration(180L).start()
+            if (view.visibility == View.VISIBLE && view.alpha >= 0.9f) {
+                view.alpha = 1f
+                view.startFlow()
+            } else {
+                view.visibility = View.VISIBLE
+                view.alpha = 0f
+                view.startFlow()
+                view.animate().alpha(1f).setDuration(180L).start()
+            }
         }
     }
 

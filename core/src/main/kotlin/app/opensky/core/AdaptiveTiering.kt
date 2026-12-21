@@ -6,8 +6,9 @@ package app.opensky.core
  * - FAST: Routine turns stay ultra-low-latency & low-token (640px/560px, 32 controls, 360 chars, thinking OFF).
  * - DETAILED: Dense UI, truncated text/tree, sparse WebView/canvas, or zoom turns expand visual & text budgets
  *   without paying full chain-of-thought latency on Qwen.
- * - RECOVERY: Stagnant loops, failed steps, persistent guard hints, or final verification turns escalate to
- *   full perception + reasoning budget, with 1-turn post-recovery cooldown hysteresis to prevent ping-pong.
+ * - RECOVERY: Stagnant loops, state oscillation cycles, unexpected app exits, failed steps, persistent guard hints,
+ *   or final verification turns escalate to full perception + reasoning budget, with 1-turn post-recovery cooldown
+ *   hysteresis to prevent ping-pong.
  */
 enum class PerceptionTier {
     FAST,
@@ -84,7 +85,9 @@ data class TierSignals(
     val visibleTextTruncated: Boolean = false,
     val returnedFromZoom: Boolean = false,
     val isCloseUp: Boolean = false,
-    val isSparseUi: Boolean = false
+    val isSparseUi: Boolean = false,
+    val loopDetected: Boolean = false,
+    val unexpectedAppExit: Boolean = false
 )
 
 data class TierDecision(
@@ -100,8 +103,10 @@ class AdaptiveTierController {
     }
 
     fun selectTier(s: TierSignals): TierDecision {
-        // 1. RECOVERY: stagnation, failed step, persistent guard hint, or final verification turn
+        // 1. RECOVERY: stagnation, oscillation loop, unexpected app exit, failed step, persistent guard hint, or final turn
         val needRecovery = s.stagnantStreak >= 2 ||
+            s.loopDetected ||
+            s.unexpectedAppExit ||
             s.lastStepFailed ||
             (s.hasGuardHint && s.stagnantStreak >= 1) ||
             (s.maxTurns > 1 && s.turnIndex >= s.maxTurns)
@@ -109,6 +114,8 @@ class AdaptiveTierController {
             stickyDetailedTurns = 1
             val reason = buildList {
                 if (s.stagnantStreak >= 2) add("stagnant=${s.stagnantStreak}")
+                if (s.loopDetected) add("oscillation")
+                if (s.unexpectedAppExit) add("app_exit")
                 if (s.lastStepFailed) add("step_failed")
                 if (s.hasGuardHint) add("guard_hint")
                 if (s.maxTurns > 1 && s.turnIndex >= s.maxTurns) add("final_turn")
