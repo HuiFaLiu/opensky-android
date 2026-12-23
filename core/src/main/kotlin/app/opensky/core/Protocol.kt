@@ -145,7 +145,7 @@ enum class ProviderPreset(
         id = "deepseek",
         displayName = "DeepSeek",
         baseUrl = "https://api.deepseek.com/v1",
-        defaultModel = "deepseek-chat",
+        defaultModel = "deepseek4.1-flash-1214",
         defaultLiveModel = "",
         keyHint = "sk-..."
     ),

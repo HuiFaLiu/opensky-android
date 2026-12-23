@@ -175,6 +175,9 @@ class StepExecutionPipeline(
                     arbiter.updateObservationContext(pkg = afterPkg, treeHash = afterFp.toString())
                 }
             }
+            sessionState.lastSettledPkg = afterPkg
+            sessionState.lastSettledFp = afterFp
+            sessionState.lastSettledAtMs = System.currentTimeMillis()
             val diff = UiDiff.summarize(beforePkg, controls, afterPkg, afterControls)
             return StepExecResult(true, "${StepDescriber.describe(step)} · $diff")
         }

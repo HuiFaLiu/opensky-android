@@ -234,7 +234,7 @@ class AmbientCanvasLayer(
         private fun startAuroraAnimator() {
             if (auroraAnimator?.isRunning == true) return
             auroraAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
-                duration = 3_600L
+                duration = 6_000L
                 repeatCount = ValueAnimator.INFINITE
                 interpolator = LinearInterpolator()
                 addUpdateListener {
@@ -247,24 +247,19 @@ class AmbientCanvasLayer(
 
         private fun moodColors(mood: GlowMood): IntArray = when (mood) {
             GlowMood.WORKING -> intArrayOf(
-                0xFF268BFF.toInt(), 0xFF66D7FF.toInt(), 0xFF7C6BFF.toInt(),
-                0xFF4FE0B0.toInt(), 0xFF268BFF.toInt()
+                0xFF0A84FF.toInt(), 0xFFE5E5EA.toInt(), 0xFF0A84FF.toInt()
             )
             GlowMood.THINKING -> intArrayOf(
-                0xFF7C6BFF.toInt(), 0xFFA78BFA.toInt(), 0xFF66D7FF.toInt(),
-                0xFF38BDF8.toInt(), 0xFF7C6BFF.toInt()
+                0xFFF5F5F7.toInt(), 0xFF0A84FF.toInt(), 0xFFF5F5F7.toInt()
             )
             GlowMood.WAITING_CONFIRM -> intArrayOf(
-                0xFFFFB74D.toInt(), 0xFFFFD54F.toInt(), 0xFFFF8A65.toInt(),
-                0xFFFFB74D.toInt()
+                0xFFFFD60A.toInt(), 0xFFFF9F0A.toInt(), 0xFFFFD60A.toInt()
             )
             GlowMood.SUCCESS -> intArrayOf(
-                0xFF34D399.toInt(), 0xFF66D7FF.toInt(), 0xFF4FE0B0.toInt(),
-                0xFF34D399.toInt()
+                0xFF30D158.toInt(), 0xFFE5E5EA.toInt(), 0xFF30D158.toInt()
             )
             GlowMood.ERROR -> intArrayOf(
-                0xFFFB7185.toInt(), 0xFFFF8D85.toInt(), 0xFFF59E0B.toInt(),
-                0xFFFB7185.toInt()
+                0xFFFF453A.toInt(), 0xFFFF6961.toInt(), 0xFFFF453A.toInt()
             )
         }
 
@@ -295,18 +290,18 @@ class AmbientCanvasLayer(
 
                 val breathe = 0.78f + 0.22f * sin(auroraPhaseDeg * PI / 180.0).toFloat()
                 val corner = 28f * dp
-                // 3-layer soft feathered edge halo (crisp core + soft inner bloom)
-                val layers = arrayOf(
-                    Triple(14f * dp, (42 * breathe).toInt(), 7f * dp),
-                    Triple(7f * dp, (105 * breathe).toInt(), 3.5f * dp),
-                    Triple(2.6f * dp, (215 * breathe).toInt(), 1.3f * dp)
-                )
-                for ((stroke, alphaVal, inset) in layers) {
-                    glowPaint.strokeWidth = stroke
-                    glowPaint.alpha = alphaVal.coerceIn(0, 255)
-                    frameRect.set(inset, inset, w - inset, h - inset)
-                    canvas.drawRoundRect(frameRect, corner, corner, glowPaint)
-                }
+                // Restrained 2-layer soft edge halo (max 8dp outer bloom, zero per-frame allocation)
+                val outerInset = 4f * dp
+                glowPaint.strokeWidth = 8f * dp
+                glowPaint.alpha = (36 * breathe).toInt().coerceIn(0, 255)
+                frameRect.set(outerInset, outerInset, w - outerInset, h - outerInset)
+                canvas.drawRoundRect(frameRect, corner, corner, glowPaint)
+
+                val coreInset = 1.2f * dp
+                glowPaint.strokeWidth = 2f * dp
+                glowPaint.alpha = (165 * breathe).toInt().coerceIn(0, 255)
+                frameRect.set(coreInset, coreInset, w - coreInset, h - coreInset)
+                canvas.drawRoundRect(frameRect, corner, corner, glowPaint)
             }
 
             controls.forEachIndexed { idx, c ->

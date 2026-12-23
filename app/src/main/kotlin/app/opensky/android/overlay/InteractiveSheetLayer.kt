@@ -276,7 +276,7 @@ class InteractiveSheetLayer(
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, (10 * dp).toInt(), 0, 0)
             }
-            val micSwitch = makeChip("🎙 切语音", OpenskyTokens.INT_ICE, 0x2266D7FF) { onToggleKeyboard(false) }
+            val micSwitch = makeChip("语音", OpenskyTokens.INT_ICE, 0x1AFFFFFF) { onToggleKeyboard(false) }
             val spacer = View(context)
             val closeBtn = makeChip("收起", OpenskyTokens.INT_TEXT_SECONDARY, 0x1AFFFFFF) { onDismissSheet() }
             footer.addView(micSwitch)
@@ -307,14 +307,7 @@ class InteractiveSheetLayer(
             }
             val kbBtn = makeIconPill("⌨", Color.WHITE, 0x24FFFFFF) { onToggleKeyboard(true) }
             val badgeTv = TextView(context).apply {
-                text = sheet.transportBadge.ifBlank { "WSS" }
-                textSize = 11f
-                setTextColor(OpenskyTokens.INT_ICE)
-                setPadding((8 * dp).toInt(), (3 * dp).toInt(), (8 * dp).toInt(), (3 * dp).toInt())
-                background = GradientDrawable().apply {
-                    cornerRadius = 99f * dp
-                    setColor(0x2266D7FF)
-                }
+                visibility = View.GONE
             }
             voiceBadgeView = badgeTv
             val closeBtn = makeIconPill("✕", OpenskyTokens.INT_STOP, 0x29FF8D85) { onDismissSheet() }
@@ -334,7 +327,7 @@ class InteractiveSheetLayer(
     }
 
     private fun renderClarifySheet(sheet: SheetContent.Clarify) {
-        val badge = makeBadge("需要补充 · 可直接说话回复", OpenskyTokens.INT_WARN, 0x29FFC861)
+        val badge = makeBadge("需要补充", OpenskyTokens.INT_WARN, 0x24FFD60A)
         val q = TextView(context).apply {
             text = sheet.question
             setTextColor(Color.WHITE)
@@ -363,7 +356,7 @@ class InteractiveSheetLayer(
     }
 
     private fun renderApprovalSheet(sheet: SheetContent.Approval) {
-        val warnText = if (sheet.requireManualTap) "高危操作 · 强制手动点击确认" else "敏感操作确认 · 可语音说取消"
+        val warnText = if (sheet.requireManualTap) "高危确认" else "操作确认"
         val badge = makeBadge(warnText, OpenskyTokens.INT_STOP, 0x2EFF8D85)
         val titleTv = TextView(context).apply {
             text = sheet.title

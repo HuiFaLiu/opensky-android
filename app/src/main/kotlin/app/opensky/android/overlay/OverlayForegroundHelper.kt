@@ -24,7 +24,7 @@ object OverlayForegroundHelper {
         val nm = service.getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(CHANNEL_ID) == null) {
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Opensky", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, "Sora", NotificationManager.IMPORTANCE_LOW)
             )
         }
         val pi = PendingIntent.getActivity(

@@ -51,7 +51,10 @@ class TurnObservationManager(
         tier: PerceptionTier,
         turnIndex: Int,
         zoomRegion: ZoomRegion? = null,
-        forceScreenshot: Boolean = false
+        forceScreenshot: Boolean = false,
+        lastSettledPkg: String = "",
+        lastSettledFp: Long = 0L,
+        lastSettledAtMs: Long = 0L
     ): TurnObservation {
         val profile = when (tier) {
             PerceptionTier.FAST -> PerceptionProfile.FAST
@@ -60,8 +63,15 @@ class TurnObservationManager(
         }
         val arbiter = svc.humanPriorityArbiter
 
-        // 1. Wait for UI idle (event-driven SharedFlow + busy-screen animation suppression)
-        svc.waitForUiQuiet(quietMs = 260L, maxWaitMs = 1_100L)
+        // 1. Skip redundant quiet wait if post-action settle just completed on the same UI state
+        val recentlySettled = lastSettledAtMs > 0L &&
+            (System.currentTimeMillis() - lastSettledAtMs) < 240L &&
+            lastSettledFp != 0L &&
+            svc.currentPackageName() == lastSettledPkg &&
+            svc.fastUiFingerprint() == lastSettledFp
+        if (!recentlySettled) {
+            svc.waitForUiQuiet(quietMs = 220L, maxWaitMs = 950L)
+        }
 
         // 2. Check HumanPriorityArbiter screenshot hard lock BEFORE touching screen
         if (!arbiter.isScreenshotAllowed) {

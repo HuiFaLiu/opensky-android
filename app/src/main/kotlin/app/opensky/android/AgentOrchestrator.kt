@@ -399,7 +399,15 @@ class AgentOrchestrator(
                 callbacks.onStepProgress(turn, maxTurns, "第 $turn/$maxTurns 步感知中…", tier)
 
                 sessionState.forceDetailedVerifyNextTurn = false
-                val obs = observationManager.observe(svc, tier, turn, activeZoomForTurn)
+                val obs = observationManager.observe(
+                    svc = svc,
+                    tier = tier,
+                    turnIndex = turn,
+                    zoomRegion = activeZoomForTurn,
+                    lastSettledPkg = sessionState.lastSettledPkg,
+                    lastSettledFp = sessionState.lastSettledFp,
+                    lastSettledAtMs = sessionState.lastSettledAtMs
+                )
                 if (obs.requiresHumanYield) {
                     val reason = obs.takeoverReason
                         ?: humanPriorityArbiter.lastSnapshot?.reason
@@ -417,8 +425,12 @@ class AgentOrchestrator(
                 speculativePreActionHint = null
 
                 val executedInStream = mutableListOf<ActionStep>()
+                val speculativeStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+                var speculativeStep: ActionStep? = null
+                var speculativeResult: app.opensky.android.agent.StepExecResult? = null
                 val plan: AiPlanResult? = try {
                     coroutineScope {
+                        var speculativeJob: kotlinx.coroutines.Deferred<app.opensky.android.agent.StepExecResult>? = null
                         val planDeferred = async {
                             aiClient.planStep(
                                 userGoal = goal,
@@ -446,14 +458,42 @@ class AgentOrchestrator(
                                 },
                                 onStepPreview = { previewStep ->
                                     if (sessionGuard.isActive(token)) {
-                                        callbacks.updateStatus("⚡ 准备：${StepDescriber.describe(previewStep)}", isWorking = true)
+                                        callbacks.updateStatus(StepDescriber.describe(previewStep), isWorking = true)
+                                        // Skydive-style SSE Step-0 Speculative Early-Dispatch (works on Qwen/DeepSeek/OpenAI SSE!)
+                                        val canSpeculate = activeZoomForTurn == null &&
+                                            humanPriorityArbiter.state == ArbiterState.AGENT_ACTIVE &&
+                                            pipeline.canPipelineDuringStream(previewStep, obs.controls, 0) &&
+                                            speculativeStarted.compareAndSet(false, true)
+                                        if (canSpeculate) {
+                                            val preCheck = StaleFrameGuard.check(
+                                                plannedPkg = obs.packageName,
+                                                plannedUiFp = obs.uiFingerprint,
+                                                livePkg = svc.currentPackageName(),
+                                                liveUiFp = svc.fastUiFingerprint(),
+                                                steps = listOf(previewStep)
+                                            )
+                                            if (!preCheck.isStale) {
+                                                speculativeStep = previewStep
+                                                speculativeJob = async {
+                                                    pipeline.executeStep(
+                                                        step = previewStep,
+                                                        svc = svc,
+                                                        controls = obs.controls,
+                                                        sessionState = sessionState,
+                                                        isLastInBatch = false
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             )
                         }
                         activePlanJob = planDeferred
                         try {
-                            planDeferred.await()
+                            val resultPlan = planDeferred.await()
+                            speculativeResult = speculativeJob?.await()
+                            resultPlan
                         } finally {
                             activePlanJob = null
                         }
@@ -564,14 +604,18 @@ class AgentOrchestrator(
                     break
                 }
 
-                // Zero-token StaleFrameGuard check before running UI-dependent clicks/taps
-                val staleVerdict = StaleFrameGuard.check(
-                    plannedPkg = obs.packageName,
-                    plannedUiFp = obs.uiFingerprint,
-                    livePkg = svc.currentPackageName(),
-                    liveUiFp = svc.fastUiFingerprint(),
-                    steps = plan.steps
-                )
+                // Zero-token StaleFrameGuard check before running UI-dependent clicks/taps (skip if Step-0 already ran speculatively)
+                val staleVerdict = if (speculativeResult != null) {
+                    app.opensky.core.StaleFrameVerdict(app.opensky.core.StaleFrameStatus.FRESH)
+                } else {
+                    StaleFrameGuard.check(
+                        plannedPkg = obs.packageName,
+                        plannedUiFp = obs.uiFingerprint,
+                        livePkg = svc.currentPackageName(),
+                        liveUiFp = svc.fastUiFingerprint(),
+                        steps = plan.steps
+                    )
+                }
                 if (staleVerdict.isStale) {
                     val isUiMutatedOnly = staleVerdict.status == app.opensky.core.StaleFrameStatus.STALE_UI_MUTATED
                     if (isUiMutatedOnly && consecutiveStaleAborts >= 2) {
@@ -679,7 +723,13 @@ class AgentOrchestrator(
                     }
 
                     val isLastInBatch = (stepIdx == plan.steps.lastIndex)
-                    val res = pipeline.executeStep(step, svc, obs.controls, sessionState, isLastInBatch = isLastInBatch)
+                    val res = if (stepIdx == 0 && speculativeResult != null && speculativeStep?.action == step.action) {
+                        val sr = speculativeResult!!
+                        speculativeResult = null
+                        sr
+                    } else {
+                        pipeline.executeStep(step, svc, obs.controls, sessionState, isLastInBatch = isLastInBatch)
+                    }
                     lastBatchStep = step
                     executedInStream.add(step)
                     executedSummaries.add(res.summary)

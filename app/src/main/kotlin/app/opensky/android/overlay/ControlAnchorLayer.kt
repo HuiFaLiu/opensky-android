@@ -85,12 +85,10 @@ class ControlAnchorLayer(
         gravity = Gravity.CENTER_VERTICAL
         elevation = 8f * dp
         setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
-        background = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(0xF0152445.toInt(), 0xF50B1326.toInt())
-        ).apply {
+        background = GradientDrawable().apply {
+            setColor(0xEB0B0B0D.toInt())
             cornerRadius = 99f * dp
-            setStroke((1 * dp).toInt().coerceAtLeast(1), 0x5966D7FF)
+            setStroke((0.5f * dp).toInt().coerceAtLeast(1), 0x26FFFFFF)
         }
         addView(islandDot, LinearLayout.LayoutParams((8 * dp).toInt(), (8 * dp).toInt()).apply {
             marginEnd = (7 * dp).toInt()
@@ -259,9 +257,9 @@ class ControlAnchorLayer(
             islandText.visibility = View.VISIBLE
             islandRoot.setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
             islandText.text = when {
-                snapshot.mode == OverlayMode.HUMAN_YIELDED -> "已让权 · 点此恢复"
-                snapshot.statusText.isNotBlank() -> snapshot.statusText.take(20)
-                else -> "浮光"
+                snapshot.mode == OverlayMode.HUMAN_YIELDED -> "点击恢复"
+                snapshot.statusText.isNotBlank() -> snapshot.statusText.take(18)
+                else -> "Sora"
             }
             if ((snapshot.mode == OverlayMode.ACTING || snapshot.mode == OverlayMode.THINKING) &&
                 snapshot.stepIndex > 0 && snapshot.totalSteps > 0

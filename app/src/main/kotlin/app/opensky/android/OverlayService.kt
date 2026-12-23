@@ -133,7 +133,7 @@ class OverlayService : Service(), OverlayCallbacks {
         isRunning = true
         prefs = PrefsStore(this)
         aiClient = VisionAiClient(prefs)
-        voiceOutput = VoiceOutputManager(this)
+        voiceOutput = VoiceOutputManager(this).also { it.warmUp() }
         hyperIsland = HyperIslandNotifier(this)
         orchestrator = AgentOrchestrator(prefs, aiClient, this, voiceOutput)
 

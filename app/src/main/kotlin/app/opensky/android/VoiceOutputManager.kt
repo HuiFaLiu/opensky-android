@@ -126,6 +126,13 @@ class VoiceOutputManager(
         }
     }
 
+    fun warmUp() {
+        synchronized(this) {
+            if (shutDown || ready || initializing) return
+        }
+        ensureInitAndSpeak("")
+    }
+
     private fun ensureInitAndSpeak(text: String) {
         synchronized(this) {
             if (shutDown) return

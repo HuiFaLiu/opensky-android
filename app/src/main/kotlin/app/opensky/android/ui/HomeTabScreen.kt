@@ -68,7 +68,7 @@ fun HomeTabScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Opensky",
+                text = "Sora",
                 color = OpenskyTokens.TextPrimary,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.SemiBold,

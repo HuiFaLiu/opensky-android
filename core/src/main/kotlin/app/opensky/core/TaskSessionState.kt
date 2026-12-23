@@ -25,6 +25,9 @@ class TaskSessionState(
     var executedActionsCount: Int = 0
     var lastActionSummary: String = ""
     var forceDetailedVerifyNextTurn: Boolean = false
+    var lastSettledPkg: String = ""
+    var lastSettledFp: Long = 0L
+    var lastSettledAtMs: Long = 0L
     var appNotFoundLastTurn: Boolean = false
     var lastTurnFailed: Boolean = false
     var loopDetected: Boolean = false

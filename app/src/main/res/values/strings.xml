@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">Opensky 浮光</string>
-    <string name="accessibility_service_label">Opensky 浮光操控服务</string>
-    <string name="accessibility_service_desc">允许 Opensky 浮光读取界面控件名称以完成本地直达点击、编号导航与手势执行。</string>
-    <string name="qs_tile_label">浮光助手</string>
+    <string name="app_name">Sora</string>
+    <string name="accessibility_service_label">Sora 操控服务</string>
+    <string name="accessibility_service_desc">允许 Sora 读取界面控件以完成语音操控与手势执行。</string>
+    <string name="qs_tile_label">Sora</string>
 </resources>

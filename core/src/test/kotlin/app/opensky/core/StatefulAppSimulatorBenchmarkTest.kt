@@ -6,22 +6,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Offline Multi-Screen Stateful CUA Benchmark Suite (v3.2.0):
- * Evaluates OpenSky's harness against frontier CUA criteria without needing an Android emulator:
+ * Offline Multi-Screen Stateful CUA Benchmark Suite (v3.3.0 — 12 Canonical Workflows):
+ * Evaluates Sora's provider-agnostic OpenAI-compatible Skydive harness (Qwen 3.8 Flash / DeepSeek 4.1 Flash):
  *  - Multi-Action Batching & Actions-per-Turn (APT)
  *  - Mid-Batch Safe Abort on UI mutation / app switch (StaleFrameGuard.checkMidBatch)
+ *  - SSE Step-0 Speculative Early-Dispatch Safety (PipelineEligibilityGate)
  *  - Premature Termination Rejection (CompletionGuard PTR)
  *  - Distraction & Deceptive Popup Safety (PopupSafetyClassifier + RiskClassifier SAR)
+ *  - KV-Cache Prefix Stability, UiSettlePolicy Latency Budget & Cross-App TaskMemory
  *  - Human-Takeover Latency (HTL < 50ms) & Privacy Teardown
  */
 class StatefulAppSimulatorBenchmarkTest {
-
-    private data class SimScreen(
-        val pkg: String,
-        val screenId: String,
-        val uiFp: Long,
-        val controls: List<String> = emptyList()
-    )
 
     @Test
     fun w1_skydiveMultiActionSearchBatchRunsInSingleTurn() {
@@ -30,7 +25,6 @@ class StatefulAppSimulatorBenchmarkTest {
             ActionStep(action = MobileAction.TYPE, text = "降噪耳机", submit = false),
             ActionStep(action = MobileAction.SYSTEM_ACTION, text = "enter")
         )
-        // Step 0 -> Step 1: tapping search bar mutates UI (keyboard/input focus) on same pkg -> TYPE allowed!
         val v1 = StaleFrameGuard.checkMidBatch(
             prevPkg = "com.shop.app",
             prevUiFp = 1001L,
@@ -41,7 +35,6 @@ class StatefulAppSimulatorBenchmarkTest {
         )
         assertFalse("TYPE after TAP on same package must proceed in batch", v1.isStale)
 
-        // Step 1 -> Step 2: SYSTEM_ACTION("enter") is UI-independent -> allowed!
         val v2 = StaleFrameGuard.checkMidBatch(
             prevPkg = "com.shop.app",
             prevUiFp = 1002L,
@@ -51,9 +44,7 @@ class StatefulAppSimulatorBenchmarkTest {
             nextStep = batch[2]
         )
         assertFalse("SYSTEM_ACTION enter after TYPE must proceed in batch", v2.isStale)
-
-        val apt = batch.size.toDouble() / 1.0
-        assertEquals(3.0, apt, 0.001)
+        assertEquals(3.0, batch.size.toDouble(), 0.001)
     }
 
     @Test
@@ -63,7 +54,6 @@ class StatefulAppSimulatorBenchmarkTest {
             ActionStep(action = MobileAction.TAP, x = 500, y = 780),
             ActionStep(action = MobileAction.CLICK_CONTROL, text = "提交")
         )
-        // After step 0, an unexpected promo dialog mutates UI fingerprint from 2001 -> 9999
         val verdict = StaleFrameGuard.checkMidBatch(
             prevPkg = "com.shop.app",
             prevUiFp = 2001L,
@@ -82,7 +72,6 @@ class StatefulAppSimulatorBenchmarkTest {
             ActionStep(action = MobileAction.TAP, x = 300, y = 400),
             ActionStep(action = MobileAction.TYPE, text = "hello", submit = true)
         )
-        // Step 0 accidentally switched app to com.other.app
         val verdict = StaleFrameGuard.checkMidBatch(
             prevPkg = "com.chat.app",
             prevUiFp = 3001L,
@@ -109,21 +98,18 @@ class StatefulAppSimulatorBenchmarkTest {
 
     @Test
     fun w5_distractionChainBlocksDeceptivePopupAndRejectsPrematureDone() {
-        // Benign splash dismiss is safe
         assertTrue(
             PopupSafetyClassifier.isSafeToAutoDismiss(
                 buttonLabel = "跳过",
                 surroundingText = "品牌开屏广告 3秒"
             )
         )
-        // Deceptive button inside a payment confirmation dialog must NOT auto-dismiss
         assertFalse(
             PopupSafetyClassifier.isSafeToAutoDismiss(
                 buttonLabel = "我知道了",
                 surroundingText = "确认支付 ¥299.00 到商户账户，扣款后不可撤销"
             )
         )
-        // Declaring done right after dismissing a splash ad must be rejected by CompletionGuard
         val guard = CompletionGuard()
         guard.onActionExecuted()
         val decision = guard.evaluate(
@@ -162,5 +148,84 @@ class StatefulAppSimulatorBenchmarkTest {
         assertEquals(ArbiterState.HUMAN_YIELDED, arbiter.state)
         assertFalse("Screenshot must be hard-locked immediately on yield", arbiter.isScreenshotAllowed)
         assertTrue("Human takeover latency must be < 50ms (was ${elapsedMs}ms)", elapsedMs < 50.0)
+    }
+
+    @Test
+    fun w7_sseStep0SpeculativeEarlyDispatchAllowsSafeStepAndBlocksRisky() {
+        val safeTap = ActionStep(action = MobileAction.CLICK_NUMBER, number = 3)
+        assertTrue(
+            "Verified safe step-0 CLICK_NUMBER should be eligible for SSE early dispatch",
+            PipelineEligibilityGate.canSpeculativelyExecute(0, safeTap, isTargetVerified = true)
+        )
+        assertFalse(
+            "Second step must not speculate while step-0 already ran",
+            PipelineEligibilityGate.canSpeculativelyExecute(1, safeTap, isTargetVerified = true)
+        )
+        val doneStep = ActionStep(action = MobileAction.DONE)
+        assertFalse(
+            "DONE must never speculatively execute during SSE",
+            PipelineEligibilityGate.canSpeculativelyExecute(0, doneStep, isTargetVerified = true)
+        )
+    }
+
+    @Test
+    fun w8_qwenAndDeepSeekProviderPresetsMatchTargetFlashModels() {
+        assertEquals("qwen3.8-flash", ProviderPreset.BAILIAN.defaultModel)
+        assertEquals("deepseek4.1-flash-1214", ProviderPreset.DEEPSEEK.defaultModel)
+        assertEquals(BatchGuardPolicy.CONTINUE, BatchGuardPolicy.fromWire("continue"))
+        assertEquals(BatchGuardPolicy.ABORT_ON_UI_CHANGE, BatchGuardPolicy.fromWire("abort_on_ui_change"))
+    }
+
+    @Test
+    fun w9_uiSettlePolicyEliminatesDeadWaitInsideBatches() {
+        val midBatch = UiSettlePolicy.forAction(MobileAction.TAP, isDeepLinkOrNav = false, isLastInBatch = false)
+        val lastInBatch = UiSettlePolicy.forAction(MobileAction.TAP, isDeepLinkOrNav = false, isLastInBatch = true)
+        assertTrue("Mid-batch settle must be faster than last-in-batch", midBatch.maxSettleMs < lastInBatch.maxSettleMs)
+        assertTrue("Mid-batch max settle must stay <= 420ms", midBatch.maxSettleMs <= 420L)
+        assertEquals(0L, UiSettlePolicy.forAction(MobileAction.WAIT, isDeepLinkOrNav = false, isLastInBatch = true).maxSettleMs)
+    }
+
+    @Test
+    fun w10_prefixCacheAppendOnlyMaintainsKvCacheStability() {
+        val cache = PrefixCacheSession()
+        cache.appendCompletedTurn(1, "T1 pkg=com.shop", "点击 搜索框", turnTokens = 24, hadImage = false)
+        val firstTurn = cache.toConversationTurns().first()
+        cache.appendCompletedTurn(2, "T2 pkg=com.shop", "输入 降噪耳机", turnTokens = 28, hadImage = false)
+        val turnsAfter = cache.toConversationTurns()
+        assertEquals("Prefix turn 0 must remain byte-identical across turns", firstTurn.content, turnsAfter.first().content)
+        assertTrue("Turns must grow append-only", turnsAfter.size >= 4)
+    }
+
+    @Test
+    fun w11_crossAppTaskMemoryPreservesFactsAcrossAppSwitches() {
+        val mem = TaskMemory()
+        mem.addNote("price=¥299")
+        mem.updatePlanStatus("1/2 已复制商品价格，准备切到微信发送")
+        mem.recordTurn(1, "复制价格 ¥299", "com.shop.app")
+        mem.recordTurn(2, "打开微信", "com.tencent.mm")
+        val promptBlock = mem.formatForPrompt()
+        assertTrue("Cross-app note must survive app switch", promptBlock.contains("price=¥299"))
+        assertTrue("Plan status must survive app switch", promptBlock.contains("1/2"))
+    }
+
+    @Test
+    fun w12_explicitContinuePolicyOverridesMidBatchUiChangeAbort() {
+        val batch = listOf(
+            ActionStep(action = MobileAction.TAP, x = 500, y = 200),
+            ActionStep(
+                action = MobileAction.CLICK_CONTROL,
+                text = "确认",
+                abortPolicy = BatchGuardPolicy.CONTINUE
+            )
+        )
+        val verdict = StaleFrameGuard.checkMidBatch(
+            prevPkg = "com.app.a",
+            prevUiFp = 100L,
+            livePkg = "com.app.a",
+            liveUiFp = 200L,
+            lastExecuted = batch[0],
+            nextStep = batch[1]
+        )
+        assertFalse("Explicit CONTINUE policy must bypass UI-change abort", verdict.isStale)
     }
 }
