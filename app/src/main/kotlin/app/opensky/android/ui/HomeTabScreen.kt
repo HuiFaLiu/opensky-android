@@ -69,7 +69,7 @@ fun HomeTabScreen(
         ) {
             Text(
                 text = "Sora",
-                color = OpenskyTokens.TextPrimary,
+                color = LocalSoraPalette.current.textPrimary,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = (-0.5).sp
@@ -82,7 +82,7 @@ fun HomeTabScreen(
             ) {
                 StatusPillBadge(
                     text = if (overlayRunning) "运行中" else "待命",
-                    color = if (overlayRunning) OpenskyTokens.Ok else OpenskyTokens.TextHint
+                    color = if (overlayRunning) LocalSoraPalette.current.ok else LocalSoraPalette.current.textHint
                 )
             }
         }
@@ -96,7 +96,7 @@ fun HomeTabScreen(
             ) {
                 Text(
                     text = state.modelName.ifBlank { state.selectedPreset.defaultModel },
-                    color = OpenskyTokens.TextSecondary,
+                    color = LocalSoraPalette.current.textSecondary,
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -106,7 +106,7 @@ fun HomeTabScreen(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(if (state.apiKey.isNotBlank()) OpenskyTokens.Ok else OpenskyTokens.Warn)
+                        .background(if (state.apiKey.isNotBlank()) LocalSoraPalette.current.ok else LocalSoraPalette.current.warn)
                 )
             }
 
@@ -124,15 +124,15 @@ fun HomeTabScreen(
                     modifier = Modifier
                         .height(48.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(OpenskyTokens.SurfaceSolid)
-                        .border(0.5.dp, OpenskyTokens.Line, RoundedCornerShape(12.dp))
+                        .background(LocalSoraPalette.current.surfaceSolid)
+                        .border(0.5.dp, LocalSoraPalette.current.line, RoundedCornerShape(12.dp))
                         .clickable(onClick = onTriggerVoice)
                         .padding(horizontal = 20.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "语音",
-                        color = OpenskyTokens.TextPrimary,
+                        color = LocalSoraPalette.current.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -145,7 +145,7 @@ fun HomeTabScreen(
             GlassCard {
                 Text(
                     text = "权限",
-                    color = OpenskyTokens.TextSecondary,
+                    color = LocalSoraPalette.current.textSecondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium
                 )
@@ -168,7 +168,7 @@ fun HomeTabScreen(
                 OutlinedTextField(
                     value = quickInput,
                     onValueChange = { quickInput = it },
-                    placeholder = { Text("输入指令", fontSize = 14.sp, color = OpenskyTokens.TextHint) },
+                    placeholder = { Text("输入指令", fontSize = 14.sp, color = LocalSoraPalette.current.textHint) },
                     singleLine = true,
                     colors = glassTextFieldColors(),
                     shape = RoundedCornerShape(12.dp),

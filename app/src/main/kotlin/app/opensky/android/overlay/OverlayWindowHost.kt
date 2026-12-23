@@ -7,6 +7,7 @@ import android.os.Build
 import android.view.View
 import android.view.WindowManager
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -16,10 +17,10 @@ import kotlinx.coroutines.withContext
  *
  * Enforces Android 12–16 & Chinese ROM invariants:
  *  - L1 fallback TYPE_APPLICATION_OVERLAY caps `lp.alpha <= min(0.78f, maximumObscuringOpacityForTouch)`.
- *  - `teardownAllForSecurityBarrier()` synchronously removes ALL layers (0ms) so
- *    `FLAG_WINDOW_IS_OBSCURED == 0` and `FLAG_WINDOW_IS_PARTIALLY_OBSCURED == 0`.
+ *  - `teardownAllForSecurityBarrier()` atomically invalidates pending attaches and removes ALL layers
+ *    on the main thread (`postAtFrontOfQueue` when off-main) so `FLAG_WINDOW_IS_OBSCURED == 0`.
  *  - `withAlphaFadeForCapture()` uses `view.alpha = 0f` (NEVER `View.INVISIBLE`) so hit-testing on
- *    Stop/Pause stays live on API 30–33.
+ *    Stop/Pause stays live on API 30–33, and checks view identity before restoring in `finally`.
  *  - `withTouchPassThroughIfOverlapping()` checks ALL interactive windows (L2A+L2B+L3) and sets both
  *    `FLAG_NOT_TOUCHABLE` and `lp.alpha = 0f` during overlapping synthetic gestures.
  */
@@ -31,13 +32,16 @@ class OverlayWindowHost(
     enum class Layer { L1_AMBIENT, L2A_ISLAND, L2B_THUMB, L3_SHEET }
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val teardownEpoch = AtomicInteger(0)
     private val views = ConcurrentHashMap<Layer, View>()
     private val params = ConcurrentHashMap<Layer, WindowManager.LayoutParams>()
     private val owners = ConcurrentHashMap<Layer, WindowManager>()
 
-    private inline fun runOnMain(crossinline block: () -> Unit) {
+    private inline fun runOnMain(frontOfQueue: Boolean = false, crossinline block: () -> Unit) {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
             block()
+        } else if (frontOfQueue) {
+            mainHandler.postAtFrontOfQueue { block() }
         } else {
             mainHandler.post { block() }
         }
@@ -70,7 +74,9 @@ class OverlayWindowHost(
             lp.alpha = minOf(lp.alpha.coerceIn(0f, 1f), maxObscuringOpacity())
         }
 
+        val epoch = teardownEpoch.get()
         runOnMain {
+            if (epoch != teardownEpoch.get()) return@runOnMain
             val existingView = views[layer]
             val existingOwner = owners[layer]
             if (existingView === view && existingOwner === targetWm) {
@@ -104,23 +110,33 @@ class OverlayWindowHost(
 
     fun setLayerAlpha(layer: Layer, alpha: Float) {
         val clamped = alpha.coerceIn(0f, 1f)
-        runOnMain { views[layer]?.alpha = clamped }
+        val epoch = teardownEpoch.get()
+        runOnMain {
+            if (epoch != teardownEpoch.get()) return@runOnMain
+            views[layer]?.alpha = clamped
+        }
     }
 
-    /** 0ms full-layer teardown on SECURITY_OR_PRIVACY_BARRIER (FLAG_WINDOW_IS_OBSCURED == 0). */
+    /** 0ms full-layer atomic teardown on SECURITY_OR_PRIVACY_BARRIER (FLAG_WINDOW_IS_OBSCURED == 0). */
     fun teardownAllForSecurityBarrier() {
-        Layer.values().forEach { removeLayer(it) }
+        teardownEpoch.incrementAndGet()
+        mainHandler.removeCallbacksAndMessages(null)
+        runOnMain(frontOfQueue = true) {
+            Layer.values().forEach { removeLayerImmediate(it) }
+        }
     }
 
     /** Plain HUMAN_YIELDED: remove L1 and L3 immediately; keep compact L2A/L2B resume anchor. */
     fun collapseForHumanYield() {
-        removeLayer(Layer.L1_AMBIENT)
-        removeLayer(Layer.L3_SHEET)
+        runOnMain(frontOfQueue = true) {
+            removeLayerImmediate(Layer.L1_AMBIENT)
+            removeLayerImmediate(Layer.L3_SHEET)
+        }
     }
 
     fun windowRect(layer: Layer): Rect? {
         val v = views[layer] ?: return null
-        if (v.visibility != View.VISIBLE || v.width <= 0 || v.height <= 0) return null
+        if (v.visibility != View.VISIBLE || v.width <= 0 || v.height <= 0 || !v.isAttachedToWindow) return null
         val loc = IntArray(2)
         v.getLocationOnScreen(loc)
         return Rect(loc[0], loc[1], loc[0] + v.width, loc[1] + v.height)
@@ -134,11 +150,11 @@ class OverlayWindowHost(
         fadeLayers: Set<Layer> = setOf(Layer.L1_AMBIENT, Layer.L2A_ISLAND, Layer.L2B_THUMB, Layer.L3_SHEET),
         block: suspend () -> T
     ): T {
-        val savedAlphas = mutableMapOf<Layer, Float>()
+        val savedAlphas = mutableMapOf<Layer, Pair<View, Float>>()
         withContext(Dispatchers.Main) {
             for (layer in fadeLayers) {
                 val v = views[layer] ?: continue
-                savedAlphas[layer] = v.alpha
+                savedAlphas[layer] = v to v.alpha
                 v.alpha = 0f
             }
         }
@@ -147,8 +163,11 @@ class OverlayWindowHost(
             block()
         } finally {
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
-                for ((layer, alpha) in savedAlphas) {
-                    views[layer]?.alpha = alpha
+                for ((layer, pair) in savedAlphas) {
+                    val (origView, alpha) = pair
+                    if (views[layer] === origView && origView.isAttachedToWindow) {
+                        origView.alpha = alpha
+                    }
                 }
             }
         }
@@ -159,7 +178,8 @@ class OverlayWindowHost(
      * only on windows whose screen Rect overlaps (px, py), restoring cleanly in finally.
      */
     suspend fun <T> withTouchPassThroughIfOverlapping(px: Int, py: Int, block: suspend () -> T): T {
-        val overlapping = mutableMapOf<Layer, Pair<Int, Float>>()
+        data class SavedWindowState(val view: View, val flags: Int, val alpha: Float)
+        val overlapping = mutableMapOf<Layer, SavedWindowState>()
         withContext(Dispatchers.Main) {
             for (layer in listOf(Layer.L2A_ISLAND, Layer.L2B_THUMB, Layer.L3_SHEET)) {
                 val r = windowRect(layer) ?: continue
@@ -167,7 +187,7 @@ class OverlayWindowHost(
                     val lp = params[layer] ?: continue
                     val v = views[layer] ?: continue
                     val wm = owners[layer] ?: continue
-                    overlapping[layer] = lp.flags to lp.alpha
+                    overlapping[layer] = SavedWindowState(v, lp.flags, lp.alpha)
                     lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                     lp.alpha = 0f
                     runCatching { wm.updateViewLayout(v, lp) }
@@ -184,9 +204,11 @@ class OverlayWindowHost(
                         val lp = params[layer] ?: continue
                         val v = views[layer] ?: continue
                         val wm = owners[layer] ?: continue
-                        lp.flags = saved.first
-                        lp.alpha = saved.second
-                        runCatching { wm.updateViewLayout(v, lp) }
+                        if (v === saved.view && v.isAttachedToWindow) {
+                            lp.flags = saved.flags
+                            lp.alpha = saved.alpha
+                            runCatching { wm.updateViewLayout(v, lp) }
+                        }
                     }
                 }
             }

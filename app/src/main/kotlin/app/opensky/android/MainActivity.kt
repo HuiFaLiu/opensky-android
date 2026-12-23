@@ -5,7 +5,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -18,7 +17,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,10 +24,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -40,8 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -49,13 +43,14 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import app.opensky.android.ui.DiagnosticSheet
 import app.opensky.android.ui.HomeTabScreen
+import app.opensky.android.ui.LocalSoraPalette
 import app.opensky.android.ui.MainSettingsViewModel
-import app.opensky.android.ui.OpenskyTokens
 import app.opensky.android.ui.SettingsTabScreen
 import app.opensky.android.ui.SkillsPrivacyTabScreen
+import app.opensky.android.ui.SoraTheme
 
 /**
- * Slim 3-Tab MainActivity (v3.0 polished night-sky aurora shell).
+ * Slim 3-Tab Sora MainActivity (v3.6.0 adaptive Light/Dark minimalist shell).
  */
 class MainActivity : ComponentActivity() {
     private lateinit var vm: MainSettingsViewModel
@@ -71,21 +66,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
         vm = MainSettingsViewModel(applicationContext)
         refreshRuntimeFlags()
 
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    background = OpenskyTokens.SkyTop,
-                    surface = OpenskyTokens.SurfaceSolid,
-                    primary = OpenskyTokens.Ice,
-                    secondary = OpenskyTokens.Sky
-                )
-            ) {
+            SoraTheme {
+                val palette = LocalSoraPalette.current
                 val state by vm.uiState.collectAsState()
                 var selectedTab by remember { mutableIntStateOf(0) }
                 var showDiagnostics by remember { mutableStateOf(false) }
@@ -93,7 +82,7 @@ class MainActivity : ComponentActivity() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(OpenskyTokens.SkyTop)
+                        .background(palette.bg)
                 ) {
                     Scaffold(
                         containerColor = Color.Transparent,
@@ -140,7 +129,7 @@ class MainActivity : ComponentActivity() {
                                 1 -> SkillsPrivacyTabScreen(
                                     state = state,
                                     vm = vm,
-                                    onRunWorkflow = { wfName -> dispatchCommandToOverlay("运行工作流 $wfName") }
+                                    onRunWorkflow = { wfName -> dispatchCommandToOverlay("执行快捷指令 $wfName") }
                                 )
                                 else -> SettingsTabScreen(
                                     state = state,
@@ -205,6 +194,7 @@ private fun AuroraBottomNavBar(
     selectedTab: Int,
     onSelect: (Int) -> Unit
 ) {
+    val palette = LocalSoraPalette.current
     val tabs = listOf(
         0 to "首页",
         1 to "偏好",
@@ -220,8 +210,8 @@ private fun AuroraBottomNavBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(999.dp))
-                .background(Color(0xF0111113))
-                .border(0.5.dp, OpenskyTokens.Line, RoundedCornerShape(999.dp))
+                .background(palette.navBarBg)
+                .border(0.5.dp, palette.line, RoundedCornerShape(999.dp))
                 .padding(5.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -232,7 +222,7 @@ private fun AuroraBottomNavBar(
                     modifier = Modifier
                         .weight(1f)
                         .clip(shape)
-                        .background(if (active) Color(0xFFF5F5F7) else Color.Transparent)
+                        .background(if (active) palette.ctaBg else Color.Transparent)
                         .clickable { onSelect(idx) }
                         .padding(vertical = 11.dp),
                     contentAlignment = Alignment.Center
@@ -241,7 +231,7 @@ private fun AuroraBottomNavBar(
                         text = label,
                         fontSize = 13.5.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (active) Color(0xFF0A0A0C) else OpenskyTokens.TextSecondary
+                        color = if (active) palette.ctaInk else palette.textSecondary
                     )
                 }
             }

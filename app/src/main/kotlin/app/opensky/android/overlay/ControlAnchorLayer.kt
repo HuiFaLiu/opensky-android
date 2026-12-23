@@ -3,33 +3,44 @@ package app.opensky.android.overlay
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.Color
+import android.content.res.ColorStateList
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.OvershootInterpolator
+import android.view.animation.PathInterpolator
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.annotation.DrawableRes
+import androidx.core.widget.ImageViewCompat
+import app.opensky.android.R
 import app.opensky.android.ui.OpenskyTokens
+import app.opensky.android.ui.OverlayPalette
 import app.opensky.core.HumanPriorityArbiter
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 /**
  * Layer 2 (L2A Top Dynamic Island + L2B 65%-Height Draggable Single-Handed Thumb Capsule).
  *
- * Key invariants:
- *  - L2A Top Island is the **SOLE** window with `FLAG_WATCH_OUTSIDE_TOUCH`.
- *  - `ACTION_OUTSIDE` is deferred by 24ms (1+ frame) so own-overlay `ACTION_DOWN` (L2A/L2B/L3)
- *    registers in the 4-slot ring BEFORE outside-touch arbitration evaluates.
- *  - L2A shrinks to an 8dp glowing dot ONLY when Android 16 `FLAG_PROMOTED_ONGOING` is live.
- *  - L2B Thumb Capsule provides 2 crisp tactile actions (Primary: Mic/Pause/Resume;
- *    Secondary: Keyboard/Stop/Close) and supports vertical drag-to-reposition.
+ * v3.6.0 Apple / Nothing Minimalist Upgrade:
+ *  - 3-state Dynamic Island spring morph (`MINIMAL` / `COMPACT` / `EXPANDED`) with concentric
+ *    corner radii, `OvershootInterpolator(1.15f)` expand settle, and epoch-guarded cancellation
+ *    on rapid state transitions & window detach.
+ *  - 100% crisp VectorDrawable `ImageView` controls in L2B (zero emoji glyphs) with live
+ *    `contentDescription` updates for accessibility.
+ *  - Adaptive Light/Dark `OverlayPalette` matching system theme.
+ *  - L2A Top Island remains the **SOLE** window with `FLAG_WATCH_OUTSIDE_TOUCH`.
  */
 class ControlAnchorLayer(
     private val context: Context,
@@ -40,31 +51,54 @@ class ControlAnchorLayer(
     private val onThumbSecondaryTap: () -> Unit,
     private val onThumbDragEnd: (Float) -> Unit = {}
 ) {
+    private enum class IslandState { MINIMAL, COMPACT, EXPANDED }
+
     private val dp = context.resources.displayMetrics.density
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val lifecycleEpoch = AtomicInteger(0)
+    private var transitionEpoch = 0
     private var lastThumbSide = "RIGHT"
     private var currentThumbYRatio = 0.65f
+    private var currentIslandState: IslandState? = null
+    private var currentPalette: OverlayPalette = OpenskyTokens.resolveOverlayPalette(context)
+
     private var pulseAnim: ObjectAnimator? = null
+    private var islandMorphAnim: ValueAnimator? = null
+    private var pendingOutsideTouchRunnable: Runnable? = null
+
+    private val springInterpolator = OvershootInterpolator(1.15f)
+    private val settleInterpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
 
     private val islandDotDrawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
     private var lastIslandDotColor: Int? = null
     private val islandDot = View(context).apply { background = islandDotDrawable }
+
+    private val islandBgDrawable = GradientDrawable().apply {
+        setColor(currentPalette.islandBg)
+        cornerRadius = 16f * dp
+        setStroke((0.5f * dp).toInt().coerceAtLeast(1), currentPalette.islandStroke)
+    }
+
+    private val islandStepPillBg = GradientDrawable().apply {
+        cornerRadius = 11f * dp
+        setColor(currentPalette.islandStepBg)
+    }
+
     private val islandText = TextView(context).apply {
-        setTextColor(Color.WHITE)
+        setTextColor(currentPalette.islandText)
         textSize = 12.5f
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
         maxWidth = (180 * dp).toInt()
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
+
     private val islandStepPill = TextView(context).apply {
-        setTextColor(OpenskyTokens.INT_ICE)
+        setTextColor(currentPalette.islandStepText)
         textSize = 10.5f
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         setPadding((6 * dp).toInt(), (1.5f * dp).toInt(), (6 * dp).toInt(), (1.5f * dp).toInt())
-        background = GradientDrawable().apply {
-            cornerRadius = 99f * dp
-            setColor(0x2E66D7FF)
-        }
+        background = islandStepPillBg
         visibility = View.GONE
     }
 
@@ -74,22 +108,34 @@ class ControlAnchorLayer(
                 arbiterProvider().onOwnOverlayTouchDown(ev.downTime)
             } else if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
                 val downTime = ev.downTime
-                postDelayed({
+                pendingOutsideTouchRunnable?.let { removeCallbacks(it) }
+                val r = Runnable {
+                    pendingOutsideTouchRunnable = null
                     arbiterProvider().onOutsideTouchDetected(downTime, System.currentTimeMillis())
-                }, 24L)
+                }
+                pendingOutsideTouchRunnable = r
+                postDelayed(r, 24L)
             }
             return super.dispatchTouchEvent(ev)
+        }
+
+        override fun onDetachedFromWindow() {
+            pendingOutsideTouchRunnable?.let { removeCallbacks(it) }
+            pendingOutsideTouchRunnable = null
+            cancelIslandAnimations(resetScale = true)
+            pulseAnim?.cancel()
+            pulseAnim = null
+            islandDot.alpha = 1f
+            currentIslandState = null
+            super.onDetachedFromWindow()
         }
     }.apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         elevation = 8f * dp
+        layoutAnimation = null
         setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
-        background = GradientDrawable().apply {
-            setColor(0xEB0B0B0D.toInt())
-            cornerRadius = 99f * dp
-            setStroke((0.5f * dp).toInt().coerceAtLeast(1), 0x26FFFFFF)
-        }
+        background = islandBgDrawable
         addView(islandDot, LinearLayout.LayoutParams((8 * dp).toInt(), (8 * dp).toInt()).apply {
             marginEnd = (7 * dp).toInt()
         })
@@ -103,26 +149,38 @@ class ControlAnchorLayer(
         setOnClickListener { onIslandTap() }
     }
 
-    private val thumbPrimaryBtn = TextView(context).apply {
-        text = "🎙"
+    private val thumbBgDrawable = GradientDrawable(
+        GradientDrawable.Orientation.TOP_BOTTOM,
+        intArrayOf(currentPalette.thumbBgTop, currentPalette.thumbBgBottom)
+    ).apply {
+        cornerRadius = 21f * dp
+        setStroke((0.5f * dp).toInt().coerceAtLeast(1), currentPalette.thumbStroke)
+    }
+
+    private val thumbPrimaryBtn = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        val pad = (9 * dp).toInt()
+        setPadding(pad, pad, pad, pad)
+        setImageResource(R.drawable.ic_sora_mic)
+        ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(currentPalette.textPrimary))
         contentDescription = "语音输入"
-        setTextColor(Color.WHITE)
-        textSize = 15f
-        gravity = Gravity.CENTER
         setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             onThumbPrimaryTap()
         }
     }
+
     private val thumbDivider = View(context).apply {
-        setBackgroundColor(0x2EFFFFFF)
+        setBackgroundColor(currentPalette.thumbDivider)
     }
-    private val thumbSecondaryBtn = TextView(context).apply {
-        text = "⌨"
+
+    private val thumbSecondaryBtn = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        val pad = (9 * dp).toInt()
+        setPadding(pad, pad, pad, pad)
+        setImageResource(R.drawable.ic_sora_keyboard)
+        ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(currentPalette.textSecondary))
         contentDescription = "文本输入"
-        setTextColor(0xFFD3E3FA.toInt())
-        textSize = 14f
-        gravity = Gravity.CENTER
         setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             onThumbSecondaryTap()
@@ -165,16 +223,228 @@ class ControlAnchorLayer(
         gravity = Gravity.CENTER
         elevation = 8f * dp
         setPadding((3 * dp).toInt(), (6 * dp).toInt(), (3 * dp).toInt(), (6 * dp).toInt())
-        background = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(0xEB182A4F.toInt(), 0xF00C162C.toInt())
-        ).apply {
-            cornerRadius = 21f * dp
-            setStroke((1 * dp).toInt().coerceAtLeast(1), 0x5966D7FF)
-        }
+        background = thumbBgDrawable
         addView(thumbPrimaryBtn, LinearLayout.LayoutParams((36 * dp).toInt(), (40 * dp).toInt()))
-        addView(thumbDivider, LinearLayout.LayoutParams((20 * dp).toInt(), (1 * dp).toInt().coerceAtLeast(1)))
+        addView(thumbDivider, LinearLayout.LayoutParams((18 * dp).toInt(), (0.5f * dp).toInt().coerceAtLeast(1)))
         addView(thumbSecondaryBtn, LinearLayout.LayoutParams((36 * dp).toInt(), (40 * dp).toInt()))
+    }
+
+    private fun setThumbIcon(btn: ImageView, @DrawableRes iconRes: Int, tintColor: Int, desc: String) {
+        btn.setImageResource(iconRes)
+        ImageViewCompat.setImageTintList(btn, ColorStateList.valueOf(tintColor))
+        btn.contentDescription = desc
+    }
+
+    private fun applyPalette(p: OverlayPalette, strokeColor: Int) {
+        currentPalette = p
+        islandBgDrawable.setColor(p.islandBg)
+        islandBgDrawable.setStroke((0.5f * dp).toInt().coerceAtLeast(1), strokeColor)
+        islandText.setTextColor(p.islandText)
+        islandStepPill.setTextColor(p.islandStepText)
+        islandStepPillBg.setColor(p.islandStepBg)
+        thumbBgDrawable.colors = intArrayOf(p.thumbBgTop, p.thumbBgBottom)
+        thumbBgDrawable.setStroke((0.5f * dp).toInt().coerceAtLeast(1), strokeColor)
+        thumbDivider.setBackgroundColor(p.thumbDivider)
+    }
+
+    private fun resolveIslandState(snapshot: OverlayUiSnapshot): IslandState = when {
+        snapshot.systemIslandPromoted && (snapshot.mode == OverlayMode.THINKING || snapshot.mode == OverlayMode.ACTING) ->
+            IslandState.MINIMAL
+        snapshot.mode == OverlayMode.CLARIFY || snapshot.mode == OverlayMode.APPROVAL ||
+            ((snapshot.mode == OverlayMode.THINKING || snapshot.mode == OverlayMode.ACTING) &&
+                snapshot.stepIndex > 0 && snapshot.totalSteps > 0) ->
+            IslandState.EXPANDED
+        else -> IslandState.COMPACT
+    }
+
+    private fun cancelIslandAnimations(resetScale: Boolean = false) {
+        transitionEpoch++
+        islandMorphAnim?.cancel()
+        islandMorphAnim = null
+        islandRoot.animate().cancel()
+        islandText.animate().cancel()
+        islandStepPill.animate().cancel()
+        islandDot.animate().cancel()
+        if (resetScale) {
+            islandRoot.scaleX = 1f
+            islandRoot.scaleY = 1f
+            islandRoot.alpha = 1f
+        }
+    }
+
+    private fun metricsFor(state: IslandState): FloatArray = when (state) {
+        // [padH_dp, padV_dp, dotMarginEnd_dp, cornerRadius_dp]
+        IslandState.MINIMAL -> floatArrayOf(4f, 4f, 0f, 8f)
+        IslandState.COMPACT -> floatArrayOf(12f, 6f, 7f, 16f)
+        IslandState.EXPANDED -> floatArrayOf(14f, 7f, 7f, 18f)
+    }
+
+    private fun applyIslandGeometry(padH: Float, padV: Float, dotMarginEnd: Float, cornerR: Float) {
+        islandRoot.setPadding(
+            (padH * dp).toInt(),
+            (padV * dp).toInt(),
+            (padH * dp).toInt(),
+            (padV * dp).toInt()
+        )
+        (islandDot.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            val targetMargin = (dotMarginEnd * dp).toInt()
+            if (lp.marginEnd != targetMargin) {
+                lp.marginEnd = targetMargin
+                islandDot.layoutParams = lp
+            }
+        }
+        islandBgDrawable.cornerRadius = cornerR * dp
+    }
+
+    private fun transitionIslandTo(target: IslandState, labelText: String, stepText: String?) {
+        val prev = currentIslandState
+        if (prev == target) {
+            if (target != IslandState.MINIMAL) {
+                if (islandText.text?.toString() != labelText) {
+                    islandText.animate().cancel()
+                    islandText.alpha = 0.4f
+                    islandText.text = labelText
+                    islandText.animate().alpha(1f).setDuration(140L).setInterpolator(settleInterpolator).start()
+                }
+                if (stepText != null) {
+                    islandStepPill.text = stepText
+                    if (islandStepPill.visibility != View.VISIBLE) {
+                        islandStepPill.visibility = View.VISIBLE
+                        islandStepPill.alpha = 1f
+                    }
+                } else {
+                    islandStepPill.visibility = View.GONE
+                }
+            }
+            return
+        }
+
+        cancelIslandAnimations(resetScale = false)
+        val epoch = transitionEpoch
+        val dst = metricsFor(target)
+        currentIslandState = target
+
+        if (prev == null) {
+            applyIslandGeometry(dst[0], dst[1], dst[2], dst[3])
+            islandText.text = labelText
+            islandText.visibility = if (target == IslandState.MINIMAL) View.GONE else View.VISIBLE
+            islandText.alpha = if (target == IslandState.MINIMAL) 0f else 1f
+            islandText.translationX = 0f
+            if (stepText != null && target == IslandState.EXPANDED) {
+                islandStepPill.text = stepText
+                islandStepPill.visibility = View.VISIBLE
+                islandStepPill.alpha = 1f
+                islandStepPill.translationX = 0f
+            } else {
+                islandStepPill.visibility = View.GONE
+            }
+            islandRoot.scaleX = 0.88f
+            islandRoot.scaleY = 0.88f
+            islandRoot.alpha = 0f
+            islandRoot.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .alpha(1f)
+                .setDuration(260L)
+                .setInterpolator(springInterpolator)
+                .start()
+            return
+        }
+
+        val src = metricsFor(prev)
+        val expanding = target.ordinal > prev.ordinal
+        islandMorphAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = if (expanding) 300L else 220L
+            interpolator = if (expanding) springInterpolator else settleInterpolator
+            addUpdateListener { anim ->
+                if (epoch != transitionEpoch) return@addUpdateListener
+                val f = (anim.animatedValue as Float).coerceIn(0f, 1.15f)
+                val pH = (src[0] + (dst[0] - src[0]) * f).coerceAtLeast(3f)
+                val pV = (src[1] + (dst[1] - src[1]) * f).coerceAtLeast(3f)
+                val dM = (src[2] + (dst[2] - src[2]) * f).coerceAtLeast(0f)
+                val cR = (src[3] + (dst[3] - src[3]) * f).coerceAtLeast(6f)
+                applyIslandGeometry(pH, pV, dM, cR)
+            }
+            start()
+        }
+
+        if (expanding) {
+            islandRoot.scaleX = 0.96f
+            islandRoot.scaleY = 1.04f
+            islandRoot.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(280L)
+                .setInterpolator(springInterpolator)
+                .start()
+        } else {
+            islandRoot.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(200L)
+                .setInterpolator(settleInterpolator)
+                .start()
+        }
+
+        // Crossfade islandText
+        if (target == IslandState.MINIMAL) {
+            islandText.animate()
+                .alpha(0f)
+                .translationX(-4f * dp)
+                .setDuration(120L)
+                .setInterpolator(settleInterpolator)
+                .withEndAction {
+                    if (epoch == transitionEpoch) {
+                        islandText.visibility = View.GONE
+                        islandText.translationX = 0f
+                    }
+                }
+                .start()
+        } else {
+            islandText.text = labelText
+            if (islandText.visibility != View.VISIBLE) {
+                islandText.visibility = View.VISIBLE
+                islandText.alpha = 0f
+                islandText.translationX = -6f * dp
+            }
+            islandText.animate()
+                .alpha(1f)
+                .translationX(0f)
+                .setStartDelay(50L)
+                .setDuration(190L)
+                .setInterpolator(settleInterpolator)
+                .start()
+        }
+
+        // Crossfade islandStepPill
+        if (target == IslandState.EXPANDED && stepText != null) {
+            islandStepPill.text = stepText
+            if (islandStepPill.visibility != View.VISIBLE) {
+                islandStepPill.visibility = View.VISIBLE
+                islandStepPill.alpha = 0f
+                islandStepPill.translationX = -6f * dp
+            }
+            islandStepPill.animate()
+                .alpha(1f)
+                .translationX(0f)
+                .setStartDelay(60L)
+                .setDuration(190L)
+                .setInterpolator(settleInterpolator)
+                .start()
+        } else if (islandStepPill.visibility == View.VISIBLE) {
+            islandStepPill.animate()
+                .alpha(0f)
+                .translationX(-4f * dp)
+                .setDuration(120L)
+                .setInterpolator(settleInterpolator)
+                .withEndAction {
+                    if (epoch == transitionEpoch) {
+                        islandStepPill.visibility = View.GONE
+                        islandStepPill.translationX = 0f
+                    }
+                }
+                .start()
+        }
     }
 
     private fun updateThumbPositionOnly() {
@@ -197,6 +467,9 @@ class ControlAnchorLayer(
             gravity = Gravity.TOP or if (thumbSide.equals("LEFT", ignoreCase = true)) Gravity.START else Gravity.END
             x = (6 * dp).toInt()
             y = (screenH * yRatio.coerceIn(0.18f, 0.82f)).toInt()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
 
     fun attachOrUpdate(
@@ -207,34 +480,38 @@ class ControlAnchorLayer(
         thumbSide: String = "RIGHT",
         thumbYRatio: Float = 0.65f
     ) {
-        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                attachOrUpdate(snapshot, topInsetPx, offsetXPx, offsetYPx, thumbSide, thumbYRatio)
+        val epoch = lifecycleEpoch.get()
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post {
+                if (epoch == lifecycleEpoch.get()) {
+                    attachOrUpdate(snapshot, topInsetPx, offsetXPx, offsetYPx, thumbSide, thumbYRatio)
+                }
             }
             return
         }
         lastThumbSide = thumbSide
         if (!draggingThumb) currentThumbYRatio = thumbYRatio
 
+        val p = OpenskyTokens.resolveOverlayPalette(context)
         val (dotColor, strokeColor) = when (snapshot.mode) {
-            OverlayMode.LISTENING -> OpenskyTokens.INT_ICE to 0x8866D7FF.toInt()
-            OverlayMode.THINKING, OverlayMode.ACTING -> 0xFF7C6BFF.toInt() to 0x887C6BFF.toInt()
-            OverlayMode.CLARIFY, OverlayMode.APPROVAL -> OpenskyTokens.INT_WARN to 0x99FFC861.toInt()
-            OverlayMode.HUMAN_YIELDED -> OpenskyTokens.INT_OK to 0x994FE0B0.toInt()
-            OverlayMode.IDLE -> OpenskyTokens.INT_SKY to 0x5566D7FF
+            OverlayMode.LISTENING -> p.accent to p.accent
+            OverlayMode.THINKING, OverlayMode.ACTING -> p.accent to p.islandStroke
+            OverlayMode.CLARIFY, OverlayMode.APPROVAL -> p.warn to p.warn
+            OverlayMode.HUMAN_YIELDED -> p.ok to p.ok
+            OverlayMode.IDLE -> p.textSecondary to p.islandStroke
         }
         if (lastIslandDotColor != dotColor) {
             lastIslandDotColor = dotColor
             islandDotDrawable.setColor(dotColor)
         }
-        (islandRoot.background as? GradientDrawable)?.setStroke((1 * dp).toInt().coerceAtLeast(1), strokeColor)
-        (thumbRoot.background as? GradientDrawable)?.setStroke((1 * dp).toInt().coerceAtLeast(1), strokeColor)
+        applyPalette(p, strokeColor)
 
         val isActiveMode = snapshot.mode == OverlayMode.LISTENING ||
             snapshot.mode == OverlayMode.THINKING ||
             snapshot.mode == OverlayMode.ACTING
         if (isActiveMode) {
-            if (pulseAnim == null) {
+            if (pulseAnim?.isRunning != true) {
+                pulseAnim?.cancel()
                 pulseAnim = ObjectAnimator.ofFloat(islandDot, View.ALPHA, 1f, 0.35f, 1f).apply {
                     duration = 1_100L
                     repeatCount = ValueAnimator.INFINITE
@@ -247,29 +524,20 @@ class ControlAnchorLayer(
             islandDot.alpha = 1f
         }
 
-        val shrinkToDot = snapshot.systemIslandPromoted &&
-            (snapshot.mode == OverlayMode.THINKING || snapshot.mode == OverlayMode.ACTING)
-        if (shrinkToDot) {
-            islandText.visibility = View.GONE
-            islandStepPill.visibility = View.GONE
-            islandRoot.setPadding((4 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt())
-        } else {
-            islandText.visibility = View.VISIBLE
-            islandRoot.setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
-            islandText.text = when {
-                snapshot.mode == OverlayMode.HUMAN_YIELDED -> "点击恢复"
-                snapshot.statusText.isNotBlank() -> snapshot.statusText.take(18)
-                else -> "Sora"
-            }
-            if ((snapshot.mode == OverlayMode.ACTING || snapshot.mode == OverlayMode.THINKING) &&
-                snapshot.stepIndex > 0 && snapshot.totalSteps > 0
-            ) {
-                islandStepPill.text = "${snapshot.stepIndex}/${snapshot.totalSteps}"
-                islandStepPill.visibility = View.VISIBLE
-            } else {
-                islandStepPill.visibility = View.GONE
-            }
+        val targetState = resolveIslandState(snapshot)
+        val labelText = when {
+            snapshot.mode == OverlayMode.HUMAN_YIELDED -> "点击恢复"
+            snapshot.statusText.isNotBlank() -> snapshot.statusText.take(18)
+            else -> "Sora"
         }
+        val stepText = if ((snapshot.mode == OverlayMode.ACTING || snapshot.mode == OverlayMode.THINKING) &&
+            snapshot.stepIndex > 0 && snapshot.totalSteps > 0
+        ) {
+            "${snapshot.stepIndex}/${snapshot.totalSteps}"
+        } else {
+            null
+        }
+        transitionIslandTo(targetState, labelText, stepText)
 
         val islandLp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -291,31 +559,23 @@ class ControlAnchorLayer(
         }
         host.attachOrUpdate(OverlayWindowHost.Layer.L2A_ISLAND, islandRoot, islandLp, preferA11yOverlay = false)
 
-        // Update L2B dual-action icons based on mode
+        // Update L2B dual-action vector icons & accessibility labels based on mode
         when (snapshot.mode) {
             OverlayMode.THINKING, OverlayMode.ACTING -> {
-                thumbPrimaryBtn.text = "⏸"
-                thumbPrimaryBtn.setTextColor(OpenskyTokens.INT_WARN)
-                thumbSecondaryBtn.text = "■"
-                thumbSecondaryBtn.setTextColor(OpenskyTokens.INT_STOP)
+                setThumbIcon(thumbPrimaryBtn, R.drawable.ic_sora_pause, p.warn, "暂停任务")
+                setThumbIcon(thumbSecondaryBtn, R.drawable.ic_sora_stop, p.stop, "停止任务")
             }
             OverlayMode.HUMAN_YIELDED -> {
-                thumbPrimaryBtn.text = "▶"
-                thumbPrimaryBtn.setTextColor(OpenskyTokens.INT_OK)
-                thumbSecondaryBtn.text = "✕"
-                thumbSecondaryBtn.setTextColor(OpenskyTokens.INT_TEXT_SECONDARY)
+                setThumbIcon(thumbPrimaryBtn, R.drawable.ic_sora_play, p.ok, "恢复任务")
+                setThumbIcon(thumbSecondaryBtn, R.drawable.ic_sora_close, p.textSecondary, "结束任务")
             }
             OverlayMode.LISTENING -> {
-                thumbPrimaryBtn.text = "⏹"
-                thumbPrimaryBtn.setTextColor(OpenskyTokens.INT_ICE)
-                thumbSecondaryBtn.text = "✕"
-                thumbSecondaryBtn.setTextColor(OpenskyTokens.INT_STOP)
+                setThumbIcon(thumbPrimaryBtn, R.drawable.ic_sora_stop, p.accent, "停止聆听")
+                setThumbIcon(thumbSecondaryBtn, R.drawable.ic_sora_close, p.stop, "取消语音")
             }
             else -> {
-                thumbPrimaryBtn.text = "🎙"
-                thumbPrimaryBtn.setTextColor(Color.WHITE)
-                thumbSecondaryBtn.text = "⌨"
-                thumbSecondaryBtn.setTextColor(OpenskyTokens.INT_ICE)
+                setThumbIcon(thumbPrimaryBtn, R.drawable.ic_sora_mic, p.textPrimary, "语音输入")
+                setThumbIcon(thumbSecondaryBtn, R.drawable.ic_sora_keyboard, p.textSecondary, "文本输入")
             }
         }
 
@@ -329,12 +589,23 @@ class ControlAnchorLayer(
     }
 
     fun removeAll() {
-        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-            android.os.Handler(android.os.Looper.getMainLooper()).post { removeAll() }
+        lifecycleEpoch.incrementAndGet()
+        mainHandler.removeCallbacksAndMessages(null)
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { removeAllImmediate() }
             return
         }
+        removeAllImmediate()
+    }
+
+    private fun removeAllImmediate() {
+        pendingOutsideTouchRunnable?.let { islandRoot.removeCallbacks(it) }
+        pendingOutsideTouchRunnable = null
+        cancelIslandAnimations(resetScale = true)
+        currentIslandState = null
         pulseAnim?.cancel()
         pulseAnim = null
+        islandDot.alpha = 1f
         host.removeLayer(OverlayWindowHost.Layer.L2A_ISLAND)
         host.removeLayer(OverlayWindowHost.Layer.L2B_THUMB)
     }

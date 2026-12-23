@@ -31,7 +31,7 @@ fun DiagnosticSheet(onDismiss: () -> Unit) {
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = OpenskyTokens.SurfaceTop
+        containerColor = LocalSoraPalette.current.surface
     ) {
         Column(
             modifier = Modifier
@@ -44,15 +44,15 @@ fun DiagnosticSheet(onDismiss: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("诊断", color = OpenskyTokens.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                StatusPillBadge(snap.activeBackend, OpenskyTokens.Ok)
+                Text("诊断", color = LocalSoraPalette.current.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                StatusPillBadge(snap.activeBackend, LocalSoraPalette.current.ok)
             }
-            DiagnosticRow("ASR 首字", snap.asrTtftMs?.let { "${it} ms" } ?: "—")
-            DiagnosticRow("音频 / VAD", "${snap.aecProfile} · ${snap.vadEngineName}")
-            DiagnosticRow("VLM 耗时", snap.vlmLatencyMs?.let { "${it} ms" } ?: "—")
-            DiagnosticRow("KV 命中", "${snap.cacheHitRatePercent}% (${snap.cachedTokens}/${snap.promptTokens})")
-            DiagnosticRow("截屏通道", snap.captureChannel)
-            DiagnosticRow("让权耗时", snap.avgYieldMs?.let { "${it} ms (${snap.yieldCount})" } ?: "—")
+            DiagnosticRow("语音识别延迟", snap.asrTtftMs?.let { "${it} ms" } ?: "—")
+            DiagnosticRow("音频 / 人声检测", "${snap.aecProfile} · ${snap.vadEngineName}")
+            DiagnosticRow("视觉理解耗时", snap.vlmLatencyMs?.let { "${it} ms" } ?: "—")
+            DiagnosticRow("缓存命中率", "${snap.cacheHitRatePercent}% (${snap.cachedTokens}/${snap.promptTokens})")
+            DiagnosticRow("屏幕获取方式", snap.captureChannel)
+            DiagnosticRow("暂停响应耗时", snap.avgYieldMs?.let { "${it} ms (${snap.yieldCount})" } ?: "—")
             DiagnosticRow("最近结果", snap.lastPlanOutcome)
             Spacer(Modifier.height(16.dp))
         }
@@ -65,12 +65,12 @@ private fun DiagnosticRow(label: String, value: String) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(OpenskyTokens.Well)
+            .background(LocalSoraPalette.current.well)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = OpenskyTokens.TextSecondary, fontSize = 13.sp)
-        Text(value, color = OpenskyTokens.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace)
+        Text(label, color = LocalSoraPalette.current.textSecondary, fontSize = 13.sp)
+        Text(value, color = LocalSoraPalette.current.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace)
     }
 }

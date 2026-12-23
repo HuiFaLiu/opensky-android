@@ -1,35 +1,49 @@
 package app.opensky.android.overlay
 
 import android.content.Context
-import android.graphics.Color
+import android.content.res.ColorStateList
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.Spannable
 import android.text.SpannableStringBuilder
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.annotation.DrawableRes
+import androidx.core.widget.ImageViewCompat
+import app.opensky.android.R
 import app.opensky.android.StepBadgeState
 import app.opensky.android.ui.OpenskyTokens
+import app.opensky.android.ui.OverlayPalette
 import app.opensky.core.HumanPriorityArbiter
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Layer 3 (L3) Glassmorphic Mutually-Exclusive Bottom Sheet Layer (v3.0 polished).
+ * Layer 3 (L3) Minimalist Adaptive Mutually-Exclusive Bottom Sheet Layer (v3.6.0).
  *
- * - Zero stock gray Android Buttons: all actions use gradient / tinted glass pill controls.
- * - Preserves `EditText` instance & typed draft across `uiState` updates in keyboard mode.
- * - Strictly vertical 2-zone VoiceInput layout (dual-color live subtitle above, CompactVoiceWaveView below).
- * - Proper horizontal margin (`min(screenW - 24dp, 440dp)`) and bottom gesture-bar clearance.
+ * - Unified zero-layout-jump Voice/Keyboard capsule: fixed 64dp `contentSlot` smoothly crossfades
+ *   rolling dual-color captions and the keyboard `EditText` while keeping `controlBar` pixel-stable.
+ * - 100% crisp VectorDrawable `ImageView` icons (zero emoji glyphs).
+ * - Adaptive Light/Dark `OverlayPalette` matching system theme.
+ * - Hardened HyperOS / MIUI IME focus, Back-key handling, WindowInsets clearance, and teardown safety.
  */
 class InteractiveSheetLayer(
     private val context: Context,
@@ -44,12 +58,36 @@ class InteractiveSheetLayer(
     private val onFollowUpVoice: () -> Unit = {}
 ) {
     private val dp = context.resources.displayMetrics.density
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val lifecycleEpoch = AtomicInteger(0)
+    private val easeOut = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+
     private val waveView = CompactVoiceWaveView(context)
+    private var currentPalette: OverlayPalette = OpenskyTokens.resolveOverlayPalette(context)
     private var lastRenderedSheetType: String = ""
+    private var lastKeyboardMode: Boolean = false
     private var lastSpeculativeLabel: String? = null
-    private var keyboardEditText: EditText? = null
+    private var isKeyboardFocusActive: Boolean = false
+
+    // Persistent unified Voice/Keyboard capsule views (zero layout jump on mode toggle)
+    private var voiceCapsuleRoot: LinearLayout? = null
+    private var speculativeSlot: FrameLayout? = null
+    private var voiceScroller: ScrollView? = null
     private var voiceSubtitleView: TextView? = null
+    private var keyboardInputRow: LinearLayout? = null
+    private var keyboardEditText: EditText? = null
+    private var modeToggleBtn: ImageView? = null
     private var voiceBadgeView: TextView? = null
+    private var closeIconBtn: ImageView? = null
+    private var sendIconBtn: ImageView? = null
+
+    private val rootBgDrawable = GradientDrawable(
+        GradientDrawable.Orientation.TOP_BOTTOM,
+        intArrayOf(currentPalette.sheetBgTop, currentPalette.sheetBgBottom)
+    ).apply {
+        cornerRadius = 24f * dp
+        setStroke((0.5f * dp).toInt().coerceAtLeast(1), currentPalette.sheetStroke)
+    }
 
     private val rootContainer = object : LinearLayout(context) {
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -58,99 +96,164 @@ class InteractiveSheetLayer(
             }
             return super.dispatchTouchEvent(ev)
         }
+
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            if (isKeyboardFocusActive && event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                onDismissSheet()
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+
+        override fun onDetachedFromWindow() {
+            cancelVoiceAnimations()
+            waveView.stopWave()
+            super.onDetachedFromWindow()
+        }
     }.apply {
         orientation = LinearLayout.VERTICAL
         elevation = 14f * dp
         setPadding((16 * dp).toInt(), (14 * dp).toInt(), (16 * dp).toInt(), (14 * dp).toInt())
-        background = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(0xF5192B52.toInt(), 0xFA0C152B.toInt())
-        ).apply {
-            cornerRadius = 24f * dp
-            setStroke((1 * dp).toInt().coerceAtLeast(1), 0x4D66D7FF)
-        }
+        background = rootBgDrawable
     }
 
     fun updateAmplitude(normAmp: Float) {
         waveView.setLiveAmplitude(normAmp)
     }
 
+    private fun cancelVoiceAnimations() {
+        voiceScroller?.animate()?.cancel()
+        keyboardInputRow?.animate()?.cancel()
+        waveView.animate().cancel()
+        speculativeSlot?.animate()?.cancel()
+    }
+
+    private fun hideImeSafely(edit: EditText?) {
+        if (edit == null) return
+        edit.clearFocus()
+        val token = edit.windowToken ?: return
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(token, 0)
+    }
+
+    private fun clearVoiceCapsuleRefs() {
+        cancelVoiceAnimations()
+        voiceCapsuleRoot = null
+        speculativeSlot = null
+        voiceScroller = null
+        voiceSubtitleView = null
+        keyboardInputRow = null
+        keyboardEditText = null
+        modeToggleBtn = null
+        voiceBadgeView = null
+        closeIconBtn = null
+        sendIconBtn = null
+        lastKeyboardMode = false
+        lastSpeculativeLabel = null
+    }
+
+    private fun applyRootPalette(p: OverlayPalette) {
+        currentPalette = p
+        rootBgDrawable.colors = intArrayOf(p.sheetBgTop, p.sheetBgBottom)
+        rootBgDrawable.setStroke((0.5f * dp).toInt().coerceAtLeast(1), p.sheetStroke)
+    }
+
     fun render(sheet: SheetContent) {
-        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-            android.os.Handler(android.os.Looper.getMainLooper()).post { render(sheet) }
+        val epoch = lifecycleEpoch.get()
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post {
+                if (epoch == lifecycleEpoch.get()) render(sheet)
+            }
             return
         }
+
         if (sheet is SheetContent.None) {
-            keyboardEditText?.let { edit ->
-                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                imm?.hideSoftInputFromWindow(edit.windowToken, 0)
-            }
+            lifecycleEpoch.incrementAndGet()
+            mainHandler.removeCallbacksAndMessages(null)
+            hideImeSafely(keyboardEditText)
+            isKeyboardFocusActive = false
             waveView.stopWave()
             lastRenderedSheetType = ""
-            keyboardEditText = null
-            voiceSubtitleView = null
-            voiceBadgeView = null
+            rootContainer.minimumHeight = 0
+            clearVoiceCapsuleRefs()
             host.removeLayer(OverlayWindowHost.Layer.L3_SHEET)
             return
         }
 
-        // Fast incremental updates so keyboard drafts and voice waveforms never flicker or reset
-        if (sheet is SheetContent.VoiceInput && sheet.keyboardMode && lastRenderedSheetType == "VOICE_KB" && keyboardEditText != null) {
-            return
+        val p = OpenskyTokens.resolveOverlayPalette(context)
+        val paletteChanged = p.isDark != currentPalette.isDark
+        applyRootPalette(p)
+
+        // Guard against stale cache if host tore down L3 externally (e.g. security barrier)
+        if (!host.isAttached(OverlayWindowHost.Layer.L3_SHEET) || paletteChanged) {
+            lastRenderedSheetType = ""
+            clearVoiceCapsuleRefs()
         }
-        if (sheet is SheetContent.VoiceInput && !sheet.keyboardMode && lastRenderedSheetType == "VOICE_MIC" &&
-            voiceSubtitleView != null && sheet.speculativeLabel == lastSpeculativeLabel
-        ) {
-            voiceSubtitleView?.text = buildDualColorSubtitle(sheet.stableText, sheet.tentativeText)
-            voiceBadgeView?.text = sheet.transportBadge.ifBlank { "WSS" }
+
+        // Fast incremental path for unified Voice/Keyboard capsule (zero view-tree rebuild & zero jump)
+        if (sheet is SheetContent.VoiceInput && lastRenderedSheetType == "VOICE_UNIFIED" && voiceCapsuleRoot != null) {
+            val modeChanged = sheet.keyboardMode != lastKeyboardMode
+            updateUnifiedVoiceCapsule(sheet, p, animateModeToggle = modeChanged)
+            if (modeChanged) {
+                isKeyboardFocusActive = sheet.keyboardMode
+                updateWindowParamsAndIme(needsKeyboardFocus = sheet.keyboardMode)
+            }
             return
-        }
-        if (sheet is SheetContent.VoiceInput) {
-            lastSpeculativeLabel = sheet.speculativeLabel
-        } else {
-            lastSpeculativeLabel = null
         }
 
         rootContainer.removeAllViews()
+        clearVoiceCapsuleRefs()
         var needsKeyboardFocus = false
 
         when (sheet) {
             is SheetContent.VoiceInput -> {
                 needsKeyboardFocus = sheet.keyboardMode
-                lastRenderedSheetType = if (sheet.keyboardMode) "VOICE_KB" else "VOICE_MIC"
-                if (!sheet.keyboardMode) waveView.startWave() else waveView.stopWave()
-                renderVoiceInputSheet(sheet)
+                lastRenderedSheetType = "VOICE_UNIFIED"
+                rootContainer.minimumHeight = (136 * dp).toInt()
+                buildUnifiedVoiceCapsule(sheet, p)
             }
             is SheetContent.Clarify -> {
                 lastRenderedSheetType = "CLARIFY"
+                rootContainer.minimumHeight = 0
                 waveView.stopWave()
-                renderClarifySheet(sheet)
+                renderClarifySheet(sheet, p)
             }
             is SheetContent.Approval -> {
                 lastRenderedSheetType = "APPROVAL"
+                rootContainer.minimumHeight = 0
                 waveView.stopWave()
-                renderApprovalSheet(sheet)
+                renderApprovalSheet(sheet, p)
             }
             is SheetContent.TimelineDrawer -> {
                 lastRenderedSheetType = "TIMELINE"
+                rootContainer.minimumHeight = 0
                 waveView.stopWave()
-                renderTimelineSheet(sheet)
+                renderTimelineSheet(sheet, p)
             }
             is SheetContent.CompletionToast -> {
                 lastRenderedSheetType = "COMPLETE"
+                rootContainer.minimumHeight = 0
                 waveView.stopWave()
-                renderCompletionSheet(sheet)
+                renderCompletionSheet(sheet, p)
             }
             SheetContent.None -> Unit
         }
 
+        isKeyboardFocusActive = needsKeyboardFocus
+        updateWindowParamsAndIme(needsKeyboardFocus)
+    }
+
+    private fun updateWindowParamsAndIme(needsKeyboardFocus: Boolean) {
+        if (!needsKeyboardFocus) {
+            hideImeSafely(keyboardEditText)
+        }
         val flags = if (needsKeyboardFocus) {
-            // CRITICAL: Omit FLAG_LAYOUT_IN_SCREEN when IME is open so WindowManager shifts
-            // the overlay cleanly ABOVE the soft keyboard instead of pinning it behind the IME!
+            // Omit FLAG_LAYOUT_IN_SCREEN when IME is open so WindowManager lifts L3 above the keyboard
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
         } else {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
@@ -168,12 +271,14 @@ class InteractiveSheetLayer(
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             y = if (needsKeyboardFocus) (10 * dp).toInt() else navBarH + (14 * dp).toInt()
-            if (needsKeyboardFocus) {
-                softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+            softInputMode = if (needsKeyboardFocus) {
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                     WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+            } else {
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
             }
         }
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (needsKeyboardFocus) {
                 rootContainer.setOnApplyWindowInsetsListener { v, insets ->
                     val imeBottom = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
@@ -191,146 +296,266 @@ class InteractiveSheetLayer(
         host.attachOrUpdate(OverlayWindowHost.Layer.L3_SHEET, rootContainer, lp, preferA11yOverlay = false)
 
         if (needsKeyboardFocus) {
-            val edit = keyboardEditText
-            edit?.post {
-                if (lastRenderedSheetType == "VOICE_KB" && keyboardEditText === edit && edit.isAttachedToWindow) {
+            val edit = keyboardEditText ?: return
+            val focusEpoch = lifecycleEpoch.get()
+            val showImeTask = Runnable {
+                if (focusEpoch == lifecycleEpoch.get() && lastRenderedSheetType == "VOICE_UNIFIED" &&
+                    lastKeyboardMode && keyboardEditText === edit && edit.isAttachedToWindow
+                ) {
                     edit.requestFocus()
                     val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                     imm?.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
                 }
             }
+            edit.post(showImeTask)
+            // HyperOS / MIUI sometimes drops first-frame showSoftInput before window focus settles
+            mainHandler.postDelayed(showImeTask, 90L)
         }
     }
 
-    private fun renderVoiceInputSheet(sheet: SheetContent.VoiceInput) {
-        if (!sheet.speculativeLabel.isNullOrBlank()) {
-            val undoPill = makeChip("⚡ 已预启动 ${sheet.speculativeLabel} · 撤销", OpenskyTokens.INT_ICE, 0x2966D7FF) {
-                onUndoSpeculative()
-            }
-            rootContainer.addView(undoPill, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = (8 * dp).toInt() })
+    private fun buildUnifiedVoiceCapsule(sheet: SheetContent.VoiceInput, p: OverlayPalette) {
+        val capsule = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            minimumHeight = (108 * dp).toInt()
         }
 
-        if (sheet.keyboardMode) {
-            val inputRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding((10 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt())
-                background = GradientDrawable().apply {
-                    cornerRadius = 18f * dp
-                    setColor(OpenskyTokens.INT_WELL)
-                    setStroke((1 * dp).toInt().coerceAtLeast(1), 0x33FFFFFF)
-                }
-            }
-            val edit = EditText(context).apply {
-                hint = "输入给浮光的指令，例如「打开设置」"
-                setTextColor(Color.WHITE)
-                setHintTextColor(OpenskyTokens.INT_TEXT_HINT)
-                textSize = 14.5f
-                background = null
-                setPadding((4 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt(), (6 * dp).toInt())
-                imeOptions = EditorInfo.IME_ACTION_SEND
-                setSingleLine(true)
-                setOnEditorActionListener { v, actionId, _ ->
-                    if (actionId == EditorInfo.IME_ACTION_SEND) {
-                        val txt = v.text?.toString()?.trim().orEmpty()
-                        if (txt.isNotEmpty()) {
-                            v.setText("")
-                            onSubmitText(txt)
-                        }
-                        true
-                    } else false
-                }
-            }
-            keyboardEditText = edit
+        // Optional speculative pre-launch undo banner
+        val specSlot = FrameLayout(context).apply {
+            visibility = View.GONE
+        }
+        speculativeSlot = specSlot
+        capsule.addView(specSlot, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = (8 * dp).toInt() })
 
-            val sendBtn = TextView(context).apply {
-                text = "↑"
-                setTextColor(Color.WHITE)
-                textSize = 16f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                background = GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    intArrayOf(OpenskyTokens.INT_SKY, OpenskyTokens.INT_ACCENT)
-                ).apply { cornerRadius = 99f * dp }
-                setOnClickListener {
-                    val txt = edit.text?.toString()?.trim().orEmpty()
+        // Fixed-height 64dp contentSlot prevents any vertical jump between Voice & Keyboard modes
+        val contentSlot = FrameLayout(context)
+
+        val subtitleTv = TextView(context).apply {
+            textSize = 15.5f
+            setLineSpacing(3f * dp, 1f)
+            maxLines = 3
+        }
+        voiceSubtitleView = subtitleTv
+        val scroller = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            addView(subtitleTv, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        voiceScroller = scroller
+
+        val inputRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((12 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 18f * dp
+                setColor(p.inputWellBg)
+                setStroke((0.5f * dp).toInt().coerceAtLeast(1), p.inputWellStroke)
+            }
+        }
+        val edit = EditText(context).apply {
+            hint = "输入给 Sora 的指令，例如「打开设置」"
+            setTextColor(p.textPrimary)
+            setHintTextColor(p.textHint)
+            textSize = 14.5f
+            background = null
+            setPadding((4 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt(), (6 * dp).toInt())
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setSingleLine(true)
+            setOnEditorActionListener { v, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    val txt = v.text?.toString()?.trim().orEmpty()
                     if (txt.isNotEmpty()) {
-                        edit.setText("")
+                        v.setText("")
                         onSubmitText(txt)
                     }
+                    true
+                } else false
+            }
+        }
+        keyboardEditText = edit
+
+        val sendBtn = makeVectorIconPill(
+            iconRes = R.drawable.ic_sora_arrow_up,
+            tintColor = p.onAccent,
+            bgColor = p.accent,
+            contentDesc = "发送指令"
+        ) {
+            val txt = edit.text?.toString()?.trim().orEmpty()
+            if (txt.isNotEmpty()) {
+                edit.setText("")
+                onSubmitText(txt)
+            }
+        }
+        sendIconBtn = sendBtn
+        inputRow.addView(edit, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        inputRow.addView(sendBtn, LinearLayout.LayoutParams((36 * dp).toInt(), (36 * dp).toInt()))
+        keyboardInputRow = inputRow
+
+        contentSlot.addView(scroller, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        contentSlot.addView(inputRow, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER_VERTICAL
+        ))
+        capsule.addView(contentSlot, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            (64 * dp).toInt()
+        ))
+
+        // Pixel-stable controlBar: [modeToggle] + [waveSlot] + [badge] + [close]
+        val controlBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, (8 * dp).toInt(), 0, 0)
+        }
+        val toggleBtn = makeVectorIconPill(
+            iconRes = if (sheet.keyboardMode) R.drawable.ic_sora_mic else R.drawable.ic_sora_keyboard,
+            tintColor = p.textPrimary,
+            bgColor = p.iconPillBg,
+            contentDesc = if (sheet.keyboardMode) "切换语音输入" else "切换键盘输入"
+        ) { onToggleKeyboard(!lastKeyboardMode) }
+        modeToggleBtn = toggleBtn
+
+        val waveSlot = FrameLayout(context)
+        (waveView.parent as? ViewGroup)?.removeView(waveView)
+        waveSlot.addView(waveView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            (32 * dp).toInt(),
+            Gravity.CENTER_VERTICAL
+        ))
+
+        val badgeTv = TextView(context).apply {
+            visibility = View.GONE
+            textSize = 10.5f
+            setTextColor(p.textSecondary)
+        }
+        voiceBadgeView = badgeTv
+
+        val closeBtn = makeVectorIconPill(
+            iconRes = R.drawable.ic_sora_close,
+            tintColor = p.stop,
+            bgColor = p.stopSoftBg,
+            contentDesc = "收起面板"
+        ) { onDismissSheet() }
+        closeIconBtn = closeBtn
+
+        controlBar.addView(toggleBtn, LinearLayout.LayoutParams((36 * dp).toInt(), (34 * dp).toInt()))
+        controlBar.addView(waveSlot, LinearLayout.LayoutParams(0, (32 * dp).toInt(), 1f).apply {
+            marginStart = (8 * dp).toInt()
+            marginEnd = (8 * dp).toInt()
+        })
+        controlBar.addView(badgeTv)
+        controlBar.addView(closeBtn, LinearLayout.LayoutParams((36 * dp).toInt(), (34 * dp).toInt()).apply {
+            marginStart = (8 * dp).toInt()
+        })
+        capsule.addView(controlBar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            (42 * dp).toInt()
+        ))
+
+        voiceCapsuleRoot = capsule
+        rootContainer.addView(capsule, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        updateUnifiedVoiceCapsule(sheet, p, animateModeToggle = false)
+    }
+
+    private fun updateUnifiedVoiceCapsule(
+        sheet: SheetContent.VoiceInput,
+        p: OverlayPalette,
+        animateModeToggle: Boolean
+    ) {
+        lastKeyboardMode = sheet.keyboardMode
+        if (sheet.speculativeLabel != lastSpeculativeLabel) {
+            lastSpeculativeLabel = sheet.speculativeLabel
+            val slot = speculativeSlot
+            if (slot != null) {
+                slot.removeAllViews()
+                if (!sheet.speculativeLabel.isNullOrBlank()) {
+                    val undoChip = makeVectorChip(
+                        iconRes = R.drawable.ic_sora_bolt,
+                        text = "已预启动 ${sheet.speculativeLabel} · 撤销",
+                        tintAndTextColor = p.accent,
+                        bgColor = p.accentSoftBg,
+                        strokeColor = p.chipStroke
+                    ) { onUndoSpeculative() }
+                    slot.addView(undoChip, FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT
+                    ))
+                    slot.visibility = View.VISIBLE
+                } else {
+                    slot.visibility = View.GONE
                 }
             }
-            inputRow.addView(edit, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            inputRow.addView(sendBtn, LinearLayout.LayoutParams((36 * dp).toInt(), (36 * dp).toInt()))
-            rootContainer.addView(inputRow, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
+        }
 
-            val footer = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, (10 * dp).toInt(), 0, 0)
-            }
-            val micSwitch = makeChip("语音", OpenskyTokens.INT_ICE, 0x1AFFFFFF) { onToggleKeyboard(false) }
-            val spacer = View(context)
-            val closeBtn = makeChip("收起", OpenskyTokens.INT_TEXT_SECONDARY, 0x1AFFFFFF) { onDismissSheet() }
-            footer.addView(micSwitch)
-            footer.addView(spacer, LinearLayout.LayoutParams(0, 1, 1f))
-            footer.addView(closeBtn)
-            rootContainer.addView(footer)
+        if (!sheet.keyboardMode) {
+            voiceSubtitleView?.text = buildDualColorSubtitle(sheet.stableText, sheet.tentativeText, p)
+            voiceScroller?.post { voiceScroller?.fullScroll(View.FOCUS_DOWN) }
+            voiceBadgeView?.text = sheet.transportBadge.ifBlank { "WSS" }
+            waveView.startWave()
         } else {
-            val subtitleTv = TextView(context).apply {
-                textSize = 15.5f
-                setLineSpacing(3f * dp, 1f)
-                maxLines = 3
-                text = buildDualColorSubtitle(sheet.stableText, sheet.tentativeText)
-            }
-            voiceSubtitleView = subtitleTv
-            val scroller = ScrollView(context).apply {
-                addView(subtitleTv)
-            }
-            rootContainer.addView(
-                scroller,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (64 * dp).toInt())
-            )
+            waveView.stopWave()
+        }
 
-            // Zone B (Bottom): [⌨] + CompactVoiceWaveView + latency badge pill + [✕]
-            val bottomRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, (10 * dp).toInt(), 0, 0)
-            }
-            val kbBtn = makeIconPill("⌨", Color.WHITE, 0x24FFFFFF) { onToggleKeyboard(true) }
-            val badgeTv = TextView(context).apply {
-                visibility = View.GONE
-            }
-            voiceBadgeView = badgeTv
-            val closeBtn = makeIconPill("✕", OpenskyTokens.INT_STOP, 0x29FF8D85) { onDismissSheet() }
+        modeToggleBtn?.apply {
+            setImageResource(if (sheet.keyboardMode) R.drawable.ic_sora_mic else R.drawable.ic_sora_keyboard)
+            contentDescription = if (sheet.keyboardMode) "切换语音输入" else "切换键盘输入"
+        }
 
-            (waveView.parent as? LinearLayout)?.removeView(waveView)
-            bottomRow.addView(kbBtn, LinearLayout.LayoutParams((36 * dp).toInt(), (34 * dp).toInt()))
-            bottomRow.addView(waveView, LinearLayout.LayoutParams(0, (32 * dp).toInt(), 1f).apply {
-                marginStart = (8 * dp).toInt()
-                marginEnd = (8 * dp).toInt()
-            })
-            bottomRow.addView(badgeTv)
-            bottomRow.addView(closeBtn, LinearLayout.LayoutParams((36 * dp).toInt(), (34 * dp).toInt()).apply {
-                marginStart = (8 * dp).toInt()
-            })
-            rootContainer.addView(bottomRow)
+        val scroller = voiceScroller ?: return
+        val kbRow = keyboardInputRow ?: return
+        cancelVoiceAnimations()
+
+        if (!animateModeToggle) {
+            scroller.visibility = if (sheet.keyboardMode) View.INVISIBLE else View.VISIBLE
+            scroller.alpha = if (sheet.keyboardMode) 0f else 1f
+            scroller.translationY = 0f
+            kbRow.visibility = if (sheet.keyboardMode) View.VISIBLE else View.INVISIBLE
+            kbRow.alpha = if (sheet.keyboardMode) 1f else 0f
+            kbRow.translationY = 0f
+            waveView.alpha = if (sheet.keyboardMode) 0f else 1f
+            return
+        }
+
+        val shift = 6f * dp
+        if (sheet.keyboardMode) {
+            kbRow.visibility = View.VISIBLE
+            kbRow.alpha = 0f
+            kbRow.translationY = shift
+            kbRow.animate().alpha(1f).translationY(0f).setDuration(180L).setInterpolator(easeOut).start()
+            scroller.animate().alpha(0f).translationY(-shift).setDuration(150L).setInterpolator(easeOut)
+                .withEndAction { if (lastKeyboardMode) scroller.visibility = View.INVISIBLE }
+                .start()
+            waveView.animate().alpha(0f).setDuration(150L).setInterpolator(easeOut).start()
+        } else {
+            scroller.visibility = View.VISIBLE
+            scroller.alpha = 0f
+            scroller.translationY = -shift
+            scroller.animate().alpha(1f).translationY(0f).setDuration(180L).setInterpolator(easeOut).start()
+            kbRow.animate().alpha(0f).translationY(shift).setDuration(150L).setInterpolator(easeOut)
+                .withEndAction { if (!lastKeyboardMode) kbRow.visibility = View.INVISIBLE }
+                .start()
+            waveView.animate().alpha(1f).setDuration(180L).setInterpolator(easeOut).start()
         }
     }
 
-    private fun renderClarifySheet(sheet: SheetContent.Clarify) {
-        val badge = makeBadge("需要补充", OpenskyTokens.INT_WARN, 0x24FFD60A)
+    private fun renderClarifySheet(sheet: SheetContent.Clarify, p: OverlayPalette) {
+        val badge = makeBadge("需要补充", p.warn, p.warnSoftBg)
         val q = TextView(context).apply {
             text = sheet.question
-            setTextColor(Color.WHITE)
+            setTextColor(p.textPrimary)
             textSize = 15f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setPadding(0, (10 * dp).toInt(), 0, (12 * dp).toInt())
@@ -341,39 +566,40 @@ class InteractiveSheetLayer(
             val pill = makeActionPill(
                 text = opt,
                 primary = idx == 0,
-                danger = false
+                danger = false,
+                p = p
             ) { onClarifySubmit(opt) }
             rootContainer.addView(pill, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 (42 * dp).toInt()
             ).apply { bottomMargin = (8 * dp).toInt() })
         }
-        val cancelPill = makeActionPill("取消任务", primary = false, danger = false) { onClarifySubmit(null) }
+        val cancelPill = makeActionPill("取消任务", primary = false, danger = false, p = p) { onClarifySubmit(null) }
         rootContainer.addView(cancelPill, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             (40 * dp).toInt()
         ))
     }
 
-    private fun renderApprovalSheet(sheet: SheetContent.Approval) {
+    private fun renderApprovalSheet(sheet: SheetContent.Approval, p: OverlayPalette) {
         val warnText = if (sheet.requireManualTap) "高危确认" else "操作确认"
-        val badge = makeBadge(warnText, OpenskyTokens.INT_STOP, 0x2EFF8D85)
+        val badge = makeBadge(warnText, p.stop, p.stopSoftBg)
         val titleTv = TextView(context).apply {
             text = sheet.title
-            setTextColor(Color.WHITE)
+            setTextColor(p.textPrimary)
             textSize = 15.5f
             typeface = Typeface.DEFAULT_BOLD
             setPadding(0, (10 * dp).toInt(), 0, (4 * dp).toInt())
         }
         val detailTv = TextView(context).apply {
             text = sheet.detail
-            setTextColor(OpenskyTokens.INT_TEXT_SECONDARY)
+            setTextColor(p.textSecondary)
             textSize = 13.5f
             setPadding(0, 0, 0, (14 * dp).toInt())
         }
         val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        val deny = makeActionPill("拒绝", primary = false, danger = false) { onApprovalDecide(false) }
-        val allow = makeActionPill("确认执行", primary = true, danger = sheet.requireManualTap) { onApprovalDecide(true) }
+        val deny = makeActionPill("拒绝", primary = false, danger = false, p = p) { onApprovalDecide(false) }
+        val allow = makeActionPill("确认执行", primary = true, danger = sheet.requireManualTap, p = p) { onApprovalDecide(true) }
         row.addView(deny, LinearLayout.LayoutParams(0, (42 * dp).toInt(), 1f).apply { marginEnd = (10 * dp).toInt() })
         row.addView(allow, LinearLayout.LayoutParams(0, (42 * dp).toInt(), 1f))
         rootContainer.addView(badge)
@@ -382,52 +608,55 @@ class InteractiveSheetLayer(
         rootContainer.addView(row)
     }
 
-    private fun renderTimelineSheet(sheet: SheetContent.TimelineDrawer) {
-        val header = makeBadge("执行进度 ${sheet.currentStep}/${sheet.totalSteps}", OpenskyTokens.INT_ICE, 0x2666D7FF)
+    private fun renderTimelineSheet(sheet: SheetContent.TimelineDrawer, p: OverlayPalette) {
+        val header = makeBadge("执行进度 ${sheet.currentStep}/${sheet.totalSteps}", p.accent, p.accentSoftBg)
         rootContainer.addView(header)
         sheet.steps.takeLast(5).forEach { pill ->
-            val prefix = when (pill.state) {
-                StepBadgeState.DONE -> "✓"
-                StepBadgeState.RUNNING -> "◌"
-                StepBadgeState.BLOCKED -> "⏸"
-                StepBadgeState.ERROR -> "!"
+            val (iconRes, color) = when (pill.state) {
+                StepBadgeState.DONE -> R.drawable.ic_sora_check to p.ok
+                StepBadgeState.RUNNING -> R.drawable.ic_sora_loader to p.accent
+                StepBadgeState.BLOCKED -> R.drawable.ic_sora_pause to p.warn
+                StepBadgeState.ERROR -> R.drawable.ic_sora_alert_circle to p.stop
             }
-            val color = when (pill.state) {
-                StepBadgeState.DONE -> OpenskyTokens.INT_OK
-                StepBadgeState.RUNNING -> OpenskyTokens.INT_ICE
-                StepBadgeState.BLOCKED -> OpenskyTokens.INT_WARN
-                StepBadgeState.ERROR -> OpenskyTokens.INT_STOP
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, (7 * dp).toInt(), 0, 0)
+            }
+            val icon = ImageView(context).apply {
+                setImageResource(iconRes)
+                ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(color))
+                scaleType = ImageView.ScaleType.FIT_CENTER
             }
             val tv = TextView(context).apply {
-                text = "$prefix  ${pill.label}"
+                text = pill.label
                 setTextColor(color)
                 textSize = 13.5f
-                setPadding(0, (6 * dp).toInt(), 0, 0)
             }
-            rootContainer.addView(tv)
+            row.addView(icon, LinearLayout.LayoutParams((14 * dp).toInt(), (14 * dp).toInt()).apply {
+                marginEnd = (8 * dp).toInt()
+            })
+            row.addView(tv)
+            rootContainer.addView(row)
         }
     }
 
-    private fun renderCompletionSheet(sheet: SheetContent.CompletionToast) {
+    private fun renderCompletionSheet(sheet: SheetContent.CompletionToast, p: OverlayPalette) {
         val card = sheet.card
         val topRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val accent = if (card.isError) OpenskyTokens.INT_STOP else OpenskyTokens.INT_OK
-        val badgeBg = if (card.isError) 0x29FF8D85 else 0x264FE0B0
+        val accent = if (card.isError) p.stop else p.ok
+        val badgeBg = if (card.isError) p.stopSoftBg else p.okSoftBg
         val titleTv = TextView(context).apply {
             text = card.title
-            setTextColor(Color.WHITE)
+            setTextColor(p.textPrimary)
             textSize = 15.5f
             typeface = Typeface.DEFAULT_BOLD
         }
         val latencySuffix = card.latencyMs?.takeIf { it > 0 }?.let { " · ${"%.1f".format(it / 1000f)}s" }.orEmpty()
-        val routePill = makeBadge(
-            card.routeBadge + latencySuffix,
-            accent,
-            badgeBg
-        )
+        val routePill = makeBadge(card.routeBadge + latencySuffix, accent, badgeBg)
         topRow.addView(titleTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         topRow.addView(routePill)
         rootContainer.addView(topRow)
@@ -440,10 +669,10 @@ class InteractiveSheetLayer(
             val traceRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
             card.traces.takeLast(5).forEach { pill ->
                 val isErr = pill.state == StepBadgeState.ERROR
-                val c = if (isErr) OpenskyTokens.INT_STOP else OpenskyTokens.INT_ICE
-                val bg = if (isErr) 0x26FF8D85 else 0x1F66D7FF
-                val prefix = if (isErr) "✕ " else "✓ "
-                val chip = makeChip("$prefix${pill.label.take(16)}", c, bg) {}
+                val c = if (isErr) p.stop else p.textPrimary
+                val bg = if (isErr) p.stopSoftBg else p.chipBg
+                val iconRes = if (isErr) R.drawable.ic_sora_close else R.drawable.ic_sora_check
+                val chip = makeVectorChip(iconRes, pill.label.take(16), c, bg, p.chipStroke) {}
                 traceRow.addView(chip, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -455,7 +684,7 @@ class InteractiveSheetLayer(
 
         val bodyTv = TextView(context).apply {
             text = card.body
-            setTextColor(OpenskyTokens.INT_TEXT_SECONDARY)
+            setTextColor(p.textSecondary)
             textSize = 14f
             setLineSpacing(2.5f * dp, 1f)
             setPadding(0, (8 * dp).toInt(), 0, (12 * dp).toInt())
@@ -466,8 +695,10 @@ class InteractiveSheetLayer(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
         }
-        val followUp = makeChip("🎙 追问", OpenskyTokens.INT_ICE, 0x2466D7FF) { onFollowUpVoice() }
-        val dismiss = makeChip("收起", Color.WHITE, 0x24FFFFFF) { onDismissSheet() }
+        val followUp = makeVectorChip(R.drawable.ic_sora_mic, "追问", p.accent, p.accentSoftBg, p.chipStroke) {
+            onFollowUpVoice()
+        }
+        val dismiss = makeChip("收起", p.textPrimary, p.chipBg, p.chipStroke) { onDismissSheet() }
         btnRow.addView(followUp, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -492,7 +723,13 @@ class InteractiveSheetLayer(
         )
     }
 
-    private fun makeChip(text: String, textColor: Int, bgColor: Int, onClick: () -> Unit): TextView = TextView(context).apply {
+    private fun makeChip(
+        text: String,
+        textColor: Int,
+        bgColor: Int,
+        strokeColor: Int,
+        onClick: () -> Unit
+    ): TextView = TextView(context).apply {
         this.text = text
         setTextColor(textColor)
         textSize = 12.5f
@@ -501,16 +738,58 @@ class InteractiveSheetLayer(
         background = GradientDrawable().apply {
             cornerRadius = 99f * dp
             setColor(bgColor)
-            setStroke((1 * dp).toInt().coerceAtLeast(1), 0x29FFFFFF)
+            setStroke((0.5f * dp).toInt().coerceAtLeast(1), strokeColor)
         }
         setOnClickListener { onClick() }
     }
 
-    private fun makeIconPill(symbol: String, textColor: Int, bgColor: Int, onClick: () -> Unit): TextView = TextView(context).apply {
-        text = symbol
-        setTextColor(textColor)
-        textSize = 15f
-        gravity = Gravity.CENTER
+    private fun makeVectorChip(
+        @DrawableRes iconRes: Int,
+        text: String,
+        tintAndTextColor: Int,
+        bgColor: Int,
+        strokeColor: Int,
+        onClick: () -> Unit
+    ): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding((10 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
+        background = GradientDrawable().apply {
+            cornerRadius = 99f * dp
+            setColor(bgColor)
+            setStroke((0.5f * dp).toInt().coerceAtLeast(1), strokeColor)
+        }
+        val icon = ImageView(context).apply {
+            setImageResource(iconRes)
+            ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(tintAndTextColor))
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        val tv = TextView(context).apply {
+            this.text = text
+            setTextColor(tintAndTextColor)
+            textSize = 12.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        addView(icon, LinearLayout.LayoutParams((13 * dp).toInt(), (13 * dp).toInt()).apply {
+            marginEnd = (6 * dp).toInt()
+        })
+        addView(tv)
+        setOnClickListener { onClick() }
+    }
+
+    private fun makeVectorIconPill(
+        @DrawableRes iconRes: Int,
+        tintColor: Int,
+        bgColor: Int,
+        contentDesc: String,
+        onClick: () -> Unit
+    ): ImageView = ImageView(context).apply {
+        setImageResource(iconRes)
+        ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(tintColor))
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        val pad = (8 * dp).toInt()
+        setPadding(pad, pad, pad, pad)
+        contentDescription = contentDesc
         background = GradientDrawable().apply {
             cornerRadius = 99f * dp
             setColor(bgColor)
@@ -518,25 +797,31 @@ class InteractiveSheetLayer(
         setOnClickListener { onClick() }
     }
 
-    private fun makeActionPill(text: String, primary: Boolean, danger: Boolean, onClick: () -> Unit): TextView = TextView(context).apply {
+    private fun makeActionPill(
+        text: String,
+        primary: Boolean,
+        danger: Boolean,
+        p: OverlayPalette,
+        onClick: () -> Unit
+    ): TextView = TextView(context).apply {
         this.text = text
-        setTextColor(Color.WHITE)
+        setTextColor(if (primary || danger) p.onAccent else p.textPrimary)
         textSize = 14f
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         gravity = Gravity.CENTER
         background = when {
-            danger -> GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFFE11D48.toInt(), 0xFFFB7185.toInt())
-            ).apply { cornerRadius = 14f * dp }
-            primary -> GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(OpenskyTokens.INT_SKY, OpenskyTokens.INT_ACCENT)
-            ).apply { cornerRadius = 14f * dp }
+            danger -> GradientDrawable().apply {
+                cornerRadius = 14f * dp
+                setColor(p.stop)
+            }
+            primary -> GradientDrawable().apply {
+                cornerRadius = 14f * dp
+                setColor(p.accent)
+            }
             else -> GradientDrawable().apply {
                 cornerRadius = 14f * dp
-                setColor(0x22FFFFFF)
-                setStroke((1 * dp).toInt().coerceAtLeast(1), 0x33FFFFFF)
+                setColor(p.chipBg)
+                setStroke((0.5f * dp).toInt().coerceAtLeast(1), p.chipStroke)
             }
         }
         setOnClickListener { onClick() }
@@ -558,21 +843,25 @@ class InteractiveSheetLayer(
             return cur.substring(0, common) to cur.substring(common)
         }
 
-        fun buildDualColorSubtitle(stableText: String, tentativeText: String): SpannableStringBuilder {
+        fun buildDualColorSubtitle(
+            stableText: String,
+            tentativeText: String,
+            palette: OverlayPalette = OpenskyTokens.OVERLAY_DARK
+        ): SpannableStringBuilder {
             val sb = SpannableStringBuilder()
             if (stableText.isNotEmpty()) {
                 val start = sb.length
                 sb.append(stableText)
-                sb.setSpan(ForegroundColorSpan(Color.WHITE), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                sb.setSpan(ForegroundColorSpan(palette.textPrimary), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             if (tentativeText.isNotEmpty()) {
                 val start = sb.length
                 sb.append(tentativeText)
-                sb.setSpan(ForegroundColorSpan(Color.parseColor("#B866D7FF")), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                sb.setSpan(ForegroundColorSpan(palette.tentativeText), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             if (sb.isEmpty()) {
                 sb.append("正在聆听，请直接说出指令…")
-                sb.setSpan(ForegroundColorSpan(Color.parseColor("#B866D7FF")), 0, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                sb.setSpan(ForegroundColorSpan(palette.tentativeText), 0, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             return sb
         }

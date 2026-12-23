@@ -32,7 +32,7 @@ data class MainUiState(
     val voiceReplyMode: VoiceReplyMode = VoiceReplyMode.VOICE_INPUT_ONLY,
     val cloudAsrEnabled: Boolean = true,
     val alwaysReadyVoice: Boolean = false,
-    val wakeWord: String = "浮光",
+    val wakeWord: String = "Sora",
     val ambientGlowEnabled: Boolean = true,
     val hyperIslandEnabled: Boolean = true,
     val somVisualEnabled: Boolean = true,
@@ -55,7 +55,7 @@ data class MainUiState(
 
 /**
  * Instant-apply + 200ms debounced sync ViewModel (v3.0 M4).
- * Eliminates the redundant "保存并同步到浮光" button and duplicate `ModelPreset` (reuses `:core/ProviderPreset`).
+ * Eliminates the redundant "保存并同步到 Sora" button and duplicate `ModelPreset` (reuses `:core/ProviderPreset`).
  */
 @OptIn(FlowPreview::class)
 class MainSettingsViewModel(private val appContext: Context) {

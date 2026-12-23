@@ -48,7 +48,7 @@ fun SkillsPrivacyTabScreen(
     ) {
         Text(
             text = "偏好",
-            color = OpenskyTokens.TextPrimary,
+            color = LocalSoraPalette.current.textPrimary,
             fontSize = 24.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = (-0.5).sp
@@ -56,11 +56,11 @@ fun SkillsPrivacyTabScreen(
 
         // Personal Preferences (zero subtitle)
         GlassCard {
-            Text("个人指令", color = OpenskyTokens.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text("个人指令", color = LocalSoraPalette.current.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             OutlinedTextField(
                 value = state.userPreferences,
                 onValueChange = { vm.updateUserPreferences(it) },
-                placeholder = { Text("微辣、回复简短", fontSize = 14.sp, color = OpenskyTokens.TextHint) },
+                placeholder = { Text("微辣、回复简短", fontSize = 14.sp, color = LocalSoraPalette.current.textHint) },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2,
                 colors = glassTextFieldColors(),
@@ -70,9 +70,9 @@ fun SkillsPrivacyTabScreen(
 
         // Privacy & Control
         GlassCard {
-            Text("隐私", color = OpenskyTokens.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text("隐私", color = LocalSoraPalette.current.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             GlassToggleRow(
-                title = "触屏优先让权",
+                title = "触摸时暂停操作",
                 checked = state.humanFirstEnabled,
                 onCheckedChange = { vm.updateHumanFirst(it) }
             )
@@ -80,7 +80,7 @@ fun SkillsPrivacyTabScreen(
                 OutlinedTextField(
                     value = denyPkg,
                     onValueChange = { denyPkg = it },
-                    placeholder = { Text("排除应用包名", fontSize = 14.sp, color = OpenskyTokens.TextHint) },
+                    placeholder = { Text("排除的应用", fontSize = 14.sp, color = LocalSoraPalette.current.textHint) },
                     modifier = Modifier.weight(1f),
                     singleLine = true,
                     colors = glassTextFieldColors(),
@@ -102,15 +102,15 @@ fun SkillsPrivacyTabScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(OpenskyTokens.Well)
+                        .background(LocalSoraPalette.current.well)
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(pkg, color = OpenskyTokens.TextPrimary, fontSize = 13.5.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(pkg, color = LocalSoraPalette.current.textPrimary, fontSize = 13.5.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         text = "移除",
-                        color = OpenskyTokens.Stop,
+                        color = LocalSoraPalette.current.stop,
                         fontSize = 12.5.sp,
                         modifier = Modifier.clickable { vm.removePrivacyPackage(pkg) }.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
@@ -125,10 +125,10 @@ fun SkillsPrivacyTabScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("快捷指令", color = OpenskyTokens.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text("快捷指令", color = LocalSoraPalette.current.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 Text(
                     text = if (showAddWorkflow) "取消" else "+ 新建",
-                    color = OpenskyTokens.TextPrimary,
+                    color = LocalSoraPalette.current.textPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.clickable { showAddWorkflow = !showAddWorkflow }.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -139,7 +139,7 @@ fun SkillsPrivacyTabScreen(
                 OutlinedTextField(
                     value = wfName,
                     onValueChange = { wfName = it },
-                    placeholder = { Text("名称", fontSize = 14.sp, color = OpenskyTokens.TextHint) },
+                    placeholder = { Text("名称", fontSize = 14.sp, color = LocalSoraPalette.current.textHint) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     colors = glassTextFieldColors(),
@@ -148,7 +148,7 @@ fun SkillsPrivacyTabScreen(
                 OutlinedTextField(
                     value = wfSteps,
                     onValueChange = { wfSteps = it },
-                    placeholder = { Text("每行一条步骤", fontSize = 14.sp, color = OpenskyTokens.TextHint) },
+                    placeholder = { Text("每行一条步骤", fontSize = 14.sp, color = LocalSoraPalette.current.textHint) },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 2,
                     colors = glassTextFieldColors(),
@@ -172,26 +172,26 @@ fun SkillsPrivacyTabScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(OpenskyTokens.Well)
+                        .background(LocalSoraPalette.current.well)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(wf.name, color = OpenskyTokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text("${wf.commands.size} 步", color = OpenskyTokens.TextHint, fontSize = 12.sp, maxLines = 1)
+                        Text(wf.name, color = LocalSoraPalette.current.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text("${wf.commands.size} 步", color = LocalSoraPalette.current.textHint, fontSize = 12.sp, maxLines = 1)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = "运行",
-                            color = OpenskyTokens.TextPrimary,
+                            color = LocalSoraPalette.current.textPrimary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.clickable { onRunWorkflow(wf.name) }.padding(4.dp)
                         )
                         Text(
                             text = "删除",
-                            color = OpenskyTokens.TextHint,
+                            color = LocalSoraPalette.current.textHint,
                             fontSize = 13.sp,
                             modifier = Modifier.clickable { vm.deleteWorkflow(wf.name) }.padding(4.dp)
                         )

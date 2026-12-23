@@ -48,7 +48,7 @@ fun SettingsTabScreen(
     ) {
         Text(
             text = "设置",
-            color = OpenskyTokens.TextPrimary,
+            color = LocalSoraPalette.current.textPrimary,
             fontSize = 24.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = (-0.5).sp
@@ -56,7 +56,7 @@ fun SettingsTabScreen(
 
         // Model
         GlassCard {
-            Text("模型", color = OpenskyTokens.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text("模型", color = LocalSoraPalette.current.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ProviderPreset.entries) { preset ->
                     GlassPillChip(
@@ -69,7 +69,7 @@ fun SettingsTabScreen(
             OutlinedTextField(
                 value = state.apiKey,
                 onValueChange = { vm.updateApiKey(it) },
-                placeholder = { Text("API Key (${state.selectedPreset.keyHint})", color = OpenskyTokens.TextHint, fontSize = 14.sp) },
+                placeholder = { Text("API Key (${state.selectedPreset.keyHint})", color = LocalSoraPalette.current.textHint, fontSize = 14.sp) },
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
@@ -79,7 +79,7 @@ fun SettingsTabScreen(
             OutlinedTextField(
                 value = state.apiBaseUrl,
                 onValueChange = { vm.updateApiBaseUrl(it) },
-                placeholder = { Text("Base URL", color = OpenskyTokens.TextHint, fontSize = 14.sp) },
+                placeholder = { Text("Base URL", color = LocalSoraPalette.current.textHint, fontSize = 14.sp) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 colors = glassTextFieldColors(),
@@ -88,7 +88,7 @@ fun SettingsTabScreen(
             OutlinedTextField(
                 value = state.modelName,
                 onValueChange = { vm.updateModelName(it) },
-                placeholder = { Text("模型名称", color = OpenskyTokens.TextHint, fontSize = 14.sp) },
+                placeholder = { Text("模型名称", color = LocalSoraPalette.current.textHint, fontSize = 14.sp) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 colors = glassTextFieldColors(),
@@ -109,7 +109,7 @@ fun SettingsTabScreen(
                     val ok = state.connectionStatus.contains("成功")
                     Text(
                         text = state.connectionStatus,
-                        color = if (ok) OpenskyTokens.Ok else OpenskyTokens.Stop,
+                        color = if (ok) LocalSoraPalette.current.ok else LocalSoraPalette.current.stop,
                         fontSize = 12.5.sp,
                         modifier = Modifier.weight(0.62f)
                     )
@@ -119,7 +119,7 @@ fun SettingsTabScreen(
 
         // Voice
         GlassCard {
-            Text("语音", color = OpenskyTokens.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text("语音", color = LocalSoraPalette.current.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             GlassToggleRow(
                 title = "云端识别",
                 checked = state.cloudAsrEnabled,
@@ -142,7 +142,7 @@ fun SettingsTabScreen(
             OutlinedTextField(
                 value = state.wakeWord,
                 onValueChange = { vm.updateWakeWord(it) },
-                placeholder = { Text("唤醒词", color = OpenskyTokens.TextHint, fontSize = 14.sp) },
+                placeholder = { Text("唤醒词", color = LocalSoraPalette.current.textHint, fontSize = 14.sp) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 colors = glassTextFieldColors(),
@@ -152,19 +152,19 @@ fun SettingsTabScreen(
 
         // Appearance & Execution Budget
         GlassCard {
-            Text("外观", color = OpenskyTokens.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text("外观", color = LocalSoraPalette.current.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             GlassToggleRow(
                 title = "边缘微光",
                 checked = state.ambientGlowEnabled,
                 onCheckedChange = { vm.updateAmbientGlow(it) }
             )
             GlassToggleRow(
-                title = "系统实况联动",
+                title = "实时状态通知",
                 checked = state.hyperIslandEnabled,
                 onCheckedChange = { vm.updateHyperIsland(it) }
             )
             GlassToggleRow(
-                title = "控件编号",
+                title = "操作编号提示",
                 checked = state.somVisualEnabled,
                 onCheckedChange = { vm.updateSomVisual(it) }
             )
@@ -173,7 +173,7 @@ fun SettingsTabScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("侧边位置", color = OpenskyTokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text("侧边位置", color = LocalSoraPalette.current.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassPillChip("左", state.thumbHandleSide == "LEFT", { vm.updateThumbSide("LEFT") })
                     GlassPillChip("右", state.thumbHandleSide != "LEFT", { vm.updateThumbSide("RIGHT") })
@@ -185,8 +185,8 @@ fun SettingsTabScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("最大步数", color = OpenskyTokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Text("${state.maxAgentTurns}", color = OpenskyTokens.TextSecondary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("最大步数", color = LocalSoraPalette.current.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text("${state.maxAgentTurns}", color = LocalSoraPalette.current.textSecondary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(listOf(25, 40, 60, 80, 100)) { presetTurns ->
@@ -202,7 +202,7 @@ fun SettingsTabScreen(
 
         // Safety
         GlassCard {
-            Text("安全", color = OpenskyTokens.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text("安全", color = LocalSoraPalette.current.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ApprovalMode.entries) { mode ->
                     GlassPillChip(
@@ -223,12 +223,12 @@ fun SettingsTabScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("高级", color = OpenskyTokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Text(if (showAdvanced) "收起" else "展开", color = OpenskyTokens.TextHint, fontSize = 13.sp)
+                Text("高级", color = LocalSoraPalette.current.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(if (showAdvanced) "收起" else "展开", color = LocalSoraPalette.current.textHint, fontSize = 13.sp)
             }
             if (showAdvanced) {
                 GlassToggleRow(
-                    title = "兼容音频模式",
+                    title = "兼容录音模式",
                     checked = state.aecFallbackToMediaSafe,
                     onCheckedChange = { vm.updateAecFallback(it) }
                 )
@@ -240,7 +240,7 @@ fun SettingsTabScreen(
                 OutlinedTextField(
                     value = state.mcpServersJson,
                     onValueChange = { vm.updateMcpServersJson(it) },
-                    placeholder = { Text("MCP Servers (JSON)", color = OpenskyTokens.TextHint, fontSize = 13.sp) },
+                    placeholder = { Text("MCP Servers (JSON)", color = LocalSoraPalette.current.textHint, fontSize = 13.sp) },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 2,
                     colors = glassTextFieldColors(),
@@ -254,8 +254,8 @@ fun SettingsTabScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("引擎诊断", color = OpenskyTokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Text("→", color = OpenskyTokens.TextHint, fontSize = 14.sp)
+                    Text("运行状态与诊断", color = LocalSoraPalette.current.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text("→", color = LocalSoraPalette.current.textHint, fontSize = 14.sp)
                 }
             }
         }

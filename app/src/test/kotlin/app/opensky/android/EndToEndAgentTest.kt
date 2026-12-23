@@ -55,7 +55,7 @@ class EndToEndAgentTest {
 
         prefs.applyPreset(ProviderPreset.DEEPSEEK)
         assertEquals("https://api.deepseek.com/v1", prefs.apiBaseUrl)
-        assertEquals("deepseek-chat", prefs.modelName)
+        assertEquals("deepseek4.1-flash-1214", prefs.modelName)
 
         prefs.upsertWorkflow(SavedWorkflow("测试流", listOf("回桌面", "等待")))
         assertTrue(prefs.getWorkflows().any { it.name == "测试流" })
@@ -420,11 +420,11 @@ class EndToEndAgentTest {
     @Test
     fun prefsStoreSupportsExpandedMaxStepsUpTo50AndAlwaysReadyVoice() {
         val prefs = PrefsStore(RuntimeEnvironment.getApplication())
-        assertEquals(25, prefs.maxAgentTurns)
+        assertEquals(40, prefs.maxAgentTurns)
         prefs.maxAgentTurns = 50
         assertEquals(50, prefs.maxAgentTurns)
         prefs.maxAgentTurns = 999
-        assertEquals(50, prefs.maxAgentTurns)
+        assertEquals(100, prefs.maxAgentTurns)
         prefs.maxAgentTurns = 1
         assertEquals(5, prefs.maxAgentTurns)
 
@@ -561,7 +561,7 @@ class EndToEndAgentTest {
             adaptiveThink = false,
             profile = app.opensky.core.PerceptionProfile.FAST
         )
-        assertEquals(256, fastPayload.getInt("max_tokens"))
+        assertEquals(512, fastPayload.getInt("max_tokens"))
 
         val recPayload = client.buildOpenAiPayload(
             baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -574,7 +574,7 @@ class EndToEndAgentTest {
             adaptiveThink = true,
             profile = app.opensky.core.PerceptionProfile.RECOVERY
         )
-        assertEquals(1024, recPayload.getInt("max_tokens"))
+        assertEquals(2048, recPayload.getInt("max_tokens"))
 
         val emptyRes = client.parseOpenAiResponse("""{"choices":[]}""")
         assertTrue(emptyRes.steps.isEmpty())

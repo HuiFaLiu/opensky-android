@@ -33,17 +33,18 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    accentBorder: Color = OpenskyTokens.Line,
+    accentBorder: Color = LocalSoraPalette.current.line,
     cornerRadius: Dp = 16.dp,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val palette = LocalSoraPalette.current
     val shape = RoundedCornerShape(cornerRadius)
     val baseMod = modifier
         .fillMaxWidth()
         .clip(shape)
-        .background(OpenskyTokens.SurfaceTop)
+        .background(palette.surface)
         .border(BorderStroke(0.5.dp, accentBorder), shape)
     val clickableMod = if (onClick != null) baseMod.clickable(onClick = onClick) else baseMod
     Column(
@@ -61,16 +62,17 @@ fun AuroraPrimaryButton(
     enabled: Boolean = true,
     danger: Boolean = false
 ) {
+    val palette = LocalSoraPalette.current
     val shape = RoundedCornerShape(12.dp)
     val bgColor = when {
-        !enabled -> Color(0xFF1C1C20)
-        danger -> OpenskyTokens.Stop
-        else -> Color(0xFFF5F5F7)
+        !enabled -> palette.disabledBg
+        danger -> palette.stop
+        else -> palette.ctaBg
     }
     val txtColor = when {
-        !enabled -> OpenskyTokens.TextHint
+        !enabled -> palette.textHint
         danger -> Color.White
-        else -> Color(0xFF0A0A0C)
+        else -> palette.ctaInk
     }
     Box(
         modifier = modifier
@@ -98,14 +100,16 @@ fun GlassPillChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    accentColor: Color = Color(0xFFF5F5F7)
+    accentColor: Color = LocalSoraPalette.current.ctaBg
 ) {
+    val palette = LocalSoraPalette.current
     val shape = RoundedCornerShape(999.dp)
-    val bg = if (selected) accentColor else OpenskyTokens.SurfaceSolid
-    val borderColor = if (selected) Color.Transparent else OpenskyTokens.Line
+    val bg = if (selected) accentColor else palette.surfaceSolid
+    val borderColor = if (selected) Color.Transparent else palette.line
     val txtColor = when {
-        !selected -> OpenskyTokens.TextSecondary
-        accentColor == Color(0xFFF5F5F7) || accentColor == OpenskyTokens.Ice || accentColor == OpenskyTokens.Warn -> Color(0xFF0A0A0C)
+        !selected -> palette.textSecondary
+        accentColor == palette.ctaBg -> palette.ctaInk
+        accentColor == palette.warn -> Color(0xFF111114)
         else -> Color.White
     }
     Box(
@@ -133,6 +137,7 @@ fun StatusPillBadge(
     text: String,
     color: Color
 ) {
+    val palette = LocalSoraPalette.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -145,7 +150,7 @@ fun StatusPillBadge(
         )
         Text(
             text = text,
-            color = OpenskyTokens.TextSecondary,
+            color = palette.textSecondary,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1
@@ -160,6 +165,7 @@ fun GlassToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val palette = LocalSoraPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -171,14 +177,14 @@ fun GlassToggleRow(
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(
                 text = title,
-                color = OpenskyTokens.TextPrimary,
+                color = palette.textPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
-                    color = OpenskyTokens.TextHint,
+                    color = palette.textHint,
                     fontSize = 12.sp,
                     lineHeight = 16.sp
                 )
@@ -189,9 +195,9 @@ fun GlassToggleRow(
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
-                checkedTrackColor = OpenskyTokens.Accent,
-                uncheckedThumbColor = Color(0xFF9898A0),
-                uncheckedTrackColor = Color(0xFF242429),
+                checkedTrackColor = palette.accent,
+                uncheckedThumbColor = palette.switchUncheckedThumb,
+                uncheckedTrackColor = palette.switchUncheckedTrack,
                 uncheckedBorderColor = Color.Transparent
             )
         )
@@ -199,14 +205,17 @@ fun GlassToggleRow(
 }
 
 @Composable
-fun glassTextFieldColors(): TextFieldColors = OutlinedTextFieldDefaults.colors(
-    focusedTextColor = OpenskyTokens.TextPrimary,
-    unfocusedTextColor = OpenskyTokens.TextPrimary,
-    focusedBorderColor = Color(0x55FFFFFF),
-    unfocusedBorderColor = OpenskyTokens.Line,
-    focusedLabelColor = OpenskyTokens.TextSecondary,
-    unfocusedLabelColor = OpenskyTokens.TextHint,
-    focusedContainerColor = OpenskyTokens.Well,
-    unfocusedContainerColor = OpenskyTokens.Well,
-    cursorColor = OpenskyTokens.TextPrimary
-)
+fun glassTextFieldColors(): TextFieldColors {
+    val palette = LocalSoraPalette.current
+    return OutlinedTextFieldDefaults.colors(
+        focusedTextColor = palette.textPrimary,
+        unfocusedTextColor = palette.textPrimary,
+        focusedBorderColor = palette.focusedBorder,
+        unfocusedBorderColor = palette.line,
+        focusedLabelColor = palette.textSecondary,
+        unfocusedLabelColor = palette.textHint,
+        focusedContainerColor = palette.well,
+        unfocusedContainerColor = palette.well,
+        cursorColor = palette.textPrimary
+    )
+}

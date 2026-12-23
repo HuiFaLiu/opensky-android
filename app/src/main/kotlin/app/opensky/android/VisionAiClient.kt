@@ -965,8 +965,13 @@ class VisionAiClient(private val prefs: PrefsStore) {
         private val attemptId: Long = 1L
     ) {
         private val textBuf = StringBuilder()
+        private val pendingDataLines = mutableListOf<String>()
         private val toolArgBuffers = linkedMapOf<Int, StringBuilder>()
         private val toolNames = linkedMapOf<Int, String>()
+        private val toolIdToSlot = linkedMapOf<String, Int>()
+        private val indexToSlot = linkedMapOf<Int, Int>()
+        private val slotToId = linkedMapOf<Int, String>()
+        private var nextToolSlot = 0
         private val stepExtractors = linkedMapOf<Int, app.opensky.core.StreamingStepExtractor>()
         private var finishedByLength = false
         private var sawTerminalSignal = false
@@ -978,21 +983,73 @@ class VisionAiClient(private val prefs: PrefsStore) {
             onOrderedStep = { _, step -> onStepPreview?.invoke(step) }
         )
 
-        /** Returns true when stream can be closed early (finish_reason or [DONE]). */
+        /**
+         * WHATWG-compliant SSE line consumer with both multi-line `data:` event buffering AND
+         * immediate single-line JSON dispatch (for providers that omit blank separators).
+         * Returns true when stream can be closed early (finish_reason or [DONE]).
+         */
         fun feedLine(rawLine: String): Boolean {
-            val line = rawLine.removePrefix("﻿").trim()
-            if (!line.startsWith("data:")) return false
-            val data = line.removePrefix("data:").trim()
-            if (data == "[DONE]") {
+            val line = rawLine.removePrefix("﻿").trimEnd('\r')
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) {
+                return flushPendingEvent()
+            }
+            if (trimmed.startsWith(":")) return false // SSE comment / keep-alive
+            if (!trimmed.startsWith("data:")) return false
+            val payload = trimmed.removePrefix("data:").trim()
+            if (payload == "[DONE]") {
+                flushPendingEvent()
                 sawTerminalSignal = true
                 return true
             }
-            if (data.isEmpty()) return false
-            val obj = runCatching { JSONObject(data) }.getOrNull()
+            if (payload.isEmpty()) return false
+            pendingDataLines.add(payload)
+            // Fast path: if accumulated lines already parse as a complete JSON object, process immediately
+            val joined = if (pendingDataLines.size == 1) payload else pendingDataLines.joinToString("\n")
+            val parsed = runCatching { JSONObject(joined) }.getOrNull()
+            if (parsed != null) {
+                pendingDataLines.clear()
+                return processEventJson(parsed)
+            }
+            return false
+        }
+
+        private fun flushPendingEvent(): Boolean {
+            if (pendingDataLines.isEmpty()) return false
+            val joined = pendingDataLines.joinToString("\n").trim()
+            pendingDataLines.clear()
+            if (joined.isEmpty()) return false
+            if (joined == "[DONE]") {
+                sawTerminalSignal = true
+                return true
+            }
+            val obj = runCatching { JSONObject(joined) }.getOrNull()
             if (obj == null) {
                 malformedSseFrame = true
                 return false
             }
+            return processEventJson(obj)
+        }
+
+        private fun resolveToolSlot(rawIndex: Int, rawId: String): Int {
+            if (rawId.isNotEmpty() && rawId != "null") {
+                toolIdToSlot[rawId]?.let { existingSlot ->
+                    indexToSlot[rawIndex] = existingSlot
+                    return existingSlot
+                }
+                val slot = nextToolSlot++
+                toolIdToSlot[rawId] = slot
+                slotToId[slot] = rawId
+                indexToSlot[rawIndex] = slot
+                return slot
+            }
+            indexToSlot[rawIndex]?.let { return it }
+            val slot = nextToolSlot++
+            indexToSlot[rawIndex] = slot
+            return slot
+        }
+
+        private fun processEventJson(obj: JSONObject): Boolean {
             val usageObj = obj.optJSONObject("usage")
             if (usageObj != null) {
                 val cached = usageObj.optJSONObject("prompt_tokens_details")?.optInt("cached_tokens", 0)
@@ -1018,23 +1075,25 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 if (tcs != null) {
                     for (i in 0 until tcs.length()) {
                         val tc = tcs.optJSONObject(i) ?: continue
-                        val idx = tc.optInt("index", 0)
+                        val rawIdx = tc.optInt("index", 0)
+                        val rawId = tc.optString("id", "").trim()
+                        val slot = resolveToolSlot(rawIdx, rawId)
                         val fn = tc.optJSONObject("function") ?: continue
                         val fnName = fn.optString("name", "")
                         if (fnName.isNotEmpty() && fnName != "null") {
-                            toolNames[idx] = fnName
+                            toolNames[slot] = fnName
                         }
-                        val resolvedName = toolNames[idx]
+                        val resolvedName = toolNames[slot]
                         if (resolvedName != null && resolvedName != "mobile_action") {
-                            toolArgBuffers.remove(idx)
-                            stepExtractors.remove(idx)
+                            toolArgBuffers.remove(slot)
+                            stepExtractors.remove(slot)
                             continue
                         }
                         val frag = fn.optString("arguments", "")
                         if (frag.isNotEmpty() && frag != "null") {
-                            toolArgBuffers.getOrPut(idx) { StringBuilder() }.append(frag)
-                            if (onStepPreview != null && idx == 0 && resolvedName == "mobile_action") {
-                                val extractor = stepExtractors.getOrPut(idx) { app.opensky.core.StreamingStepExtractor() }
+                            toolArgBuffers.getOrPut(slot) { StringBuilder() }.append(frag)
+                            if (onStepPreview != null && slot == 0 && resolvedName == "mobile_action") {
+                                val extractor = stepExtractors.getOrPut(slot) { app.opensky.core.StreamingStepExtractor() }
                                 for (stepJson in extractor.feedDelta(frag)) {
                                     val so = runCatching { JSONObject(stepJson) }.getOrNull() ?: continue
                                     val previewStep = GeminiLiveClient.parseStepsArray(JSONArray().put(so)).firstOrNull() ?: continue
@@ -1062,6 +1121,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         }
 
         fun finish(): AiPlanResult {
+            flushPendingEvent()
             val steps = mutableListOf<ActionStep>()
             var noteOut = ""
             var planStatusOut = ""
