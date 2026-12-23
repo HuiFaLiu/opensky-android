@@ -60,7 +60,8 @@ data class ScreenshotResult(
     val width: Int,
     val height: Int,
     val isLikelySecureBlack: Boolean = false,
-    val captureChannel: CaptureChannel = CaptureChannel.DISPLAY_FALLBACK_ALPHA_ZERO
+    val captureChannel: CaptureChannel = CaptureChannel.DISPLAY_FALLBACK_ALPHA_ZERO,
+    val skippedUnchanged: Boolean = false
 )
 
 class OpenskyAccessibilityService : AccessibilityService() {
@@ -1258,7 +1259,8 @@ class OpenskyAccessibilityService : AccessibilityService() {
         profile: PerceptionProfile = PerceptionProfile.FAST,
         hideOverlayForDisplayFallback: (suspend () -> Unit)? = null,
         restoreOverlayAfterFallback: (() -> Unit)? = null,
-        allowDisplayFallback: Boolean = true
+        allowDisplayFallback: Boolean = true,
+        skipEncodeIfHashMatches: Long? = null
     ): app.opensky.android.ScreenshotResult? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             app.opensky.android.agent.AgentTelemetryBus.recordCaptureChannel(CaptureChannel.TREE_ONLY_API26_29.name)
@@ -1440,7 +1442,8 @@ class OpenskyAccessibilityService : AccessibilityService() {
         windowId: Int,
         cropRegion: ZoomRegion?,
         somControls: List<NormalizedControl>,
-        profile: PerceptionProfile
+        profile: PerceptionProfile,
+        skipEncodeIfHashMatches: Long? = null
     ): app.opensky.android.ScreenshotResult? = withTimeoutOrNull(2200L) {
         suspendCancellableCoroutine { cont ->
             takeScreenshotOfWindow(
@@ -1481,15 +1484,34 @@ class OpenskyAccessibilityService : AccessibilityService() {
                                 val ch = ((cropRegion.h / 1000.0) * soft.height).toInt().coerceIn(1, (soft.height - cy).coerceAtLeast(1))
                                 Bitmap.createBitmap(soft, cx, cy, cw, ch)
                             } else soft
-                            scaled = scaleDownIfNeeded(sourceBmp!!, profile.maxEdgePx)
+                            val useSom = cropRegion == null && somControls.isNotEmpty()
+                            val targetMaxEdge = when {
+                                cropRegion != null -> maxOf(960, profile.maxEdgePx)
+                                useSom -> profile.maxEdgePx
+                                else -> profile.maxEdgeNoSomPx
+                            }
+                            val targetQuality = when {
+                                cropRegion != null -> maxOf(78, profile.jpegQuality)
+                                useSom -> profile.jpegQuality
+                                else -> (profile.jpegQuality - 5).coerceAtLeast(58)
+                            }
+                            scaled = scaleDownIfNeeded(sourceBmp!!, targetMaxEdge)
                             val (hash, isBlack) = computeFrameHashAndBlackCheck(scaled)
-                            val encodedBmp = if (cropRegion == null && somControls.isNotEmpty()) {
-                                annotated = SoMRenderer.annotateCopy(scaled, somControls)
-                                annotated ?: scaled
-                            } else scaled
-                            val baos = ByteArrayOutputStream()
-                            encodedBmp.compress(Bitmap.CompressFormat.JPEG, profile.jpegQuality, baos)
-                            val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                            val hashUnchanged = !isBlack &&
+                                skipEncodeIfHashMatches != null &&
+                                skipEncodeIfHashMatches != 0L &&
+                                app.opensky.core.FrameDiffGate.hammingDistance(hash, skipEncodeIfHashMatches) <= 2
+                            val b64 = if (isBlack || hashUnchanged) {
+                                ""
+                            } else {
+                                val encodedBmp = if (useSom) {
+                                    annotated = SoMRenderer.annotateCopy(scaled, somControls)
+                                    annotated ?: scaled
+                                } else scaled
+                                val baos = ByteArrayOutputStream()
+                                encodedBmp.compress(Bitmap.CompressFormat.JPEG, targetQuality, baos)
+                                Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                            }
                             if (cont.isActive) {
                                 cont.resume(
                                     app.opensky.android.ScreenshotResult(
@@ -1498,7 +1520,8 @@ class OpenskyAccessibilityService : AccessibilityService() {
                                         width = scaled.width,
                                         height = scaled.height,
                                         isLikelySecureBlack = isBlack,
-                                        captureChannel = CaptureChannel.WINDOW_API34_ZERO_FLICKER
+                                        captureChannel = CaptureChannel.WINDOW_API34_ZERO_FLICKER,
+                                        skippedUnchanged = hashUnchanged
                                     )
                                 )
                             }
@@ -1542,6 +1565,10 @@ class OpenskyAccessibilityService : AccessibilityService() {
                     captureExecutor,
                     object : TakeScreenshotCallback {
                         override fun onSuccess(res: AccessibilityService.ScreenshotResult) {
+                            if (!cont.isActive) {
+                                runCatching { res.hardwareBuffer.close() }
+                                return
+                            }
                             var hw: Bitmap? = null
                             var soft: Bitmap? = null
                             try {

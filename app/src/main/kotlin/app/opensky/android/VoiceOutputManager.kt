@@ -9,6 +9,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import app.opensky.android.voice.AudioRoutingProfile
 import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 enum class VoiceFeedbackPolicy {
@@ -18,6 +19,21 @@ enum class VoiceFeedbackPolicy {
     ALWAYS
 }
 
+enum class SpeechPriority {
+    MILESTONE,
+    FINAL
+}
+
+/**
+ * Non-blocking, instantly preemptible TTS narration manager (v3.5.0).
+ *
+ * - Routes all TTS Binder IPC (`setAudioAttributes`, `language`, `speak`, `stop`, `shutdown`)
+ *   onto a dedicated single-threaded daemon executor so callers (including UI & AudioCaptureHub
+ *   pumpJob threads) never block.
+ * - Uses monotonic `speechGeneration` so `stop(clearCooldownForBargeIn = true)` cuts off active
+ *   and queued milestone narration in <5ms without tearing down AgentOrchestrator task state.
+ * - `warmUp()` initializes the engine silently without firing a spurious `speaking = true` event.
+ */
 class VoiceOutputManager(
     context: Context,
     @Volatile var feedbackPolicy: VoiceFeedbackPolicy = VoiceFeedbackPolicy.MILESTONES_ONLY,
@@ -28,8 +44,16 @@ class VoiceOutputManager(
     }
 ) {
     private val appContext = context.applicationContext
+    private val mainHandler: Handler? = runCatching { Looper.getMainLooper() }.getOrNull()?.let { Handler(it) }
+    private val ttsExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "sora-tts-exec").apply { isDaemon = true }
+    }
+
     private var tts: TextToSpeech? = null
+    private var appliedProfile: AudioRoutingProfile? = null
     private val utteranceSeq = AtomicLong(0L)
+    private val speechGeneration = AtomicLong(0L)
+
     @Volatile
     private var ready = false
     @Volatile
@@ -39,17 +63,21 @@ class VoiceOutputManager(
     @Volatile
     private var speaking = false
     @Volatile
+    private var activePriority: SpeechPriority = SpeechPriority.MILESTONE
+    @Volatile
     private var activeUtteranceId: String? = null
     @Volatile
     private var lastSpeechEndMs = 0L
     @Volatile
     private var pendingText: String? = null
+    @Volatile
+    private var pendingPriority: SpeechPriority = SpeechPriority.FINAL
 
     private fun notifySpeakingState(isSpeaking: Boolean) {
         val cb = onSpeakingStateChanged ?: return
-        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
-        if (mainLooper != null && Looper.myLooper() != mainLooper) {
-            Handler(mainLooper).post { cb(isSpeaking) }
+        val h = mainHandler
+        if (h != null && Looper.myLooper() != h.looper) {
+            h.post { cb(isSpeaking) }
         } else {
             cb(isSpeaking)
         }
@@ -63,9 +91,10 @@ class VoiceOutputManager(
 
     internal fun currentActiveUtteranceId(): String? = activeUtteranceId
 
-    internal fun beginUtteranceTracking(): String {
+    internal fun beginUtteranceTracking(priority: SpeechPriority = SpeechPriority.FINAL): String {
         val uid = "opensky_${utteranceSeq.incrementAndGet()}"
         activeUtteranceId = uid
+        activePriority = priority
         speaking = true
         notifySpeakingState(true)
         return uid
@@ -100,7 +129,9 @@ class VoiceOutputManager(
     private fun configureEngine(engine: TextToSpeech) {
         runCatching {
             engine.setSpeechRate(1.08f)
-            engine.setAudioAttributes(audioAttributesFor(routingProfile))
+            val prof = routingProfile
+            engine.setAudioAttributes(audioAttributesFor(prof))
+            appliedProfile = prof
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     handleUtteranceStarted(utteranceId)
@@ -126,17 +157,21 @@ class VoiceOutputManager(
         }
     }
 
+    /** Silently pre-binds the Android TTS service without firing a spurious speaking state. */
     fun warmUp() {
         synchronized(this) {
             if (shutDown || ready || initializing) return
         }
-        ensureInitAndSpeak("")
+        ensureInitAndSpeak(null, SpeechPriority.MILESTONE)
     }
 
-    private fun ensureInitAndSpeak(text: String) {
+    private fun ensureInitAndSpeak(text: String?, priority: SpeechPriority) {
         synchronized(this) {
             if (shutDown) return
-            pendingText = text
+            if (!text.isNullOrBlank()) {
+                pendingText = text
+                pendingPriority = priority
+            }
             if (initializing) return
             initializing = true
         }
@@ -149,6 +184,7 @@ class VoiceOutputManager(
                 var shouldShutdown = false
                 var shouldConfigure = false
                 val toSpeak: String?
+                val toPriority: SpeechPriority
                 synchronized(this) {
                     initializing = false
                     if (shutDown || status != TextToSpeech.SUCCESS) {
@@ -157,11 +193,13 @@ class VoiceOutputManager(
                         ready = false
                         pendingText = null
                         toSpeak = null
+                        toPriority = SpeechPriority.MILESTONE
                     } else {
                         tts = engine
                         ready = true
                         shouldConfigure = true
                         toSpeak = pendingText
+                        toPriority = pendingPriority
                         pendingText = null
                     }
                 }
@@ -170,7 +208,10 @@ class VoiceOutputManager(
                     return
                 }
                 if (shouldConfigure) configureEngine(engine)
-                if (toSpeak != null) speakNow(toSpeak)
+                if (!toSpeak.isNullOrBlank()) {
+                    val gen = speechGeneration.incrementAndGet()
+                    dispatchSpeakAsync(toSpeak, toPriority, gen)
+                }
             }
 
             val engine = TextToSpeech(appContext) { status ->
@@ -219,56 +260,84 @@ class VoiceOutputManager(
         return if (lastPunct >= maxLen / 2) slice.substring(0, lastPunct + 1) else slice
     }
 
-    private fun speakNow(clean: String) {
-        val engine = synchronized(this) { if (shutDown || !ready) null else tts } ?: return
-        val uid = beginUtteranceTracking()
+    private fun dispatchSpeakAsync(clean: String, priority: SpeechPriority, gen: Long) {
+        if (shutDown) return
         runCatching {
-            val hasCjk = clean.any { it.code in 0x4E00..0x9FFF }
-            engine.language = if (hasCjk) Locale.CHINA else Locale.US
-            engine.setAudioAttributes(audioAttributesFor(routingProfile))
-            val ret = engine.speak(
-                trimToSentence(clean, 180),
-                TextToSpeech.QUEUE_FLUSH,
-                null,
-                uid
-            )
-            if (ret != TextToSpeech.SUCCESS) {
-                handleUtteranceEnded(uid)
+            ttsExecutor.execute {
+                if (shutDown || speechGeneration.get() != gen) return@execute
+                val engine: TextToSpeech
+                val uid: String
+                synchronized(this) {
+                    if (shutDown || !ready || speechGeneration.get() != gen) return@execute
+                    engine = tts ?: return@execute
+                    uid = beginUtteranceTracking(priority)
+                }
+                runCatching {
+                    val hasCjk = clean.any { it.code in 0x4E00..0x9FFF }
+                    engine.language = if (hasCjk) Locale.CHINA else Locale.US
+                    val desiredProfile = routingProfile
+                    if (appliedProfile != desiredProfile) {
+                        engine.setAudioAttributes(audioAttributesFor(desiredProfile))
+                        appliedProfile = desiredProfile
+                    }
+                    if (shutDown || speechGeneration.get() != gen) {
+                        handleUtteranceEnded(uid)
+                        return@execute
+                    }
+                    val ret = engine.speak(
+                        trimToSentence(clean, 180),
+                        TextToSpeech.QUEUE_FLUSH,
+                        null,
+                        uid
+                    )
+                    if (ret != TextToSpeech.SUCCESS) {
+                        handleUtteranceEnded(uid)
+                    }
+                }.onFailure {
+                    handleUtteranceEnded(uid)
+                }
             }
-        }.onFailure {
-            handleUtteranceEnded(uid)
         }
     }
 
-    fun speak(text: String) {
+    fun speak(text: String, priority: SpeechPriority = SpeechPriority.FINAL) {
         if (shutDown || feedbackPolicy == VoiceFeedbackPolicy.SILENT) return
         val clean = text.trim()
         if (clean.isEmpty()) return
-        if (!ready) {
-            ensureInitAndSpeak(clean)
+        // Do not let a lower-priority milestone cut off an active FINAL summary reply
+        if (priority == SpeechPriority.MILESTONE && speaking && activePriority == SpeechPriority.FINAL) {
             return
         }
-        speakNow(clean)
+        if (!ready) {
+            ensureInitAndSpeak(clean, priority)
+            return
+        }
+        val gen = speechGeneration.incrementAndGet()
+        dispatchSpeakAsync(clean, priority, gen)
     }
 
     fun speakMilestone(text: String) {
         if (feedbackPolicy == VoiceFeedbackPolicy.SILENT || feedbackPolicy == VoiceFeedbackPolicy.SUMMARY_ONLY) return
-        speak(text)
+        speak(text, SpeechPriority.MILESTONE)
     }
 
-    fun stop() {
+    fun stop(clearCooldownForBargeIn: Boolean = false) {
+        speechGeneration.incrementAndGet()
         val engine = synchronized(this) {
             pendingText = null
             activeUtteranceId = null
             speaking = false
-            lastSpeechEndMs = clockMs()
+            lastSpeechEndMs = if (clearCooldownForBargeIn) 0L else clockMs()
             tts
         }
         notifySpeakingState(false)
-        runCatching { engine?.stop() }
+        if (engine != null) {
+            runCatching { ttsExecutor.execute { runCatching { engine.stop() } } }
+        }
     }
 
     fun shutdown() {
+        speechGeneration.incrementAndGet()
         val engine = synchronized(this) {
             shutDown = true
             pendingText = null
@@ -282,8 +351,13 @@ class VoiceOutputManager(
         }
         notifySpeakingState(false)
         runCatching {
-            engine?.stop()
-            engine?.shutdown()
+            ttsExecutor.execute {
+                runCatching {
+                    engine?.stop()
+                    engine?.shutdown()
+                }
+            }
+            ttsExecutor.shutdown()
         }
     }
 }

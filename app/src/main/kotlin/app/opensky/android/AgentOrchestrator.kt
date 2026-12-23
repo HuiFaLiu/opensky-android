@@ -109,6 +109,7 @@ class AgentOrchestrator(
 
     fun cancelActiveTask() {
         running = false
+        voiceOutput?.stop(clearCooldownForBargeIn = true)
         lastPausedGoal = null
         sessionState.pendingBargeInHint = null
         sessionState.activeZoom = null
@@ -122,6 +123,9 @@ class AgentOrchestrator(
     }
 
     fun applyBargeInDecision(decision: BargeInController.Decision) {
+        if (decision.action != BargeInController.Action.IGNORE) {
+            voiceOutput?.stop(clearCooldownForBargeIn = true)
+        }
         when (decision.action) {
             BargeInController.Action.HARD_STOP -> cancelActiveTask()
             BargeInController.Action.STEER_IN_PLACE -> {
@@ -758,6 +762,9 @@ class AgentOrchestrator(
                     sessionState.executedActionsCount++
                     sessionState.lastActionSummary = res.summary
                     sessionState.completionGuard.onActionExecuted()
+                    if (res.ok && stepIdx == 0 && turn <= 3 && step.action == MobileAction.OPEN_APP) {
+                        voiceOutput?.speakMilestone(res.summary.substringBefore(" · "))
+                    }
                     pills.add(StepPillItem(res.summary, if (res.ok) StepBadgeState.DONE else StepBadgeState.ERROR))
                     stepHistory.add(res.summary)
                     sessionState.lastTurnFailed = !res.ok

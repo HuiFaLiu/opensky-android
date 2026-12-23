@@ -100,6 +100,7 @@ class OverlayService : Service(), OverlayCallbacks {
 
     private val yieldListener = object : HumanYieldListener {
         override fun onYielded(snapshot: PreYieldSnapshot, removeAllOverlays: Boolean) {
+            voiceOutput.stop()
             val isBarrier = removeAllOverlays || snapshot.reason == TakeoverReason.SECURITY_OR_PRIVACY_BARRIER
             uiState.update {
                 it.copy(
@@ -182,8 +183,14 @@ class OverlayService : Service(), OverlayCallbacks {
                         sheet = SheetContent.VoiceInput(stable, tentative, prev?.speculativeLabel, badge)
                     )
                 }
-            }
+            },
+            onSpeechOnsetBargeIn = { voiceOutput.stop(clearCooldownForBargeIn = true) }
         )
+        serviceScope.launch {
+            voiceManager.routingProfileFlow.collectLatest { profile ->
+                voiceOutput.routingProfile = profile
+            }
+        }
 
         orchestrator.yieldListener = yieldListener
         OverlayForegroundHelper.startPhase1SpecialUse(this)
@@ -434,7 +441,7 @@ class OverlayService : Service(), OverlayCallbacks {
                 orchestrator.handleInput(cmd, fromVoice = fromVoice)
             } finally {
                 if (enableBargeIn) {
-                    voiceManager.stopActiveTaskBargeInMonitor()
+                    voiceManager.stopActiveTaskBargeInMonitor(token)
                 }
                 if (prefs.alwaysReadyVoice) {
                     serviceScope.launch {

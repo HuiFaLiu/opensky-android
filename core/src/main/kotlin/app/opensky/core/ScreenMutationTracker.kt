@@ -32,7 +32,6 @@ class ScreenMutationTracker(
     @Volatile var lastEventMs: Long = 0L
         private set
 
-    @Synchronized
     fun recordEvent(
         timestampMs: Long,
         packageName: String,
@@ -41,6 +40,23 @@ class ScreenMutationTracker(
         regionKey: String? = null,
         controlTableHash: Long = 0L
     ): Boolean {
+        val emitted = recordEventLocked(timestampMs, packageName, isWindowChange, summary, regionKey, controlTableHash)
+        if (emitted != null) {
+            onMutationRecorded?.invoke(emitted)
+            return true
+        }
+        return false
+    }
+
+    @Synchronized
+    private fun recordEventLocked(
+        timestampMs: Long,
+        packageName: String,
+        isWindowChange: Boolean,
+        summary: String,
+        regionKey: String?,
+        controlTableHash: Long
+    ): MutationEvent? {
         val pkg = packageName.trim()
         val pkgChanged = pkg.isNotEmpty() && pkg != latestPackage
 
@@ -52,7 +68,7 @@ class ScreenMutationTracker(
         ) {
             consecutiveSameRegionCount += 1
             if (consecutiveSameRegionCount >= 2) {
-                return false
+                return null
             }
         } else {
             consecutiveSameRegionCount = if (!isWindowChange && !regionKey.isNullOrBlank()) 1 else 0
@@ -61,7 +77,7 @@ class ScreenMutationTracker(
         }
 
         if (!isWindowChange && !pkgChanged && (timestampMs - lastContentEventMs) < contentThrottleMs) {
-            return false
+            return null
         }
         lastContentEventMs = timestampMs
         if (pkg.isNotEmpty()) {
@@ -80,8 +96,7 @@ class ScreenMutationTracker(
             controlTableHash = controlTableHash
         )
         ring.addLast(ev)
-        onMutationRecorded?.invoke(ev)
-        return true
+        return ev
     }
 
     @Synchronized

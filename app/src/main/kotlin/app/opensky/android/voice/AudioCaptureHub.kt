@@ -2,6 +2,7 @@ package app.opensky.android.voice
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -130,9 +131,9 @@ private class AndroidAudioRecorderFactory : AudioRecorderFactory {
             }
             override fun stopAndRelease() {
                 if (!released.compareAndSet(false, true)) return
-                runCatching { aec?.release() }
-                runCatching { ns?.release() }
                 runCatching { rec.stop() }
+                runCatching { aec?.enabled = false; aec?.release() }
+                runCatching { ns?.enabled = false; ns?.release() }
                 runCatching { rec.release() }
             }
         }
@@ -264,6 +265,69 @@ class AudioCaptureHub(
         context?.getSystemService(Context.POWER_SERVICE) as? PowerManager
     }
 
+    @Volatile private var communicationModeActive = false
+    @Volatile private var savedAudioMode: Int = AudioManager.MODE_NORMAL
+    @Volatile private var savedSpeakerphoneOn: Boolean = false
+
+    private fun hasExternalHeadsetOutput(am: AudioManager): Boolean = runCatching {
+        val devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        devices.any { d ->
+            d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                d.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                d.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && d.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+        }
+    }.getOrDefault(false)
+
+    private fun enterCommunicationModeIfNeeded(profile: AudioRoutingProfile) {
+        if (profile != AudioRoutingProfile.DUPLEX_AEC) {
+            restoreCommunicationModeIfNeeded()
+            return
+        }
+        val am = audioManager ?: return
+        runCatching {
+            if (!communicationModeActive) {
+                savedAudioMode = am.mode
+                @Suppress("DEPRECATION")
+                savedSpeakerphoneOn = am.isSpeakerphoneOn
+                communicationModeActive = true
+            }
+            if (am.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+            }
+            if (!hasExternalHeadsetOutput(am)) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val speaker = am.availableCommunicationDevices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    }
+                    if (speaker != null) {
+                        am.setCommunicationDevice(speaker)
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = true
+                }
+            }
+        }
+    }
+
+    private fun restoreCommunicationModeIfNeeded() {
+        if (!communicationModeActive) return
+        communicationModeActive = false
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = savedSpeakerphoneOn
+            }
+            am.mode = savedAudioMode
+        }
+    }
+
     fun setTtsSpeaking(speaking: Boolean) {
         _ttsSpeaking.set(speaking)
     }
@@ -365,9 +429,10 @@ class AudioCaptureHub(
     }
 
     private suspend fun reopenWithProfileLocked(profile: AudioRoutingProfile) {
+        if (destroyed.get()) return
         val newPumpEpoch = _pumpEpoch.incrementAndGet()
         stopPumpLocked()
-        if (currentMode != CaptureMode.IDLE_OFF) {
+        if (!destroyed.get() && currentMode != CaptureMode.IDLE_OFF) {
             startPumpLocked(newPumpEpoch, profile)
         }
     }
@@ -400,6 +465,7 @@ class AudioCaptureHub(
         activeRecorder = null
         job?.cancel()
         runCatching { rec?.stop() }
+        restoreCommunicationModeIfNeeded()
         if (job != null && !job.isCompleted) {
             job.invokeOnCompletion {
                 runCatching { rec?.stopAndRelease() }
@@ -425,6 +491,7 @@ class AudioCaptureHub(
             withTimeoutOrNull(1_200L) { job.join() }
         }
         runCatching { rec?.stopAndRelease() }
+        restoreCommunicationModeIfNeeded()
         echoTracker.reset()
         vadEngine.reset()
     }
@@ -445,6 +512,8 @@ class AudioCaptureHub(
     }
 
     private fun startPumpLocked(myPumpEpoch: Long, profile: AudioRoutingProfile) {
+        if (destroyed.get()) return
+        enterCommunicationModeIfNeeded(profile)
         val frameSamples = vadEngine.frameSamples
         val rawRec = recorderFactory.open(profile, sampleRateHz, frameSamples) ?: return
         if (destroyed.get()) {

@@ -57,7 +57,8 @@ class VoiceInputManager(
     private val isTtsSpeaking: () -> Boolean = { false },
     private val onSpeculativePartial: ((String, Long) -> Unit)? = null,
     private val onDualColorPartial: ((stable: String, tentative: String, ttftMs: Long?) -> Unit)? = null,
-    private val onAsrTtftMeasured: ((Long) -> Unit)? = null
+    private val onAsrTtftMeasured: ((Long) -> Unit)? = null,
+    private val onSpeechOnsetBargeIn: (() -> Unit)? = null
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -80,8 +81,12 @@ class VoiceInputManager(
     private val bargeInActive = AtomicBoolean(false)
     private val destroyed = AtomicBoolean(false)
     private val wssFailedForUtterance = AtomicBoolean(false)
-    private val finalDispatchedForEpoch = AtomicLong(-1L)
-    private val finishedForEpoch = AtomicLong(-1L)
+    val routingProfileFlow get() = captureHub.routingProfile
+    private val utteranceSeq = AtomicLong(0L)
+    private val activeUtteranceId = AtomicLong(0L)
+    private val finalDispatchedForUtterance = AtomicLong(-1L)
+    private val finishedForUtterance = AtomicLong(-1L)
+    @Volatile private var wssFallbackJob: kotlinx.coroutines.Job? = null
 
     @Volatile private var activeBargeInToken: Long = 0L
     @Volatile private var activeBargeInCallback: ((String) -> Unit)? = null
@@ -211,6 +216,7 @@ class VoiceInputManager(
 
     fun stop(cancel: Boolean = false) {
         listening.set(false)
+        wssFallbackJob?.cancel()
         if (cancel) {
             asrClient?.abortSession()
             clearUtteranceBuffers()
@@ -221,8 +227,7 @@ class VoiceInputManager(
             }
         } else {
             // Manual tap to finish active dictation immediately
-            val epoch = captureHub.sessionEpoch
-            finishActiveUtterance(CaptureMode.ACTIVE_DICTATION, epoch)
+            finishActiveUtterance(CaptureMode.ACTIVE_DICTATION, activeUtteranceId.get())
         }
         mainHandler.post { runCatching { recognizer?.cancel() } }
     }
@@ -240,6 +245,7 @@ class VoiceInputManager(
 
     fun destroy() {
         if (!destroyed.compareAndSet(false, true)) return
+        wssFallbackJob?.cancel()
         listening.set(false)
         standbyActive.set(false)
         bargeInActive.set(false)
@@ -279,13 +285,17 @@ class VoiceInputManager(
                     }
                 }
             })
-            if (isDictation && !destroyed.get() && listening.get() && epoch == captureHub.sessionEpoch) {
-                openWssForEpoch(epoch, mode)
+            val uttId = utteranceSeq.incrementAndGet()
+            activeUtteranceId.set(uttId)
+            val shouldPreWarm = isDictation || mode == CaptureMode.TASK_BARGE_IN
+            val stillActive = if (mode == CaptureMode.TASK_BARGE_IN) bargeInActive.get() else listening.get()
+            if (shouldPreWarm && !destroyed.get() && stillActive && epoch == captureHub.sessionEpoch) {
+                openWssForEpoch(epoch, uttId, mode)
             }
         }
     }
 
-    private fun openWssForEpoch(epoch: Long, mode: CaptureMode) {
+    private fun openWssForEpoch(epoch: Long, uttId: Long, mode: CaptureMode) {
         val modeActive = if (mode == CaptureMode.TASK_BARGE_IN) bargeInActive.get() else listening.get()
         if (destroyed.get() || !modeActive || epoch != captureHub.sessionEpoch) return
         val client = getOrCreateAsrClient()
@@ -296,7 +306,7 @@ class VoiceInputManager(
         wssFailedForUtterance.set(false)
         val ok = client.openSession(
             sessionEpoch = epoch,
-            onEvent = { ev -> handleAsrEvent(ev, mode) },
+            onEvent = { ev -> handleAsrEvent(ev, uttId, mode) },
             onFailure = { _ -> wssFailedForUtterance.set(true) }
         )
         if (!ok) wssFailedForUtterance.set(true)
@@ -324,7 +334,14 @@ class VoiceInputManager(
                 speechStarted = true
                 utteranceStartMs = frame.capturedAtMs
                 if (frame.mode == CaptureMode.TASK_BARGE_IN) {
-                    openWssForEpoch(frame.sessionEpoch, frame.mode)
+                    // Instant <5ms TTS narration cut-off without tearing down AgentOrchestrator task state
+                    onSpeechOnsetBargeIn?.invoke()
+                    val curUtt = activeUtteranceId.get()
+                    if (finishedForUtterance.get() >= curUtt) {
+                        val nextUtt = utteranceSeq.incrementAndGet()
+                        activeUtteranceId.set(nextUtt)
+                        ioScope.launch { openWssForEpoch(frame.sessionEpoch, nextUtt, frame.mode) }
+                    }
                 }
                 val preChunks = synchronized(pcmLock) {
                     val list = preSpeechRing.toList()
@@ -351,14 +368,14 @@ class VoiceInputManager(
         }
 
         if (vad.isEndpoint || vad.shouldInvalidateEarly) {
-            finishActiveUtterance(frame.mode, frame.sessionEpoch)
+            finishActiveUtterance(frame.mode, activeUtteranceId.get())
         }
     }
 
-    private fun handleAsrEvent(ev: AsrPartialEvent, mode: CaptureMode) {
+    private fun handleAsrEvent(ev: AsrPartialEvent, uttId: Long, mode: CaptureMode) {
         if (destroyed.get() ||
             ev.sessionEpoch != captureHub.sessionEpoch ||
-            ev.sessionEpoch <= finalDispatchedForEpoch.get()
+            uttId <= finalDispatchedForUtterance.get()
         ) {
             return
         }
@@ -381,15 +398,15 @@ class VoiceInputManager(
             }
         }
         if (ev.isFinal) {
-            dispatchFinalTranscriptOnce(mode, ev.sessionEpoch, combined)
+            dispatchFinalTranscriptOnce(mode, uttId, combined)
         }
     }
 
-    private fun finishActiveUtterance(mode: CaptureMode, epoch: Long) {
+    private fun finishActiveUtterance(mode: CaptureMode, uttId: Long) {
         while (true) {
-            val prev = finishedForEpoch.get()
-            if (epoch <= prev) return
-            if (finishedForEpoch.compareAndSet(prev, epoch)) break
+            val prev = finishedForUtterance.get()
+            if (uttId <= prev) return
+            if (finishedForUtterance.compareAndSet(prev, uttId)) break
         }
         val rawPcm = synchronized(pcmLock) {
             val bytes = utterancePcm.toByteArray()
@@ -410,26 +427,27 @@ class VoiceInputManager(
 
         if (mode == CaptureMode.STANDBY_WAKE) {
             // Standby wake uses local VAD (0 tokens) and single-shot HTTP WAV only on valid speech endpoint
-            transcribeSingleShotHttpFallback(mode, epoch, rawPcm)
+            transcribeSingleShotHttpFallback(mode, uttId, rawPcm)
             return
         }
 
         if (!wssFailedForUtterance.get() && asrClient?.isWssAvailable() == true) {
             asrClient?.finishUtterance()
-            // Safety fallback if WSS final doesn't arrive within 1.5s
-            ioScope.launch {
+            // Cancellable 1.5s WSS-final safety fallback
+            wssFallbackJob?.cancel()
+            wssFallbackJob = ioScope.launch {
                 kotlinx.coroutines.delay(1_500L)
-                if (finalDispatchedForEpoch.get() != epoch) {
+                if (!destroyed.get() && finalDispatchedForUtterance.get() < uttId) {
                     val text = latestWssText.trim()
                     if (text.isNotEmpty()) {
-                        dispatchFinalTranscriptOnce(mode, epoch, text)
+                        dispatchFinalTranscriptOnce(mode, uttId, text)
                     } else {
-                        transcribeSingleShotHttpFallback(mode, epoch, rawPcm)
+                        transcribeSingleShotHttpFallback(mode, uttId, rawPcm)
                     }
                 }
             }
         } else {
-            transcribeSingleShotHttpFallback(mode, epoch, rawPcm)
+            transcribeSingleShotHttpFallback(mode, uttId, rawPcm)
         }
     }
 
@@ -446,13 +464,13 @@ class VoiceInputManager(
         }
     }
 
-    private fun dispatchFinalTranscriptOnce(mode: CaptureMode, epoch: Long, rawText: String) {
+    private fun dispatchFinalTranscriptOnce(mode: CaptureMode, uttId: Long, rawText: String) {
         val text = rawText.trim()
         if (text.isEmpty()) return
         while (true) {
-            val prev = finalDispatchedForEpoch.get()
-            if (epoch <= prev) return
-            if (finalDispatchedForEpoch.compareAndSet(prev, epoch)) break
+            val prev = finalDispatchedForUtterance.get()
+            if (uttId <= prev) return
+            if (finalDispatchedForUtterance.compareAndSet(prev, uttId)) break
         }
         when (mode) {
             CaptureMode.STANDBY_WAKE -> {

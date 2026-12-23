@@ -11,6 +11,8 @@ import app.opensky.core.RiskDegradationPolicy
 import app.opensky.core.TakeoverReason
 import app.opensky.core.TreeHealthReport
 import app.opensky.core.VisualFrameRecord
+import app.opensky.core.PreCaptureFrameBuffer
+import app.opensky.core.PreCapturedFrame
 import app.opensky.core.VisualMemoryBuffer
 import app.opensky.core.ZoomRegion
 
@@ -41,9 +43,62 @@ class TurnObservationManager(
     private val callbacks: OverlayCallbacks
 ) {
     val visualMemory = VisualMemoryBuffer(maxFrames = 8)
+    val preCaptureBuffer = PreCaptureFrameBuffer()
+
+    private var lastSentPkg: String = ""
+    private var lastSentUiFp: Long = 0L
+    private var lastSentFrameHash: Long = 0L
+    private var lastSentBase64: String? = null
+    private var lastSentSomCount: Int = -1
 
     fun reset() {
         visualMemory.reset()
+        preCaptureBuffer.invalidate()
+        lastSentPkg = ""
+        lastSentUiFp = 0L
+        lastSentFrameHash = 0L
+        lastSentBase64 = null
+        lastSentSomCount = -1
+    }
+
+    /**
+     * Lightweight API 34+ zero-flicker background pre-capture invoked during VLM thinking or settle
+     * so the next turn hits memory immediately when screen settled on the same fingerprint.
+     */
+    suspend fun preCaptureBackgroundFrame(
+        svc: OpenskyAccessibilityService,
+        profile: PerceptionProfile = PerceptionProfile.FAST
+    ) {
+        val arbiter = svc.humanPriorityArbiter
+        if (!arbiter.isScreenshotAllowed || !svc.canUseZeroFlickerWindowCapture()) return
+        val epoch = arbiter.currentEpochId
+        val pkg = svc.currentPackageName()
+        val fp = svc.fastUiFingerprint()
+        if (pkg.isBlank() || fp == 0L) return
+        val shot = svc.takeScreenJpeg(
+            somControls = emptyList(),
+            cropRegion = null,
+            profile = profile,
+            allowDisplayFallback = false
+        ) ?: return
+        if (!arbiter.isScreenshotAllowed || !arbiter.isEpochCurrent(epoch)) return
+        if (svc.currentPackageName() != pkg || svc.fastUiFingerprint() != fp) return
+        preCaptureBuffer.store(
+            PreCapturedFrame(
+                epochId = epoch,
+                packageName = pkg,
+                uiFingerprint = fp,
+                frameHash = shot.frameHash,
+                base64Jpeg = shot.base64Jpeg,
+                width = shot.width,
+                height = shot.height,
+                isLikelySecureBlack = shot.isLikelySecureBlack,
+                maxEdgePx = profile.maxEdgeNoSomPx,
+                capturedAtMs = System.currentTimeMillis(),
+                somControlCount = 0
+            ),
+            arbiter
+        )
     }
 
     suspend fun observe(
@@ -139,29 +194,63 @@ class TurnObservationManager(
 
         if (needScreenshot) {
             val somList = if (prefs.somVisualEnabled && zoomRegion == null) controls else emptyList()
-            val canZeroFlicker = svc.canUseZeroFlickerWindowCapture()
-            val shot = if (canZeroFlicker) {
-                svc.takeScreenJpeg(
-                    somControls = somList,
-                    cropRegion = zoomRegion,
-                    profile = profile,
-                    allowDisplayFallback = false
-                ) ?: callbacks.withOverlayHiddenForCapture {
-                    svc.takeScreenJpeg(
-                        somControls = somList,
-                        cropRegion = zoomRegion,
-                        profile = profile,
-                        allowDisplayFallback = true
-                    )
-                }
+            val reqEdge = if (somList.isNotEmpty()) profile.maxEdgePx else profile.maxEdgeNoSomPx
+            val preHit = if (!forceScreenshot && zoomRegion == null && tier != PerceptionTier.RECOVERY) {
+                preCaptureBuffer.consumeIfValid(
+                    arbiter = arbiter,
+                    packageName = pkg,
+                    uiFingerprint = fp,
+                    requiredMaxEdgePx = reqEdge,
+                    requiredSomCount = somList.size
+                )
+            } else null
+
+            val canSkipEncodeHash = if (!forceScreenshot &&
+                zoomRegion == null &&
+                tier != PerceptionTier.RECOVERY &&
+                lastSentPkg == pkg &&
+                lastSentUiFp == fp &&
+                lastSentSomCount == somList.size &&
+                !lastSentBase64.isNullOrEmpty()
+            ) lastSentFrameHash else null
+
+            val shot = if (preHit != null) {
+                app.opensky.android.ScreenshotResult(
+                    base64Jpeg = preHit.base64Jpeg,
+                    frameHash = preHit.frameHash,
+                    width = preHit.width,
+                    height = preHit.height,
+                    isLikelySecureBlack = preHit.isLikelySecureBlack,
+                    captureChannel = CaptureChannel.WINDOW_API34_ZERO_FLICKER
+                )
             } else {
-                callbacks.withOverlayHiddenForCapture {
+                val canZeroFlicker = svc.canUseZeroFlickerWindowCapture()
+                if (canZeroFlicker) {
                     svc.takeScreenJpeg(
                         somControls = somList,
                         cropRegion = zoomRegion,
                         profile = profile,
-                        allowDisplayFallback = true
-                    )
+                        allowDisplayFallback = false,
+                        skipEncodeIfHashMatches = canSkipEncodeHash
+                    ) ?: callbacks.withOverlayHiddenForCapture {
+                        svc.takeScreenJpeg(
+                            somControls = somList,
+                            cropRegion = zoomRegion,
+                            profile = profile,
+                            allowDisplayFallback = true,
+                            skipEncodeIfHashMatches = canSkipEncodeHash
+                        )
+                    }
+                } else {
+                    callbacks.withOverlayHiddenForCapture {
+                        svc.takeScreenJpeg(
+                            somControls = somList,
+                            cropRegion = zoomRegion,
+                            profile = profile,
+                            allowDisplayFallback = true,
+                            skipEncodeIfHashMatches = canSkipEncodeHash
+                        )
+                    }
                 }
             }
             if (shot != null) {
@@ -186,9 +275,20 @@ class TurnObservationManager(
                         takeoverReason = TakeoverReason.SECURITY_OR_PRIVACY_BARRIER
                     )
                 }
-                shotB64 = shot.base64Jpeg
+                shotB64 = if (shot.skippedUnchanged && !lastSentBase64.isNullOrEmpty()) {
+                    lastSentBase64
+                } else {
+                    shot.base64Jpeg.ifEmpty { null }
+                }
                 frameHash = shot.frameHash
                 channel = shot.captureChannel
+                if (!shotB64.isNullOrEmpty()) {
+                    lastSentPkg = pkg
+                    lastSentUiFp = fp
+                    lastSentFrameHash = frameHash
+                    lastSentBase64 = shotB64
+                    lastSentSomCount = somList.size
+                }
             }
         }
 
@@ -201,7 +301,7 @@ class TurnObservationManager(
                 uiFingerprint = fp,
                 actionSummary = "turn#$turnIndex (${controls.size} controls)",
                 visualCue = visibleText.take(240),
-                thumbnailBase64 = shotB64?.take(12_000)
+                thumbnailBase64 = null
             )
         )
 
