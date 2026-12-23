@@ -22,7 +22,8 @@ data class StepExecResult(
     val summary: String,
     val abortedByUser: Boolean = false,
     val yieldedToHuman: Boolean = false,
-    val yieldReason: String? = null
+    val yieldReason: String? = null,
+    val afterControls: List<NormalizedControl>? = null
 )
 
 /**
@@ -178,8 +179,9 @@ class StepExecutionPipeline(
             sessionState.lastSettledPkg = afterPkg
             sessionState.lastSettledFp = afterFp
             sessionState.lastSettledAtMs = System.currentTimeMillis()
+            sessionState.lastSettledControls = afterControls
             val diff = UiDiff.summarize(beforePkg, controls, afterPkg, afterControls)
-            return StepExecResult(true, "${StepDescriber.describe(step)} · $diff")
+            return StepExecResult(true, "${StepDescriber.describe(step)} · $diff", afterControls = afterControls)
         }
 
         val afterPkg = svc.currentPackageName()
@@ -220,7 +222,12 @@ class StepExecutionPipeline(
             MobileAction.CLICK_CONTROL -> {
                 val target = step.text?.trim().orEmpty()
                 if (target.isEmpty()) return false
-                val ctrl = app.opensky.core.ControlNormalizer.findUniqueByName(controls, target) ?: return false
+                val ctrl = app.opensky.core.ControlNormalizer.findUniqueByName(controls, target)
+                    ?: app.opensky.core.ControlNormalizer.findUniqueByName(
+                        svc.captureControls(namedSearch = true, updateTierSignals = false),
+                        target
+                    )
+                    ?: return false
                 val nx = ctrl.centerX.coerceIn(0, 1000)
                 val ny = ctrl.centerY.coerceIn(0, 1000)
                 callbacks.showPointerRing(nx, ny)

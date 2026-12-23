@@ -588,16 +588,38 @@ class GeminiLiveClient(
                 val num = obj.optIntOrNull("number")
                 val txt = obj.optString("text", "").takeIf { it.isNotEmpty() }
 
-                // Tolerate array coordinates emitted by MiniCPM-V / Qwen-VL (e.g. x: [500, 105] or coordinate: [500, 105])
-                val px: Int?
-                val py: Int?
+                // Tolerate array coordinates & bbox_2d emitted by MiniCPM-V / Qwen2.5-VL / Qwen3-VL
+                var px: Int?
+                var py: Int?
+                var pw: Int? = obj.optIntOrNull("w")?.takeIf { it in 0..1000 }
+                var ph: Int? = obj.optIntOrNull("h")?.takeIf { it in 0..1000 }
                 val coordArr = obj.optJSONArray("x")
                     ?: obj.optJSONArray("coordinate")
                     ?: obj.optJSONArray("coordinates")
                     ?: obj.optJSONArray("point")
+                val bboxArr = obj.optJSONArray("bbox_2d") ?: obj.optJSONArray("bbox")
                 if (coordArr != null && coordArr.length() >= 2) {
                     px = coordArr.optCoordOrNull(0)
                     py = coordArr.optCoordOrNull(1)
+                } else if (bboxArr != null && bboxArr.length() >= 4) {
+                    val bx1 = bboxArr.optCoordOrNull(0)
+                    val by1 = bboxArr.optCoordOrNull(1)
+                    val bx2 = bboxArr.optCoordOrNull(2)
+                    val by2 = bboxArr.optCoordOrNull(3)
+                    if (bx1 != null && by1 != null && bx2 != null && by2 != null && bx2 >= bx1 && by2 >= by1) {
+                        if (rawAct == "zoom") {
+                            px = bx1
+                            py = by1
+                            pw = (bx2 - bx1).coerceIn(1, 1000)
+                            ph = (by2 - by1).coerceIn(1, 1000)
+                        } else {
+                            px = (bx1 + bx2) / 2
+                            py = (by1 + by2) / 2
+                        }
+                    } else {
+                        px = obj.optCoordOrNull("x")
+                        py = obj.optCoordOrNull("y")
+                    }
                 } else {
                     px = obj.optCoordOrNull("x")
                     py = obj.optCoordOrNull("y")
@@ -633,8 +655,8 @@ class GeminiLiveClient(
                         y = py,
                         x2 = obj.optIntOrNull("x2")?.takeIf { it in 0..1000 },
                         y2 = obj.optIntOrNull("y2")?.takeIf { it in 0..1000 },
-                        w = obj.optIntOrNull("w")?.takeIf { it in 0..1000 },
-                        h = obj.optIntOrNull("h")?.takeIf { it in 0..1000 },
+                        w = pw,
+                        h = ph,
                         dy = obj.optIntOrNull("dy"),
                         text = resolvedText,
                         number = num,

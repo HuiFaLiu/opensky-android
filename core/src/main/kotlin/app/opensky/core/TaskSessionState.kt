@@ -28,6 +28,7 @@ class TaskSessionState(
     var lastSettledPkg: String = ""
     var lastSettledFp: Long = 0L
     var lastSettledAtMs: Long = 0L
+    var lastSettledControls: List<NormalizedControl> = emptyList()
     var appNotFoundLastTurn: Boolean = false
     var lastTurnFailed: Boolean = false
     var loopDetected: Boolean = false
@@ -45,6 +46,7 @@ class TaskSessionState(
         actionGuard.reset()
         completionGuard.reset()
         forceDetailedVerifyNextTurn = false
+        lastSettledControls = emptyList()
         activeZoom = null
         returnedFromZoom = false
         recalledFramesHint = ""

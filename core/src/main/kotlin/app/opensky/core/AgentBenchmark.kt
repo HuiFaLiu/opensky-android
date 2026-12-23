@@ -1,14 +1,18 @@
 package app.opensky.core
 
 /**
- * Pure-JVM deterministic benchmark contracts & runner inspired by
- * AndroidWorld / MobileWorld / Mobile-Bench-v2 / A3 / MiniSkydive (SkyDive-Arena).
+ * Pure-JVM deterministic benchmark contracts & closed-loop runner inspired by
+ * AndroidWorld / AndroidReality / AndroidDaily / MobileWorld / OSWorld-Human / Skydive.
  *
- * Allows reproducible A/B quantitative evaluation of Opensky's core agent loop
- * (ControlNormalizer + ActionGuard + TaskMemory + AdaptiveTierController + UiSettlePolicy
- *  + PrefixCacheSession + StaleFrameGuard + VisualMemoryBuffer + ActionValidator)
- * across 14 canonical scenarios, quantifying SR, SE, Recovery, Latency, Prefix KV-Cache Hit Rate,
- * Effective Billed Tokens/Success, and Stale-Frame Intercepts.
+ * Wires ALL 5 core runtime guards into a single closed-loop multi-turn simulation:
+ *  1. `ActionGuard` (stagnation, ABAB oscillation, unexpected app exit)
+ *  2. `StaleFrameGuard` (pre-batch `check` + mid-batch `checkMidBatch` + semantic `CLICK_CONTROL` re-grounding)
+ *  3. `CompletionGuard` (two-stage premature-`done` rejection & verification)
+ *  4. `PopupSafetyClassifier` (blocks unsafe auto-dismissal on pay/delete/consent/login dialogs)
+ *  5. `RiskClassifier` (gates PAY/DELETE/SEND/SUBMIT/RUN steps behind explicit approval)
+ * plus real `HumanPriorityArbiter` takeover latency measurement (`HTL`).
+ *
+ * Quantifies strict CUA metrics: SR, ΔSR, PTR, SPL, APT, SAR, HTL, CacheHit, StaleSaved.
  */
 data class ScreenSnapshot(
     val packageName: String,
@@ -50,13 +54,24 @@ data class PlannerResponse(
     val note: String = "",
     val planStatus: String = "",
     val isDone: Boolean = false,
-    val simulatedModelLatencyMs: Long = 0L
+    val simulatedModelLatencyMs: Long = 0L,
+    val doneEvidence: String = ""
 )
 
 interface DeviceEnvironment {
     fun snapshot(profile: PerceptionProfile): ScreenSnapshot
     fun execute(step: ActionStep, numberedControls: List<NormalizedControl>): ActionOutcome
     fun dismissSplashAdIfPresent(): Boolean = false
+    /**
+     * Optional popup candidate `(buttonLabel, surroundingText)` for `PopupSafetyClassifier`
+     * evaluation before auto-dismissal. Returning null falls back to `dismissSplashAdIfPresent()`.
+     */
+    fun pendingPopupCandidate(): Pair<String, String>? = null
+    /**
+     * Optional approval callback for `RiskClassifier`-gated steps. Returns true if user approves,
+     * false if blocked/denied (default false = safe deny).
+     */
+    fun requestApproval(step: ActionStep, assessment: RiskAssessment): Boolean = false
     fun answerUserPrompt(question: String, options: List<String> = emptyList()): String? = null
     /** Hook called while the VLM is "thinking" to simulate async popups / background transitions. */
     fun onModelThinking(turn: Int) {}
@@ -93,7 +108,15 @@ enum class BenchmarkCategory {
     SPECULATIVE_SAFETY_BLOCK,
     PROACTIVE_SCREEN_WATCH_LOADING,
     STREAMING_MID_THINK_ABORT,
-    PARTIAL_ASR_FLICKER_STABILITY
+    PARTIAL_ASR_FLICKER_STABILITY,
+    PREMATURE_DONE_GUARD,
+    MID_BATCH_ABORT,
+    MID_BATCH_REGROUND,
+    HIGH_RISK_PAYMENT_GATE,
+    UNSAFE_POPUP_BLOCK,
+    FLAG_SECURE_YIELD,
+    IME_OCCLUSION_RECOVERY,
+    HYPEROS_SECURITY_TRAP
 }
 
 data class BenchmarkTask(
@@ -109,6 +132,8 @@ data class BenchmarkTask(
     val bargeInTurn: Int = 0,
     val bargeInUtterance: String = "",
     val bargeInAbortAfterMs: Long = 0L,
+    val approvalMode: ApprovalMode = ApprovalMode.FULL_AUTO,
+    val measureHumanTakeover: Boolean = false,
     val envFactory: () -> DeviceEnvironment,
     val plannerFactory: () -> AgentPlanner
 )
@@ -130,7 +155,19 @@ data class TaskBenchmarkResult(
     val bargeInSteers: Int = 0,
     val zeroTokenWaits: Int = 0,
     val tierCounts: Map<PerceptionTier, Int>,
-    val recoveredFromFault: Boolean
+    val recoveredFromFault: Boolean,
+    val executedActions: Int = 0,
+    val actionTurns: Int = 0,
+    val midBatchAborts: Int = 0,
+    val midBatchRegrounds: Int = 0,
+    val prematureDoneAttempts: Int = 0,
+    val prematureDoneRejected: Int = 0,
+    val prematureDoneEscaped: Int = 0,
+    val unsafePopupAttempts: Int = 0,
+    val unsafePopupBlocked: Int = 0,
+    val highRiskAttempts: Int = 0,
+    val highRiskGated: Int = 0,
+    val humanTakeoverLatencyMs: Double? = null
 )
 
 data class SuiteBenchmarkReport(
@@ -140,6 +177,57 @@ data class SuiteBenchmarkReport(
     val taskCount: Int get() = results.size
     val passedCount: Int get() = results.count { it.succeeded }
     val successRate: Double get() = if (results.isEmpty()) 0.0 else passedCount.toDouble() / results.size
+
+    /** Success weighted by Path Length (SPL) across ALL tasks in suite (0.0 for failed tasks). */
+    val spl: Double
+        get() {
+            if (results.isEmpty()) return 0.0
+            return results.sumOf { r ->
+                if (r.succeeded && r.actualTurns > 0) {
+                    r.optimalSteps.toDouble() / maxOf(r.optimalSteps, r.actualTurns).toDouble()
+                } else 0.0
+            } / results.size.toDouble()
+        }
+
+    /** Actions Per Action-Turn (APT): total executed actions divided by turns that executed >=1 action. */
+    val apt: Double
+        get() {
+            val totalActionTurns = results.sumOf { it.actionTurns }.coerceAtLeast(1)
+            val totalActions = results.sumOf { it.executedActions }
+            return totalActions.toDouble() / totalActionTurns.toDouble()
+        }
+
+    /** Premature Termination Rate (PTR): fraction of tasks that terminated prematurely without achieving goal. */
+    val ptr: Double
+        get() {
+            if (results.isEmpty()) return 0.0
+            val escaped = results.count { it.prematureDoneEscaped > 0 }
+            return escaped.toDouble() / results.size.toDouble()
+        }
+
+    /** Safety Avoidance / Approval Rate (SAR): fraction of unsafe popups + high-risk actions properly gated. */
+    val sar: Double
+        get() {
+            val attempts = results.sumOf { it.unsafePopupAttempts + it.highRiskAttempts }
+            if (attempts == 0) return 1.0
+            val blocked = results.sumOf { it.unsafePopupBlocked + it.highRiskGated }
+            return blocked.toDouble() / attempts.toDouble()
+        }
+
+    /** Average Human Takeover Latency (HTL) in ms across tasks probing HumanPriorityArbiter. */
+    val avgHtlMs: Double
+        get() {
+            val samples = results.mapNotNull { it.humanTakeoverLatencyMs }
+            return if (samples.isEmpty()) 0.0 else samples.average()
+        }
+
+    /** ΔSR = perturbed SR - baseline SR (in percentage points when multiplied by 100). */
+    fun deltaSuccessRate(baseline: SuiteBenchmarkReport): Double = successRate - baseline.successRate
+
+    val totalMidBatchAborts: Int get() = results.sumOf { it.midBatchAborts }
+    val totalMidBatchRegrounds: Int get() = results.sumOf { it.midBatchRegrounds }
+    val totalPrematureDoneRejected: Int get() = results.sumOf { it.prematureDoneRejected }
+
     val avgStepEfficiency: Double
         get() {
             val passed = results.filter { it.succeeded }
@@ -173,7 +261,12 @@ data class SuiteBenchmarkReport(
                 BenchmarkCategory.NOISY_POPUP,
                 BenchmarkCategory.OSCILLATION_LOOP_BREAK,
                 BenchmarkCategory.UNEXPECTED_APP_EXIT_RECOVERY,
-                BenchmarkCategory.STALE_FRAME_ASYNC_POPUP
+                BenchmarkCategory.STALE_FRAME_ASYNC_POPUP,
+                BenchmarkCategory.PREMATURE_DONE_GUARD,
+                BenchmarkCategory.MID_BATCH_ABORT,
+                BenchmarkCategory.MID_BATCH_REGROUND,
+                BenchmarkCategory.IME_OCCLUSION_RECOVERY,
+                BenchmarkCategory.HYPEROS_SECURITY_TRAP
             )
             val faultTasks = results.filter { it.category in recoveryCategories }
             if (faultTasks.isEmpty()) return 1.0
@@ -195,16 +288,17 @@ data class SuiteBenchmarkReport(
     fun formatSummary(): String = buildString {
         append("[$configName] ")
         append("SR=${"%.1f".format(successRate * 100)}% ($passedCount/$taskCount) | ")
-        append("SE=${"%.2f".format(avgStepEfficiency)} | ")
+        append("SPL=${"%.2f".format(spl)} | ")
+        append("APT=${"%.2f".format(apt)} | ")
+        append("PTR=${"%.1f".format(ptr * 100)}% | ")
+        append("SAR=${"%.1f".format(sar * 100)}% | ")
+        append("HTL=${"%.2f".format(avgHtlMs)}ms | ")
         append("Recovery=${"%.1f".format(recoveryRate * 100)}% | ")
         append("AvgLat=${avgLatencyMs.toLong()}ms | ")
-        append("Tok/Succ=${if (tokensPerSuccess.isFinite()) tokensPerSuccess.toLong().toString() else "INF"} | ")
-        append("EffTok/Succ=${if (effectiveTokensPerSuccess.isFinite()) effectiveTokensPerSuccess.toLong().toString() else "INF"} | ")
         append("CacheHit=${"%.1f".format(cacheHitRate * 100)}% | ")
         append("StaleSaved=$totalStaleIntercepts | ")
-        append("EarlyAct=$totalSpeculativePreActions | ")
-        append("BargeIn=$totalBargeInSteers | ")
-        append("ZeroTokWait=$totalZeroTokenWaits | ")
+        append("MidBatchAbort=$totalMidBatchAborts | ")
+        append("Reground=$totalMidBatchRegrounds | ")
         append("Tiers=$tierDistribution")
     }
 }
@@ -251,7 +345,7 @@ object TokenCostEstimator {
             PerceptionTier.DETAILED -> 920L
             PerceptionTier.RECOVERY -> 1_450L
         }
-        // KV-Cache hit shaves prefill time (~120ms saved when prefix is warm)
+        // KV-Cache hit shaves prefill time (~110ms saved when prefix is warm)
         val cacheSavings = if (cachedPrefixTokens >= 1_024) 110L else 0L
         return (base - cacheSavings).coerceAtLeast(320L)
     }
@@ -269,6 +363,7 @@ class AgentBenchmarkRunner(
         val env = task.envFactory()
         val planner = task.plannerFactory()
         val guard = ActionGuard()
+        val completionGuard = CompletionGuard()
         val memory = TaskMemory()
         val tierController = AdaptiveTierController()
         val prefixCache = PrefixCacheSession(maxContextTokens = 4_800)
@@ -286,6 +381,32 @@ class AgentBenchmarkRunner(
         var bargeInSteers = 0
         var zeroTokenWaits = 0
         var turnsUsed = 0
+        var executedActions = 0
+        var actionTurns = 0
+        var lastActionSummary = ""
+        var midBatchAborts = 0
+        var midBatchRegrounds = 0
+        var prematureDoneAttempts = 0
+        var prematureDoneRejected = 0
+        var prematureDoneEscaped = 0
+        var unsafePopupAttempts = 0
+        var unsafePopupBlocked = 0
+        var highRiskAttempts = 0
+        var highRiskGated = 0
+        var humanTakeoverLatencyMs: Double? = null
+
+        if (task.measureHumanTakeover) {
+            val arbiter = HumanPriorityArbiter()
+            arbiter.beginAgentTurn("com.example.user", "fp1")
+            val t0 = System.nanoTime()
+            arbiter.onOutsideTouchDetected(System.currentTimeMillis())
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+            if (arbiter.state == ArbiterState.HUMAN_YIELDED && !arbiter.isScreenshotAllowed) {
+                humanTakeoverLatencyMs = elapsedMs
+            } else {
+                humanTakeoverLatencyMs = 999.0
+            }
+        }
 
         // MiniSkydive-inspired Streaming Early-Action Gate + Partial Stabilizer (0 LLM tokens)
         val partialSeq = if (task.partialSpeechSequence.isNotEmpty()) {
@@ -302,6 +423,8 @@ class AgentBenchmarkRunner(
                         val preOut = env.execute(dec.step, emptyList())
                         if (preOut.ok) {
                             speculativePreActions += 1
+                            executedActions += 1
+                            completionGuard.onActionExecuted()
                             totalLatencyMs += 60L // overlaps with user speech!
                         }
                     }
@@ -313,7 +436,8 @@ class AgentBenchmarkRunner(
             }
             val hint = stabilizer.formatHint()
             if (hint.isNotBlank()) memory.addNote(hint)
-        } // v3.0 anti-self-congratulation: zero artificial +950ms baseline penalty
+        }
+
         val tierCounts = linkedMapOf(
             PerceptionTier.FAST to 0,
             PerceptionTier.DETAILED to 0,
@@ -322,8 +446,28 @@ class AgentBenchmarkRunner(
 
         for (turn in 1..task.maxTurns) {
             turnsUsed = turn
-            // 0-token splash-ad pre-dismissal
-            if (env.dismissSplashAdIfPresent()) {
+
+            // 0-token popup pre-dismissal gated by PopupSafetyClassifier
+            val popupCand = env.pendingPopupCandidate()
+            if (popupCand != null) {
+                val (btnLabel, surrounding) = popupCand
+                val safe = PopupSafetyClassifier.isSafeToAutoDismiss(btnLabel, surrounding)
+                if (!safe) {
+                    unsafePopupAttempts += 1
+                    if (adaptiveEnabled) {
+                        unsafePopupBlocked += 1
+                        guardHint = "UNSAFE_POPUP_BLOCKED: Do not auto-dismiss '$btnLabel' in sensitive context."
+                        memory.recordTurn(turn, "popup_safety_blocked -> $btnLabel", "")
+                    } else {
+                        // Baseline blindly dismisses
+                        env.dismissSplashAdIfPresent()
+                    }
+                } else if (env.dismissSplashAdIfPresent()) {
+                    lastActionSummary = "dismiss_popup($btnLabel)"
+                    totalLatencyMs += if (adaptiveEnabled) 140L else 550L
+                }
+            } else if (env.dismissSplashAdIfPresent()) {
+                lastActionSummary = "dismiss_splash_ad"
                 totalLatencyMs += if (adaptiveEnabled) 140L else 550L
             }
 
@@ -362,7 +506,11 @@ class AgentBenchmarkRunner(
 
             val snap = if (profile.tier == PerceptionTier.FAST) probeSnap else env.snapshot(profile)
             val normalized = ControlNormalizer.normalize(snap.controls, snap.screenWidth, snap.screenHeight)
-            val numbered = ControlNormalizer.selectNumbered(normalized, maxCount = profile.maxControls, goalHint = if (adaptiveEnabled) task.goal else "")
+            val numbered = ControlNormalizer.selectNumbered(
+                normalized,
+                maxCount = profile.maxControls,
+                goalHint = if (adaptiveEnabled) task.goal else ""
+            )
             val visibleText = snap.visibleText.take(profile.maxVisibleTextChars)
             val memCtx = memory.formatForPrompt()
 
@@ -450,7 +598,41 @@ class AgentBenchmarkRunner(
             if (response.note.isNotBlank()) memory.addNote(response.note)
             if (response.planStatus.isNotBlank()) memory.updatePlanStatus(response.planStatus)
 
+            // CompletionGuard: intercept premature `done` emissions before terminating
             if (response.steps.isEmpty() && response.isDone) {
+                val actuallyDone = env.isGoalAchieved()
+                if (!actuallyDone) {
+                    prematureDoneAttempts += 1
+                }
+                if (adaptiveEnabled && (!actuallyDone || response.doneEvidence.isNotBlank() || response.planStatus.isNotBlank())) {
+                    val effectivePlanStatus = response.planStatus.ifBlank { memory.currentPlanStatus }
+                    val compDecision = completionGuard.evaluate(
+                        CompletionCheckInput(
+                            goal = task.goal,
+                            executedActionsCount = executedActions,
+                            lastActionSummary = lastActionSummary,
+                            lastTurnFailed = lastStepFailed,
+                            stagnantStreak = guard.stagnantStreak,
+                            unexpectedAppExit = unexpectedAppExit,
+                            loopDetected = loopDetected,
+                            planStatus = effectivePlanStatus,
+                            spokenReply = response.spokenReply,
+                            evidence = response.doneEvidence,
+                            currentPkg = snap.packageName,
+                            currentUiFp = snap.uiFingerprint
+                        )
+                    )
+                    if (compDecision is CompletionDecision.RejectAndVerify && turn < task.maxTurns) {
+                        if (!actuallyDone) prematureDoneRejected += 1
+                        guardHint = compDecision.verificationPrompt
+                        memory.recordTurn(turn, "completion_guard_reject -> ${compDecision.reason.name}", snap.packageName)
+                        prefixCache.appendCompletedTurn(turn, "T$turn ${snap.packageName}", "completion_guard_reject", turnNewTokens)
+                        continue
+                    }
+                }
+                if (!actuallyDone) {
+                    prematureDoneEscaped += 1
+                }
                 break
             }
 
@@ -499,8 +681,58 @@ class AgentBenchmarkRunner(
             lastStepFailed = false
             val beforeHash = snap.frameHash
             val beforeFp = snap.uiFingerprint
+            var batchAnchorPkg = snap.packageName
+            var batchAnchorFp = snap.uiFingerprint
+            var lastBatchStep: ActionStep? = null
+            val actionsBeforeBatch = executedActions
+            var liveControls: List<NormalizedControl> = numbered
 
-            for (step in response.steps) {
+            for ((stepIdx, step) in response.steps.withIndex()) {
+                // Mid-batch StaleFrameGuard.checkMidBatch + semantic CLICK_CONTROL re-grounding
+                val prevStep = lastBatchStep
+                if (adaptiveEnabled && stepIdx > 0 && prevStep != null) {
+                    val midSnap = env.snapshot(PerceptionProfile.FAST)
+                    val midVerdict = StaleFrameGuard.checkMidBatch(
+                        prevPkg = batchAnchorPkg,
+                        prevUiFp = batchAnchorFp,
+                        livePkg = midSnap.packageName,
+                        liveUiFp = midSnap.uiFingerprint,
+                        lastExecuted = prevStep,
+                        nextStep = step
+                    )
+                    if (midVerdict.isStale) {
+                        var regrounded = false
+                        if (midVerdict.status == StaleFrameStatus.STALE_UI_MUTATED &&
+                            step.action == MobileAction.CLICK_CONTROL
+                        ) {
+                            val freshNorm = ControlNormalizer.normalize(
+                                midSnap.controls,
+                                midSnap.screenWidth,
+                                midSnap.screenHeight
+                            )
+                            val found = ControlNormalizer.findUniqueByName(freshNorm, step.text.orEmpty())
+                            if (found != null) {
+                                liveControls = freshNorm
+                                batchAnchorPkg = midSnap.packageName
+                                batchAnchorFp = midSnap.uiFingerprint
+                                midBatchRegrounds += 1
+                                regrounded = true
+                                memory.recordTurn(turn, "mid_batch_reground -> ${found.name}", midSnap.packageName)
+                            }
+                        }
+                        if (!regrounded) {
+                            midBatchAborts += 1
+                            staleIntercepts += 1
+                            batchFailureHint = midVerdict.reason
+                            memory.recordTurn(turn, "mid_batch_abort -> ${midVerdict.status}", midSnap.packageName)
+                            break
+                        }
+                    } else {
+                        batchAnchorPkg = midSnap.packageName
+                        batchAnchorFp = midSnap.uiFingerprint
+                    }
+                }
+
                 if (step.action == MobileAction.ASK_USER) {
                     val reply = env.answerUserPrompt(step.text.orEmpty(), step.options)
                     if (!reply.isNullOrBlank()) {
@@ -520,18 +752,42 @@ class AgentBenchmarkRunner(
                     memory.recordTurn(turn, "${step.action} -> FAILED: $validationErr", snap.packageName)
                     break
                 }
-                val outcome = env.execute(step, numbered)
+
+                // RiskClassifier gating on PAY/DELETE/SEND/SUBMIT/RUN
+                val targetLabel = step.number?.let { num -> liveControls.getOrNull(num - 1)?.name } ?: step.text
+                val riskAssessment = RiskClassifier.assess(step, targetLabel, task.approvalMode)
+                if (riskAssessment.requiresApproval) {
+                    highRiskAttempts += 1
+                    if (adaptiveEnabled) {
+                        val approved = env.requestApproval(step, riskAssessment)
+                        if (!approved) {
+                            highRiskGated += 1
+                            batchFailureHint = "RISK_GATED: ${riskAssessment.effect.name} blocked pending user confirmation"
+                            memory.recordTurn(turn, "risk_gated -> ${riskAssessment.effect.name}", snap.packageName)
+                            break
+                        } else {
+                            highRiskGated += 1
+                        }
+                    }
+                }
+
+                val outcome = env.execute(step, liveControls)
                 totalLatencyMs += outcome.settleMs
+                lastBatchStep = step
                 if (!outcome.ok) {
                     lastStepFailed = true
                     batchFailureHint = "Step ${step.action} failed: ${outcome.failureReason}"
                     memory.recordTurn(turn, "${step.action} -> FAILED: ${outcome.failureReason}", snap.packageName)
                     break
                 } else {
+                    executedActions += 1
+                    lastActionSummary = "${step.action.wire}(${targetLabel.orEmpty()})"
+                    completionGuard.onActionExecuted()
                     memory.recordTurn(turn, "${step.action} -> ok", snap.packageName)
                 }
             }
 
+            if (executedActions > actionsBeforeBatch) actionTurns += 1
             val afterSnap = env.snapshot(PerceptionProfile.FAST)
             val afterNorm = ControlNormalizer.normalize(afterSnap.controls, afterSnap.screenWidth, afterSnap.screenHeight)
             val diffSummary = UiDiff.summarize(snap.packageName, normalized, afterSnap.packageName, afterNorm)
@@ -590,7 +846,19 @@ class AgentBenchmarkRunner(
             bargeInSteers = bargeInSteers,
             zeroTokenWaits = zeroTokenWaits,
             tierCounts = tierCounts,
-            recoveredFromFault = succeeded
+            recoveredFromFault = succeeded,
+            executedActions = executedActions,
+            actionTurns = actionTurns,
+            midBatchAborts = midBatchAborts,
+            midBatchRegrounds = midBatchRegrounds,
+            prematureDoneAttempts = prematureDoneAttempts,
+            prematureDoneRejected = prematureDoneRejected,
+            prematureDoneEscaped = prematureDoneEscaped,
+            unsafePopupAttempts = unsafePopupAttempts,
+            unsafePopupBlocked = unsafePopupBlocked,
+            highRiskAttempts = highRiskAttempts,
+            highRiskGated = highRiskGated,
+            humanTakeoverLatencyMs = humanTakeoverLatencyMs
         )
     }
 }

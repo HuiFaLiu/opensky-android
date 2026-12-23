@@ -401,8 +401,11 @@ class OpenskyCoreTest {
         val a = listOf(ActionStep(MobileAction.TAP, x = 200, y = 400))
         val b = listOf(ActionStep(MobileAction.TAP, x = 800, y = 400))
 
-        // Blinking cursor changes pixel frameHash, but UI fingerprint stays identical -> still flagged!
-        val h1 = guard.recordAndCheck(a, beforeHash = 100L, afterHash = 101L, beforeUiFp = 555L, afterUiFp = 555L)
+        // Real visual frame change on WebView/Canvas overrides stale container UI fingerprint -> allowed
+        val hVisual = guard.recordAndCheck(a, beforeHash = 100L, afterHash = 101L, beforeUiFp = 555L, afterUiFp = 555L)
+        assertNull(hVisual)
+        // When frameHash is unavailable (0L) and UI fingerprint stays identical -> flagged as stagnant
+        val h1 = guard.recordAndCheck(a, beforeHash = 0L, afterHash = 0L, beforeUiFp = 555L, afterUiFp = 555L)
         assertNotNull(h1)
 
         // A -> B -> A -> B oscillation even when screen hashes toggle between two states

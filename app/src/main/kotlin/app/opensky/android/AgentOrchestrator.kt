@@ -406,7 +406,8 @@ class AgentOrchestrator(
                     zoomRegion = activeZoomForTurn,
                     lastSettledPkg = sessionState.lastSettledPkg,
                     lastSettledFp = sessionState.lastSettledFp,
-                    lastSettledAtMs = sessionState.lastSettledAtMs
+                    lastSettledAtMs = sessionState.lastSettledAtMs,
+                    lastSettledControls = sessionState.lastSettledControls
                 )
                 if (obs.requiresHumanYield) {
                     val reason = obs.takeoverReason
@@ -642,6 +643,7 @@ class AgentOrchestrator(
                 var batchAnchorPkg = obs.packageName
                 var batchAnchorFp = obs.uiFingerprint
                 var lastBatchStep: ActionStep? = null
+                var liveControls: List<NormalizedControl> = obs.controls
 
                 for ((stepIdx, rawStep) in plan.steps.withIndex()) {
                     if (!sessionGuard.isActive(token)) break
@@ -665,12 +667,31 @@ class AgentOrchestrator(
                             nextStep = step
                         )
                         if (midVerdict.isStale) {
-                            val remainingCount = plan.steps.size - stepIdx
-                            val skipMsg = "[批处理安全中止] 第${stepIdx}步后界面变化，跳过剩余${remainingCount}步并重新观察"
-                            executedSummaries.add(skipMsg)
-                            stepHistory.add(skipMsg)
-                            lastGuardHint = midVerdict.reason
-                            break
+                            var regrounded = false
+                            if (midVerdict.status == app.opensky.core.StaleFrameStatus.STALE_UI_MUTATED &&
+                                step.action == MobileAction.CLICK_CONTROL
+                            ) {
+                                val freshControls = svc.captureControls(namedSearch = true, updateTierSignals = false)
+                                val found = app.opensky.core.ControlNormalizer.findUniqueByName(
+                                    freshControls,
+                                    step.text.orEmpty()
+                                )
+                                if (found != null) {
+                                    liveControls = freshControls
+                                    batchAnchorPkg = livePkg
+                                    batchAnchorFp = liveFp
+                                    regrounded = true
+                                    stepHistory.add("[批内语义重定位] ${found.name}")
+                                }
+                            }
+                            if (!regrounded) {
+                                val remainingCount = plan.steps.size - stepIdx
+                                val skipMsg = "[批处理安全中止] 第${stepIdx}步后界面变化，跳过剩余${remainingCount}步并重新观察"
+                                executedSummaries.add(skipMsg)
+                                stepHistory.add(skipMsg)
+                                lastGuardHint = midVerdict.reason
+                                break
+                            }
                         }
                         batchAnchorPkg = livePkg
                         batchAnchorFp = liveFp
@@ -728,8 +749,9 @@ class AgentOrchestrator(
                         speculativeResult = null
                         sr
                     } else {
-                        pipeline.executeStep(step, svc, obs.controls, sessionState, isLastInBatch = isLastInBatch)
+                        pipeline.executeStep(step, svc, liveControls, sessionState, isLastInBatch = isLastInBatch)
                     }
+                    res.afterControls?.let { liveControls = it }
                     lastBatchStep = step
                     executedInStream.add(step)
                     executedSummaries.add(res.summary)

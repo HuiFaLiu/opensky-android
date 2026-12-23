@@ -1664,6 +1664,7 @@ class OpenskyBenchmarkTest {
             confirmed = true
             return "确认删除"
         }
+        override fun requestApproval(step: ActionStep, assessment: RiskAssessment): Boolean = confirmed
         override fun execute(step: ActionStep, numberedControls: List<NormalizedControl>): ActionOutcome {
             if (step.action == MobileAction.CLICK_NUMBER && confirmed) {
                 deleted = true

@@ -969,6 +969,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         private val toolNames = linkedMapOf<Int, String>()
         private val stepExtractors = linkedMapOf<Int, app.opensky.core.StreamingStepExtractor>()
         private var finishedByLength = false
+        private var sawTerminalSignal = false
+        private var malformedSseFrame = false
         private var previewOffset = 0
         private var capturedUsage: app.opensky.core.ProviderTokenUsage? = null
         private val streamGuard = app.opensky.core.StreamGuard(
@@ -978,11 +980,19 @@ class VisionAiClient(private val prefs: PrefsStore) {
 
         /** Returns true when stream can be closed early (finish_reason or [DONE]). */
         fun feedLine(rawLine: String): Boolean {
-            val line = rawLine.trim()
+            val line = rawLine.removePrefix("﻿").trim()
             if (!line.startsWith("data:")) return false
             val data = line.removePrefix("data:").trim()
-            if (data == "[DONE]") return true
-            val obj = runCatching { JSONObject(data) }.getOrNull() ?: return false
+            if (data == "[DONE]") {
+                sawTerminalSignal = true
+                return true
+            }
+            if (data.isEmpty()) return false
+            val obj = runCatching { JSONObject(data) }.getOrNull()
+            if (obj == null) {
+                malformedSseFrame = true
+                return false
+            }
             val usageObj = obj.optJSONObject("usage")
             if (usageObj != null) {
                 val cached = usageObj.optJSONObject("prompt_tokens_details")?.optInt("cached_tokens", 0)
@@ -1023,7 +1033,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                         val frag = fn.optString("arguments", "")
                         if (frag.isNotEmpty() && frag != "null") {
                             toolArgBuffers.getOrPut(idx) { StringBuilder() }.append(frag)
-                            if (onStepPreview != null && idx == 0) {
+                            if (onStepPreview != null && idx == 0 && resolvedName == "mobile_action") {
                                 val extractor = stepExtractors.getOrPut(idx) { app.opensky.core.StreamingStepExtractor() }
                                 for (stepJson in extractor.feedDelta(frag)) {
                                     val so = runCatching { JSONObject(stepJson) }.getOrNull() ?: continue
@@ -1039,10 +1049,14 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 val fr = choice.optString("finish_reason", "")
                 if (fr == "length") {
                     finishedByLength = true
+                    sawTerminalSignal = true
                     streamGuard.onFinishReason(fr)
                     return true
                 }
-                if (fr == "tool_calls" || fr == "stop") return true
+                if (fr == "tool_calls" || fr == "stop") {
+                    sawTerminalSignal = true
+                    return true
+                }
             }
             return false
         }
@@ -1051,7 +1065,9 @@ class VisionAiClient(private val prefs: PrefsStore) {
             val steps = mutableListOf<ActionStep>()
             var noteOut = ""
             var planStatusOut = ""
-            var hadTruncatedToolJson = finishedByLength
+            var hadTruncatedToolJson = finishedByLength ||
+                (malformedSseFrame && !sawTerminalSignal) ||
+                (!sawTerminalSignal && toolArgBuffers.isNotEmpty())
             if (!finishedByLength) {
                 for ((_, sb) in toolArgBuffers.entries.sortedBy { it.key }) {
                     val rawArgs = sb.toString().trim()
@@ -1143,7 +1159,11 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     )
                 )
 
-        fun extractStepsFromTextFallback(content: String): List<ActionStep> {
+        fun extractStepsFromTextFallback(rawContent: String): List<ActionStep> {
+            val content = rawContent
+                .replace(Regex("(?is)<think>.*?</think>"), "")
+                .replace(Regex("(?im)^```[a-zA-Z0-9_-]*\\s*$"), "")
+                .replace("```", "")
             var i = 0
             while (i < content.length) {
                 val start = content.indexOf('{', i)

@@ -54,7 +54,8 @@ class TurnObservationManager(
         forceScreenshot: Boolean = false,
         lastSettledPkg: String = "",
         lastSettledFp: Long = 0L,
-        lastSettledAtMs: Long = 0L
+        lastSettledAtMs: Long = 0L,
+        lastSettledControls: List<NormalizedControl> = emptyList()
     ): TurnObservation {
         val profile = when (tier) {
             PerceptionTier.FAST -> PerceptionProfile.FAST
@@ -91,8 +92,12 @@ class TurnObservationManager(
             )
         }
 
-        // 3. A11y control extraction + TreeHealthScorer
-        val controls = svc.captureControls(maxNodesOverride = profile.rawMaxNodes).take(profile.maxControls)
+        // 3. A11y control extraction + TreeHealthScorer (reuse post-action afterControls when settled & fresh)
+        val controls = if (recentlySettled && lastSettledControls.isNotEmpty()) {
+            lastSettledControls.take(profile.maxControls)
+        } else {
+            svc.captureControls(maxNodesOverride = profile.rawMaxNodes).take(profile.maxControls)
+        }
         val visibleText = svc.captureVisiblePageText(maxChars = profile.maxVisibleTextChars)
         val pkg = svc.currentPackageName()
         val fp = svc.fastUiFingerprint()

@@ -56,8 +56,15 @@ object RiskClassifier {
         targetLabel: String? = null,
         approvalMode: ApprovalMode = ApprovalMode.FULL_AUTO
     ): RiskAssessment {
+        val rawLabel = (targetLabel ?: step.text ?: "").trim()
+        val isSafeDismissLabel = Regex(
+            """^(?:关闭|取消|跳过|暂不|不了|退出|返回|close|cancel|dismiss|skip)\b|^(?:关闭|取消|跳过|暂不|不了)""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(rawLabel)
         val textToInspect = listOfNotNull(targetLabel, step.text, step.reason).joinToString(" ")
-        val localEffect = when {
+        val localEffect = if (isSafeDismissLabel) {
+            RiskEffect.NONE
+        } else when {
             PAY_WORDS.containsMatchIn(textToInspect) -> RiskEffect.PAY
             DELETE_WORDS.containsMatchIn(textToInspect) -> RiskEffect.DELETE
             RUN_WORDS.containsMatchIn(textToInspect) -> RiskEffect.RUN
