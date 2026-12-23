@@ -94,8 +94,10 @@ class HumanPriorityArbiter(
         for (i in 0 until 4) set(i, -1L)
     }
     private val ownOverlayDownIdx = AtomicInteger(0)
+    private val _lastOwnOverlayTouchWallMs = AtomicLong(-1L)
     private val _lastOutsideTouchAtMs = AtomicLong(-1L)
     private val _preYieldSnapshot = AtomicReference<PreYieldSnapshot?>(null)
+    @Volatile var touchYieldEnabled: Boolean = true
     @Volatile private var selfCancellingGesture: Boolean = false
     @Volatile private var currentForegroundPkg: String = ""
     @Volatile private var currentForegroundActivity: String = ""
@@ -241,9 +243,10 @@ class HumanPriorityArbiter(
     }
 
     // --- Signal 1: Single-sentinel ACTION_OUTSIDE + 4-slot self-overlay ring buffer ---
-    fun onOwnOverlayTouchDown(downTimeMs: Long) {
+    fun onOwnOverlayTouchDown(downTimeMs: Long, nowMs: Long = System.currentTimeMillis()) {
         val slot = ownOverlayDownIdx.getAndIncrement() and 3
         ownOverlayDownTimesMs.set(slot, downTimeMs)
+        _lastOwnOverlayTouchWallMs.set(nowMs)
     }
 
     private fun isOwnOverlayDownTime(downTimeMs: Long): Boolean {
@@ -266,6 +269,9 @@ class HumanPriorityArbiter(
 
     fun onOutsideTouchDetected(downTimeMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (isOwnOverlayDownTime(downTimeMs)) return false
+        val ownWall = _lastOwnOverlayTouchWallMs.get()
+        if (ownWall >= 0L && (nowMs - ownWall) in 0L..350L) return false
+        if (!touchYieldEnabled) return false
         _lastOutsideTouchAtMs.set(nowMs)
         if (_state.get() != ArbiterState.AGENT_ACTIVE) return false
         val lease = _activeLease.get()
@@ -275,7 +281,7 @@ class HumanPriorityArbiter(
 
     // --- Signal 2: GestureResultCallback.onCancelled() ---
     fun onGestureCancelledBySystem(nowMs: Long = System.currentTimeMillis()): Boolean {
-        if (selfCancellingGesture) return false
+        if (selfCancellingGesture || !touchYieldEnabled) return false
         if (_state.get() != ArbiterState.AGENT_ACTIVE) return false
         return triggerYield(TakeoverReason.GESTURE_CANCELLED_BY_HUMAN, nowMs, removeAllOverlays = false)
     }
@@ -290,6 +296,7 @@ class HumanPriorityArbiter(
         scrollDelta: Int = 0,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
+        if (!touchYieldEnabled) return false
         if (_state.get() != ArbiterState.AGENT_ACTIVE) return false
         if (pkg.isEmpty() || pkg == ownPackageName) return false
         val lease = _activeLease.get()
@@ -336,6 +343,7 @@ class HumanPriorityArbiter(
                 return false
             }
         }
+        if (!touchYieldEnabled) return false
         if (isSystemLauncherOrUi || (currentForegroundPkg.isNotBlank() && newPkg != currentForegroundPkg)) {
             return triggerYield(
                 reason = TakeoverReason.FOREGROUND_APP_ESCAPE,
@@ -377,7 +385,7 @@ class HumanPriorityArbiter(
     ): String {
         val snap = synchronized(transitionLock) {
             val s = _preYieldSnapshot.getAndSet(null)
-            beginAgentTurn(foregroundPkg = afterPkg, activity = afterActivity, treeHash = afterTreeHash, launchGraceMs = 500L)
+            beginAgentTurn(foregroundPkg = afterPkg, activity = afterActivity, treeHash = afterTreeHash, launchGraceMs = 900L)
             s
         }
         val pkgChanged = snap != null && snap.beforePkg.isNotBlank() && snap.beforePkg != afterPkg

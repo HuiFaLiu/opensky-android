@@ -1,6 +1,15 @@
 package app.opensky.android.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -38,6 +47,7 @@ fun SkillsPrivacyTabScreen(
     var wfSteps by remember { mutableStateOf("") }
     var showAddWorkflow by remember { mutableStateOf(false) }
     var denyPkg by remember { mutableStateOf("") }
+    var pendingDeleteWf by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -83,8 +93,15 @@ fun SkillsPrivacyTabScreen(
                     placeholder = { Text("排除的应用", fontSize = 14.sp, color = LocalSoraPalette.current.textHint) },
                     modifier = Modifier.weight(1f),
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        if (denyPkg.isNotBlank()) {
+                            vm.addPrivacyPackage(denyPkg)
+                            denyPkg = ""
+                        }
+                    }),
                     colors = glassTextFieldColors(),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(14.dp)
                 )
                 GlassPillChip(
                     text = "添加",
@@ -135,36 +152,42 @@ fun SkillsPrivacyTabScreen(
                 )
             }
 
-            if (showAddWorkflow) {
-                OutlinedTextField(
-                    value = wfName,
-                    onValueChange = { wfName = it },
-                    placeholder = { Text("名称", fontSize = 14.sp, color = LocalSoraPalette.current.textHint) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    colors = glassTextFieldColors(),
-                    shape = RoundedCornerShape(12.dp)
-                )
-                OutlinedTextField(
-                    value = wfSteps,
-                    onValueChange = { wfSteps = it },
-                    placeholder = { Text("每行一条步骤", fontSize = 14.sp, color = LocalSoraPalette.current.textHint) },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 2,
-                    colors = glassTextFieldColors(),
-                    shape = RoundedCornerShape(12.dp)
-                )
-                AuroraPrimaryButton(
-                    text = "保存",
-                    enabled = wfName.isNotBlank() && wfSteps.isNotBlank(),
-                    onClick = {
-                        vm.saveWorkflow(wfName, wfSteps)
-                        wfName = ""
-                        wfSteps = ""
-                        showAddWorkflow = false
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
+            AnimatedVisibility(
+                visible = showAddWorkflow,
+                enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = wfName,
+                        onValueChange = { wfName = it },
+                        placeholder = { Text("名称", fontSize = 14.sp, color = LocalSoraPalette.current.textHint) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        colors = glassTextFieldColors(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    OutlinedTextField(
+                        value = wfSteps,
+                        onValueChange = { wfSteps = it },
+                        placeholder = { Text("每行一条步骤", fontSize = 14.sp, color = LocalSoraPalette.current.textHint) },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        colors = glassTextFieldColors(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    AuroraPrimaryButton(
+                        text = "保存",
+                        enabled = wfName.isNotBlank() && wfSteps.isNotBlank(),
+                        onClick = {
+                            vm.saveWorkflow(wfName, wfSteps)
+                            wfName = ""
+                            wfSteps = ""
+                            showAddWorkflow = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
 
             state.workflows.forEach { wf ->
@@ -189,11 +212,20 @@ fun SkillsPrivacyTabScreen(
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.clickable { onRunWorkflow(wf.name) }.padding(4.dp)
                         )
+                        val confirming = pendingDeleteWf == wf.name
                         Text(
-                            text = "删除",
-                            color = LocalSoraPalette.current.textHint,
+                            text = if (confirming) "确认删除?" else "删除",
+                            color = if (confirming) LocalSoraPalette.current.stop else LocalSoraPalette.current.textHint,
                             fontSize = 13.sp,
-                            modifier = Modifier.clickable { vm.deleteWorkflow(wf.name) }.padding(4.dp)
+                            fontWeight = if (confirming) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier.clickable {
+                                if (confirming) {
+                                    vm.deleteWorkflow(wf.name)
+                                    pendingDeleteWf = null
+                                } else {
+                                    pendingDeleteWf = wf.name
+                                }
+                            }.padding(4.dp)
                         )
                     }
                 }

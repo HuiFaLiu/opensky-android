@@ -1,5 +1,11 @@
 package app.opensky.android.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.opensky.core.ApprovalMode
@@ -38,6 +45,7 @@ fun SettingsTabScreen(
     onOpenDiagnostics: () -> Unit = {}
 ) {
     var showAdvanced by remember { mutableStateOf(false) }
+    var showApiKey by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -70,11 +78,24 @@ fun SettingsTabScreen(
                 value = state.apiKey,
                 onValueChange = { vm.updateApiKey(it) },
                 placeholder = { Text("API Key (${state.selectedPreset.keyHint})", color = LocalSoraPalette.current.textHint, fontSize = 14.sp) },
-                visualTransformation = PasswordVisualTransformation(),
+                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = if (state.apiKey.isNotBlank()) {
+                    {
+                        Text(
+                            text = if (showApiKey) "隐藏" else "显示",
+                            color = LocalSoraPalette.current.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clickable { showApiKey = !showApiKey }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                } else null,
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 colors = glassTextFieldColors(),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(14.dp)
             )
             OutlinedTextField(
                 value = state.apiBaseUrl,
@@ -226,36 +247,42 @@ fun SettingsTabScreen(
                 Text("高级", color = LocalSoraPalette.current.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Text(if (showAdvanced) "收起" else "展开", color = LocalSoraPalette.current.textHint, fontSize = 13.sp)
             }
-            if (showAdvanced) {
-                GlassToggleRow(
-                    title = "兼容录音模式",
-                    checked = state.aecFallbackToMediaSafe,
-                    onCheckedChange = { vm.updateAecFallback(it) }
-                )
-                GlassToggleRow(
-                    title = "Shizuku 后端",
-                    checked = state.shizukuBackendEnabled,
-                    onCheckedChange = { vm.updateShizukuEnabled(it) }
-                )
-                OutlinedTextField(
-                    value = state.mcpServersJson,
-                    onValueChange = { vm.updateMcpServersJson(it) },
-                    placeholder = { Text("MCP Servers (JSON)", color = LocalSoraPalette.current.textHint, fontSize = 13.sp) },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 2,
-                    colors = glassTextFieldColors(),
-                    shape = RoundedCornerShape(12.dp)
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onOpenDiagnostics)
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("运行状态与诊断", color = LocalSoraPalette.current.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Text("→", color = LocalSoraPalette.current.textHint, fontSize = 14.sp)
+            AnimatedVisibility(
+                visible = showAdvanced,
+                enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    GlassToggleRow(
+                        title = "兼容录音模式",
+                        checked = state.aecFallbackToMediaSafe,
+                        onCheckedChange = { vm.updateAecFallback(it) }
+                    )
+                    GlassToggleRow(
+                        title = "Shizuku 后端",
+                        checked = state.shizukuBackendEnabled,
+                        onCheckedChange = { vm.updateShizukuEnabled(it) }
+                    )
+                    OutlinedTextField(
+                        value = state.mcpServersJson,
+                        onValueChange = { vm.updateMcpServersJson(it) },
+                        placeholder = { Text("MCP Servers (JSON)", color = LocalSoraPalette.current.textHint, fontSize = 13.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        colors = glassTextFieldColors(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenDiagnostics)
+                            .padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("运行状态与诊断", color = LocalSoraPalette.current.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("→", color = LocalSoraPalette.current.textHint, fontSize = 14.sp)
+                    }
                 }
             }
         }

@@ -8,7 +8,7 @@ package app.opensky.core
  *    ("吃饭了", "对对对", TV background speech) to cancel in-flight VLM calls.
  *  - Requires either:
  *      1) Hard-stop command with sufficient SNR (default >= 10 dB), OR
- *      2) Explicit wake prefix ("浮光...") OR strong steering control cue ("等等/停一下/改成/换成/别点/返回/scroll/instead...")
+ *      2) Explicit wake prefix ("Sora...") OR strong steering control cue ("等等/停一下/改成/换成/别点/返回/scroll/instead...")
  *         with sufficient SNR.
  */
 object BargeInController {
@@ -44,7 +44,7 @@ object BargeInController {
         utterance: String,
         activeGoal: String = "",
         snrDb: Float = 15f,
-        wakePrefix: String = "浮光",
+        wakePrefix: String = "Sora",
         minControlSnrDb: Float = 10f
     ): Decision {
         val raw = utterance.trim()

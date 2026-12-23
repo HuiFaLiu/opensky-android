@@ -150,7 +150,8 @@ class OverlayService : Service(), OverlayCallbacks {
             onIslandTap = { handleIslandTap() },
             onThumbPrimaryTap = { handleThumbPrimaryTap() },
             onThumbSecondaryTap = { handleThumbSecondaryTap() },
-            onThumbDragEnd = { yRatio -> prefs.thumbHandleYRatio = yRatio }
+            onThumbDragEnd = { yRatio -> prefs.thumbHandleYRatio = yRatio },
+            touchYieldEnabledProvider = { prefs.humanFirstEnabled }
         )
         sheetLayer = InteractiveSheetLayer(
             context = this,
@@ -193,6 +194,7 @@ class OverlayService : Service(), OverlayCallbacks {
         }
 
         orchestrator.yieldListener = yieldListener
+        orchestrator.humanPriorityArbiter.touchYieldEnabled = prefs.humanFirstEnabled
         OverlayForegroundHelper.startPhase1SpecialUse(this)
         serviceScope.launch { uiState.collectLatest { renderSnapshot(it) } }
         serviceScope.launch {
@@ -213,11 +215,13 @@ class OverlayService : Service(), OverlayCallbacks {
             ACTION_REFRESH_VOICE -> if (prefs.alwaysReadyVoice) promoteToMicrophoneFgsAndRun { voiceManager.startAlwaysReadyStandby() }
                 else voiceManager.stopAlwaysReadyStandby()
             ACTION_REFRESH_CONFIG -> {
+                orchestrator.humanPriorityArbiter.touchYieldEnabled = prefs.humanFirstEnabled
                 OpenskyAccessibilityService.instance?.let { svc ->
                     svc.humanFirstEnabled = prefs.humanFirstEnabled
+                    svc.humanPriorityArbiter.touchYieldEnabled = prefs.humanFirstEnabled
                     svc.privacyDenylistPackages = prefs.privacyDenylistPackages
                 }
-                uiState.update { it.copy(statusText = "浮光待命中") }
+                uiState.update { it.copy(statusText = "Sora 待命中") }
             }
             else -> if (prefs.alwaysReadyVoice) promoteToMicrophoneFgsAndRun { voiceManager.startAlwaysReadyStandby() }
         }
@@ -256,7 +260,7 @@ class OverlayService : Service(), OverlayCallbacks {
 
     private fun renderSnapshot(snap: OverlayUiSnapshot) {
         if (snap.isSecurityBarrier) return
-        val topInset = CutoutDetector.detect(this).safeInsetTop
+        val topInset = CutoutDetector.safeTopBelowCutoutPx(this, anchorLayer.islandView, gapDp = 4f)
         anchorLayer.attachOrUpdate(snap, topInset, prefs.islandOffsetX, prefs.islandOffsetY, prefs.thumbHandleSide, prefs.thumbHandleYRatio)
         sheetLayer.render(snap.sheet)
         if (prefs.ambientGlowEnabled && (snap.mode == OverlayMode.THINKING || snap.mode == OverlayMode.ACTING)) {
@@ -293,7 +297,7 @@ class OverlayService : Service(), OverlayCallbacks {
             OverlayMode.HUMAN_YIELDED -> {
                 orchestrator.consumePausedGoal()
                 orchestrator.humanPriorityArbiter.forceIdle()
-                uiState.update { it.copy(mode = OverlayMode.IDLE, isSecurityBarrier = false, statusText = "浮光", sheet = SheetContent.None) }
+                uiState.update { it.copy(mode = OverlayMode.IDLE, isSecurityBarrier = false, statusText = "Sora", sheet = SheetContent.None) }
             }
             OverlayMode.LISTENING -> {
                 voiceManager.stop(cancel = true)
@@ -304,10 +308,12 @@ class OverlayService : Service(), OverlayCallbacks {
     }
 
     private fun resumeFromHumanYield() {
+        anchorLayer.cancelPendingOutsideTouch()
+        orchestrator.humanPriorityArbiter.onOwnOverlayTouchDown(-1L)
         val pausedGoal = orchestrator.consumePausedGoal()
         if (pausedGoal.isNullOrBlank()) {
             orchestrator.humanPriorityArbiter.forceIdle()
-            uiState.update { it.copy(mode = OverlayMode.IDLE, isSecurityBarrier = false, statusText = "浮光") }
+            uiState.update { it.copy(mode = OverlayMode.IDLE, isSecurityBarrier = false, statusText = "Sora") }
             return
         }
         val prevJob = activeCommandJob

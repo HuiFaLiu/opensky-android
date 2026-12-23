@@ -2,12 +2,12 @@ package app.opensky.core
 
 /**
  * Lightweight wake-word extractor for low-token Always-Ready voice mode.
- * Matches Chinese/English wake phrases ("浮光", "小浮光", "opensky", "hey opensky")
+ * Matches Chinese/English wake phrases ("Sora", "hey sora", "opensky", "hey opensky")
  * so ambient background speech never triggers LLM agent turns.
  */
 object WakeWordMatcher {
     private val DEFAULT_ALIASES = listOf(
-        "浮光", "小浮光", "嘿浮光", "你好浮光", "付光", "福光", "扶光",
+        "sora", "hey sora", "hi sora", "你好sora", "嘿sora", "索拉",
         "opensky", "open sky", "hey opensky", "hi opensky", "ok opensky"
     )
 
@@ -16,7 +16,7 @@ object WakeWordMatcher {
         val command: String
     )
 
-    fun match(transcript: String, customWakeWord: String = "浮光", allowWithoutWakeWord: Boolean = false): WakeResult {
+    fun match(transcript: String, customWakeWord: String = "Sora", allowWithoutWakeWord: Boolean = false): WakeResult {
         val clean = transcript.trim()
         if (clean.isEmpty()) return WakeResult(false, "")
 

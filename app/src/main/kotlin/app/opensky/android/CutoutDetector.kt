@@ -215,12 +215,9 @@ object CutoutDetector {
             cutout.position == CutoutPosition.RIGHT -> cutout.rect.right - targetW + dp(10f)
             else -> (screenW - targetW) / 2
         }
-        // Align tightly over the physical camera punch-hole using top coordinate (requires fitInsetsTypes = 0!)
-        val baseY = if (!cutout.rect.isEmpty && cutout.rect.top >= 0) {
-            (cutout.rect.centerY() - targetH / 2).coerceAtLeast(dp(4f))
-        } else {
-            ((cutout.safeInsetTop - targetH) / 2).coerceAtLeast(dp(4f))
-        }
+        // Place cleanly BELOW the physical camera punch-hole / status bar so the island is never occluded
+        val cutoutBottom = if (!cutout.rect.isEmpty) cutout.rect.bottom else 0
+        val baseY = maxOf(cutout.safeInsetTop, cutoutBottom, dp(28f)) + dp(4f)
         val clampedX = (baseX + offsetX).coerceIn(dp(4f), (screenW - targetW - dp(4f)).coerceAtLeast(dp(4f)))
         val clampedY = (baseY + offsetY).coerceIn(dp(2f), (screenH - targetH - dp(8f)).coerceAtLeast(dp(2f)))
         val anchorY = maxOf(clampedY + targetH + dp(8f), cutout.safeInsetTop + dp(6f))
@@ -234,6 +231,18 @@ object CutoutDetector {
             cutoutGapPx = cutoutGap,
             drawerAnchorY = anchorY
         )
+    }
+
+    fun safeTopBelowCutoutPx(
+        overlayContext: Context,
+        attachedView: View? = null,
+        gapDp: Float = 4f
+    ): Int {
+        val info = detect(overlayContext, attachedView)
+        val statusBarH = getStatusBarHeight(overlayContext)
+        val cutoutBottom = if (!info.rect.isEmpty) info.rect.bottom else 0
+        val density = overlayContext.resources.displayMetrics.density
+        return maxOf(info.safeInsetTop, cutoutBottom, statusBarH) + (gapDp * density).toInt()
     }
 
     fun getStatusBarHeight(context: Context): Int {

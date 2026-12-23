@@ -26,7 +26,7 @@ class LocalCommandRouter(private val clockMs: () -> Long = { System.currentTimeM
 
     fun stripGreeting(raw: String): String {
         var s = raw.trim()
-        s = s.replace(Regex("""^(?:(?:hey|hi|ok|okay)?\s*opensky|(?:嘿|你好|小)?浮光)[,，!！\s]*""", RegexOption.IGNORE_CASE), "")
+        s = s.replace(Regex("""^(?:(?:hey|hi|ok|okay)?\s*(?:opensky|sora)|(?:嘿|你好|小)?(?:sora|索拉))[,，!！\s]*""", RegexOption.IGNORE_CASE), "")
         s = s.replace(Regex("""^(?:can you|could you|please|帮我|请帮我|麻烦|请)\s*""", RegexOption.IGNORE_CASE), "")
         s = s.replace(Regex("""[。！？.!?]+$"""), "")
         return s.trim()

@@ -8,8 +8,8 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 
 /**
- * Control Center / Quick Settings Tile ("浮光助手") so HyperOS 4 users can summon or dismiss
- * Opensky 浮光 with a single swipe-and-tap from any app.
+ * Control Center / Quick Settings Tile ("Sora") so HyperOS 4 users can summon or dismiss
+ * Sora with a single swipe-and-tap from any app.
  */
 class OpenskyTileService : TileService() {
 

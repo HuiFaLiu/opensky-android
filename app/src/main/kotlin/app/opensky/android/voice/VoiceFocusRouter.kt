@@ -79,7 +79,7 @@ object VoiceFocusRouter {
         isFinal: Boolean,
         activeGoal: String = "",
         snrDb: Float = 15f,
-        wakePrefix: String = "浮光",
+        wakePrefix: String = "Sora",
         clarifyOptions: List<String> = emptyList(),
         approvalRisk: RiskEffect = RiskEffect.NONE,
         requireManualTap: Boolean = false,

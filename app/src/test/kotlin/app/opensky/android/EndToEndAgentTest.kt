@@ -394,7 +394,7 @@ class EndToEndAgentTest {
     @Test
     fun hyperIslandFocusParamJsonFollowsHyperOsSchemaAndByteLimit() {
         val jsonStr = HyperIslandNotifier.buildFocusParamJson(
-            title = "浮光 · 第 3/25 步",
+            title = "Sora · 3/25",
             content = "正在点击搜索框并输入关键词",
             step = 3,
             totalSteps = 25,
@@ -429,9 +429,9 @@ class EndToEndAgentTest {
         assertEquals(5, prefs.maxAgentTurns)
 
         prefs.alwaysReadyVoice = true
-        prefs.wakeWord = "浮光"
+        prefs.wakeWord = "Sora"
         assertTrue(prefs.alwaysReadyVoice)
-        assertEquals("浮光", prefs.wakeWord)
+        assertEquals("Sora", prefs.wakeWord)
     }
 
     @Test
@@ -511,7 +511,7 @@ class EndToEndAgentTest {
             shortCriticalText = HyperIslandNotifier.buildShortCriticalText(3, 25, isCompleted = false)
         )
         assertTrue(extras.getBoolean(HyperIslandNotifier.EXTRA_REQUEST_PROMOTED_ONGOING))
-        assertEquals("浮光 3/25", extras.getCharSequence(HyperIslandNotifier.EXTRA_SHORT_CRITICAL_TEXT).toString())
+        assertEquals("Sora 3/25", extras.getCharSequence(HyperIslandNotifier.EXTRA_SHORT_CRITICAL_TEXT).toString())
 
         val prefs = PrefsStore(RuntimeEnvironment.getApplication())
         assertTrue(prefs.ambientGlowEnabled)
@@ -524,7 +524,7 @@ class EndToEndAgentTest {
         val prefs = PrefsStore(RuntimeEnvironment.getApplication())
         assertTrue(prefs.fastNoThinking)
         val json = HyperIslandNotifier.buildFocusParamJson(
-            title = "浮光 · 第 2/10 步",
+            title = "Sora · 2/10",
             content = "点击 搜索",
             step = 2,
             totalSteps = 10,

@@ -310,7 +310,7 @@ class OpenskyCoreTest {
     fun routesNaturalVolumeAndBrightnessComplaintsWithoutMaxingOut() {
         val router = LocalCommandRouter()
         assertEquals("volume_up", router.route("音量太小了")?.text)
-        assertEquals("volume_up", router.route("浮光，声音太小了")?.text)
+        assertEquals("volume_up", router.route("Sora，声音太小了")?.text)
         assertEquals("volume_up", router.route("听不清")?.text)
         assertEquals("volume_down", router.route("音量太大了")?.text)
         assertEquals("volume_down", router.route("太吵了")?.text)
@@ -320,7 +320,7 @@ class OpenskyCoreTest {
 
     @Test
     fun wakeWordMatcherExtractsCommandAndFiltersAmbientChatter() {
-        val hit1 = WakeWordMatcher.match("浮光，音量太小了")
+        val hit1 = WakeWordMatcher.match("Sora，音量太小了")
         assertTrue(hit1.matched)
         assertEquals("音量太小了", hit1.command)
 
@@ -328,7 +328,7 @@ class OpenskyCoreTest {
         assertTrue(hit2.matched)
         assertEquals("打开设置", hit2.command)
 
-        val wakeOnly = WakeWordMatcher.match("浮光")
+        val wakeOnly = WakeWordMatcher.match("Sora")
         assertTrue(wakeOnly.matched)
         assertEquals("", wakeOnly.command)
 

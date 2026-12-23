@@ -39,6 +39,8 @@ class TaskSessionState(
     @Volatile var pendingBargeInHint: String? = null
     @Volatile var humanYielded: Boolean = false
     var completedNormally: Boolean = false
+    var lastTurnIndex: Int = 0
+    val stepHistory: MutableList<String> = mutableListOf()
     val executedInCurrentStream: MutableList<ActionStep> = mutableListOf()
 
     /** Resets transient loop/recovery signals after ASK_USER, barge-in, or human-yield resume. */

@@ -49,7 +49,7 @@ class HumanFirstCoreTest {
         assertEquals(BargeInController.Action.STEER_IN_PLACE, steer.action)
         assertTrue(steer.promptInjection.contains("USER_BARGE_IN_STEER"))
 
-        val wakeSteer = BargeInController.classifyInterrupt("浮光，帮我搜瑞幸咖啡", activeGoal = "打开美团")
+        val wakeSteer = BargeInController.classifyInterrupt("Sora，帮我搜瑞幸咖啡", activeGoal = "打开美团")
         assertEquals(BargeInController.Action.STEER_IN_PLACE, wakeSteer.action)
         assertEquals("帮我搜瑞幸咖啡", wakeSteer.cleanedDirective)
     }

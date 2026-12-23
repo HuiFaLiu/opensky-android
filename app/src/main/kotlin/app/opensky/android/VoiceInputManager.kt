@@ -474,7 +474,7 @@ class VoiceInputManager(
         }
         when (mode) {
             CaptureMode.STANDBY_WAKE -> {
-                val wakeWord = prefs?.wakeWord ?: "浮光"
+                val wakeWord = prefs?.wakeWord ?: "Sora"
                 val inFollowUp = System.currentTimeMillis() <= followUpUntilMs
                 val match = WakeWordMatcher.match(text, wakeWord)
                 when {

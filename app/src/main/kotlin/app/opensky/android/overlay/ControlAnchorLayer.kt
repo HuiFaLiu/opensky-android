@@ -49,7 +49,8 @@ class ControlAnchorLayer(
     private val onIslandTap: () -> Unit,
     private val onThumbPrimaryTap: () -> Unit,
     private val onThumbSecondaryTap: () -> Unit,
-    private val onThumbDragEnd: (Float) -> Unit = {}
+    private val onThumbDragEnd: (Float) -> Unit = {},
+    private val touchYieldEnabledProvider: () -> Boolean = { true }
 ) {
     private enum class IslandState { MINIMAL, COMPACT, EXPANDED }
 
@@ -65,6 +66,11 @@ class ControlAnchorLayer(
     private var pulseAnim: ObjectAnimator? = null
     private var islandMorphAnim: ValueAnimator? = null
     private var pendingOutsideTouchRunnable: Runnable? = null
+    private var liveCutoutSafeTopPx: Int = 0
+    private var lastIslandOffsetXPx: Int = 0
+    private var lastIslandOffsetYPx: Int = 0
+    private var lastIslandTopInsetPx: Int = 0
+    private val redundantStepPrefixRegex = Regex("""^第\s*\d+\s*/\s*\d+\s*步\s*""")
 
     private val springInterpolator = OvershootInterpolator(1.15f)
     private val settleInterpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
@@ -73,10 +79,12 @@ class ControlAnchorLayer(
     private var lastIslandDotColor: Int? = null
     private val islandDot = View(context).apply { background = islandDotDrawable }
 
-    private val islandBgDrawable = GradientDrawable().apply {
-        setColor(currentPalette.islandBg)
-        cornerRadius = 16f * dp
-        setStroke((0.5f * dp).toInt().coerceAtLeast(1), currentPalette.islandStroke)
+    private val islandBgDrawable = GradientDrawable(
+        GradientDrawable.Orientation.TOP_BOTTOM,
+        intArrayOf(currentPalette.islandBgTop, currentPalette.islandBgBottom)
+    ).apply {
+        cornerRadius = 18f * dp
+        setStroke((0.75f * dp).toInt().coerceAtLeast(1), currentPalette.islandStroke)
     }
 
     private val islandStepPillBg = GradientDrawable().apply {
@@ -102,19 +110,34 @@ class ControlAnchorLayer(
         visibility = View.GONE
     }
 
+    fun cancelPendingOutsideTouch() {
+        pendingOutsideTouchRunnable?.let { islandRoot.removeCallbacks(it) }
+        pendingOutsideTouchRunnable = null
+    }
+
+    val islandView: View get() = islandRoot
+
     private val islandRoot = object : LinearLayout(context) {
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                cancelPendingOutsideTouch()
                 arbiterProvider().onOwnOverlayTouchDown(ev.downTime)
+                animate().scaleX(0.96f).scaleY(0.96f).setDuration(90L).start()
+            } else if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                animate().scaleX(1f).scaleY(1f).setDuration(160L).setInterpolator(springInterpolator).start()
             } else if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                val downTime = ev.downTime
-                pendingOutsideTouchRunnable?.let { removeCallbacks(it) }
-                val r = Runnable {
-                    pendingOutsideTouchRunnable = null
-                    arbiterProvider().onOutsideTouchDetected(downTime, System.currentTimeMillis())
+                if (touchYieldEnabledProvider()) {
+                    val downTime = ev.downTime
+                    pendingOutsideTouchRunnable?.let { removeCallbacks(it) }
+                    val r = Runnable {
+                        pendingOutsideTouchRunnable = null
+                        if (touchYieldEnabledProvider()) {
+                            arbiterProvider().onOutsideTouchDetected(downTime, System.currentTimeMillis())
+                        }
+                    }
+                    pendingOutsideTouchRunnable = r
+                    postDelayed(r, 24L)
                 }
-                pendingOutsideTouchRunnable = r
-                postDelayed(r, 24L)
             }
             return super.dispatchTouchEvent(ev)
         }
@@ -147,6 +170,38 @@ class ControlAnchorLayer(
             marginStart = (7 * dp).toInt()
         })
         setOnClickListener { onIslandTap() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            setOnApplyWindowInsetsListener { v, insets ->
+                val cutout = insets.displayCutout
+                var safeTop = cutout?.safeInsetTop ?: 0
+                if (cutout != null) {
+                    for (r in cutout.boundingRects) {
+                        if (!r.isEmpty && r.top <= safeTop + (12 * dp).toInt()) {
+                            safeTop = maxOf(safeTop, r.bottom)
+                        }
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val statusTop = insets.getInsets(android.view.WindowInsets.Type.statusBars()).top
+                    safeTop = maxOf(safeTop, statusTop)
+                }
+                if (safeTop > 0) {
+                    val desired = safeTop + (4 * dp).toInt()
+                    if (desired > liveCutoutSafeTopPx) {
+                        liveCutoutSafeTopPx = desired
+                        val targetY = maxOf(lastIslandTopInsetPx, liveCutoutSafeTopPx) + lastIslandOffsetYPx
+                        val curLp = v.layoutParams as? WindowManager.LayoutParams
+                        if (curLp != null && curLp.y < targetY) {
+                            curLp.y = targetY
+                            v.post {
+                                host.attachOrUpdate(OverlayWindowHost.Layer.L2A_ISLAND, v, curLp, preferA11yOverlay = false)
+                            }
+                        }
+                    }
+                }
+                insets
+            }
+        }
     }
 
     private val thumbBgDrawable = GradientDrawable(
@@ -194,15 +249,22 @@ class ControlAnchorLayer(
     private val thumbRoot = object : LinearLayout(context) {
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                cancelPendingOutsideTouch()
                 arbiterProvider().onOwnOverlayTouchDown(ev.downTime)
                 dragStartRawY = ev.rawY
                 val screenH = context.resources.displayMetrics.heightPixels.coerceAtLeast(800)
                 dragStartY = (screenH * currentThumbYRatio).toInt()
                 draggingThumb = false
+                animate().scaleX(0.94f).scaleY(0.94f).setDuration(90L).start()
             } else if (ev.actionMasked == MotionEvent.ACTION_MOVE) {
                 val dy = ev.rawY - dragStartRawY
                 if (abs(dy) > 10 * dp) {
-                    draggingThumb = true
+                    if (!draggingThumb) {
+                        draggingThumb = true
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        elevation = 12f * dp
+                        animate().scaleX(1.06f).scaleY(1.06f).setDuration(110L).start()
+                    }
                     val screenH = context.resources.displayMetrics.heightPixels.coerceAtLeast(800)
                     val newY = (dragStartY + dy.toInt()).coerceIn((screenH * 0.18f).toInt(), (screenH * 0.82f).toInt())
                     currentThumbYRatio = newY.toFloat() / screenH.toFloat()
@@ -210,6 +272,8 @@ class ControlAnchorLayer(
                     return true
                 }
             } else if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                elevation = 8f * dp
+                animate().scaleX(1f).scaleY(1f).setDuration(180L).setInterpolator(springInterpolator).start()
                 if (draggingThumb) {
                     draggingThumb = false
                     onThumbDragEnd(currentThumbYRatio)
@@ -237,8 +301,8 @@ class ControlAnchorLayer(
 
     private fun applyPalette(p: OverlayPalette, strokeColor: Int) {
         currentPalette = p
-        islandBgDrawable.setColor(p.islandBg)
-        islandBgDrawable.setStroke((0.5f * dp).toInt().coerceAtLeast(1), strokeColor)
+        islandBgDrawable.colors = intArrayOf(p.islandBgTop, p.islandBgBottom)
+        islandBgDrawable.setStroke((0.75f * dp).toInt().coerceAtLeast(1), strokeColor)
         islandText.setTextColor(p.islandText)
         islandStepPill.setTextColor(p.islandStepText)
         islandStepPillBg.setColor(p.islandStepBg)
@@ -525,11 +589,6 @@ class ControlAnchorLayer(
         }
 
         val targetState = resolveIslandState(snapshot)
-        val labelText = when {
-            snapshot.mode == OverlayMode.HUMAN_YIELDED -> "点击恢复"
-            snapshot.statusText.isNotBlank() -> snapshot.statusText.take(18)
-            else -> "Sora"
-        }
         val stepText = if ((snapshot.mode == OverlayMode.ACTING || snapshot.mode == OverlayMode.THINKING) &&
             snapshot.stepIndex > 0 && snapshot.totalSteps > 0
         ) {
@@ -537,7 +596,22 @@ class ControlAnchorLayer(
         } else {
             null
         }
+        val rawLabel = when {
+            snapshot.mode == OverlayMode.HUMAN_YIELDED -> "点击恢复"
+            snapshot.statusText.isNotBlank() -> snapshot.statusText
+            else -> "Sora"
+        }
+        val labelText = if (stepText != null) {
+            rawLabel.replace(redundantStepPrefixRegex, "").trim().ifBlank { "执行中…" }.take(16)
+        } else {
+            rawLabel.take(18)
+        }
         transitionIslandTo(targetState, labelText, stepText)
+
+        lastIslandTopInsetPx = topInsetPx
+        lastIslandOffsetXPx = offsetXPx
+        lastIslandOffsetYPx = offsetYPx
+        val effectiveTopY = maxOf(topInsetPx, liveCutoutSafeTopPx) + offsetYPx
 
         val islandLp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -552,9 +626,12 @@ class ControlAnchorLayer(
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             x = offsetXPx
-            y = topInsetPx + offsetYPx
+            y = effectiveTopY
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                fitInsetsTypes = 0
             }
         }
         host.attachOrUpdate(OverlayWindowHost.Layer.L2A_ISLAND, islandRoot, islandLp, preferA11yOverlay = false)

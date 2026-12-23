@@ -220,7 +220,8 @@ class OpenskyAccessibilityService : AccessibilityService() {
         val type = event.eventType
         val isWin = type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             type == AccessibilityEvent.TYPE_WINDOWS_CHANGED
-        if (isWin || type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+        val isSystemUiContentTick = !isWin && pkg == "com.android.systemui"
+        if ((isWin || type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) && !isSystemUiContentTick) {
             val cls = event.className?.toString().orEmpty()
             screenWatcher.recordEvent(
                 timestampMs = nowMs,
@@ -369,7 +370,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
     /**
      * Ultra-fast (~5ms) UI tree fingerprint for smart settle detection without taking a screenshot.
      */
-    private val volatileTextRegex = Regex("""\b\d{1,2}:\d{2}(:\d{2})?\b|\b\d+\s*(s|sec|秒)\b|\b\d+(\.\d+)?%\b""", RegexOption.IGNORE_CASE)
+    private val volatileTextRegex = Regex("""\b\d{1,2}:\d{2}(:\d{2})?\b|\b\d+\s*(s|sec|秒)\b|\b\d+(\.\d+)?%\b|\b\d+(\.\d+)?\s*(?:B|KB|MB|GB|K|M|G)/s\b""", RegexOption.IGNORE_CASE)
 
     private fun normalizeStableText(raw: String?): String {
         if (raw.isNullOrEmpty()) return ""
@@ -378,7 +379,9 @@ class OpenskyAccessibilityService : AccessibilityService() {
     }
 
     fun fastUiFingerprint(): Long {
-        val roots = orderedInteractiveRoots().take(2)
+        val allRoots = orderedInteractiveRoots()
+        val appRoots = allRoots.filter { it.packageName?.toString() != "com.android.systemui" }
+        val roots = (if (appRoots.isNotEmpty()) appRoots else allRoots).take(2)
         if (roots.isEmpty()) {
             val fallback = rootInActiveWindow ?: return 0L
             return (fallback.packageName?.toString()?.hashCode()?.toLong() ?: 0L) * 31L

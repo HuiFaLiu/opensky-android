@@ -35,7 +35,7 @@ object OverlayForegroundHelper {
         )
         val notif: Notification = NotificationCompat.Builder(service, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Opensky 浮光就绪")
+            .setContentTitle("Sora 就绪")
             .setContentText("待命")
             .setContentIntent(pi)
             .setOngoing(true)
@@ -51,7 +51,7 @@ object OverlayForegroundHelper {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val notif = NotificationCompat.Builder(service, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setContentTitle("Opensky 浮光聆听中")
+                .setContentTitle("Sora 聆听中")
                 .setContentText("聆听中")
                 .setOngoing(true)
                 .build()

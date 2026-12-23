@@ -1,6 +1,23 @@
 package app.opensky.android.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -77,8 +94,10 @@ fun HomeTabScreen(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
+                    .background(LocalSoraPalette.current.surfaceSolid)
+                    .border(0.75.dp, LocalSoraPalette.current.line, RoundedCornerShape(999.dp))
                     .clickable(onClick = onOpenDiagnostics)
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 StatusPillBadge(
                     text = if (overlayRunning) "运行中" else "待命",
@@ -120,21 +139,58 @@ fun HomeTabScreen(
                     danger = overlayRunning,
                     modifier = Modifier.weight(1f)
                 )
+                val voiceInteraction = remember { MutableInteractionSource() }
+                val voicePressed by voiceInteraction.collectIsPressedAsState()
+                val voiceScale by animateFloatAsState(
+                    targetValue = if (voicePressed) 0.95f else 1f,
+                    animationSpec = spring(dampingRatio = 0.62f, stiffness = 520f),
+                    label = "voiceBtnScale"
+                )
+                val palette = LocalSoraPalette.current
                 Box(
                     modifier = Modifier
                         .height(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(LocalSoraPalette.current.surfaceSolid)
-                        .border(0.5.dp, LocalSoraPalette.current.line, RoundedCornerShape(12.dp))
-                        .clickable(onClick = onTriggerVoice)
+                        .scale(voiceScale)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Brush.verticalGradient(listOf(palette.surfaceTop, palette.surfaceBottom)))
+                        .border(
+                            BorderStroke(0.75.dp, Brush.verticalGradient(listOf(palette.specularTop, palette.line))),
+                            RoundedCornerShape(14.dp)
+                        )
+                        .clickable(interactionSource = voiceInteraction, indication = null, onClick = onTriggerVoice)
                         .padding(horizontal = 20.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "语音",
-                        color = LocalSoraPalette.current.textPrimary,
+                        color = palette.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = overlayRunning,
+                enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(LocalSoraPalette.current.well)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "悬浮操控已开启 · 侧边胶囊随时语音或暂停",
+                        color = LocalSoraPalette.current.textSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
@@ -165,26 +221,42 @@ fun HomeTabScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val submitQuick = {
+                    val cmd = quickInput.trim()
+                    if (cmd.isNotEmpty()) {
+                        quickInput = ""
+                        onQuickCommand(cmd)
+                    }
+                }
                 OutlinedTextField(
                     value = quickInput,
                     onValueChange = { quickInput = it },
                     placeholder = { Text("输入指令", fontSize = 14.sp, color = LocalSoraPalette.current.textHint) },
                     singleLine = true,
+                    trailingIcon = if (quickInput.isNotBlank()) {
+                        {
+                            Text(
+                                text = "×",
+                                color = LocalSoraPalette.current.textSecondary,
+                                fontSize = 18.sp,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { quickInput = "" }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitQuick() }),
                     colors = glassTextFieldColors(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f)
                 )
                 AuroraPrimaryButton(
                     text = "↑",
                     enabled = quickInput.isNotBlank(),
-                    onClick = {
-                        val cmd = quickInput.trim()
-                        if (cmd.isNotEmpty()) {
-                            quickInput = ""
-                            onQuickCommand(cmd)
-                        }
-                    },
-                    modifier = Modifier.height(52.dp)
+                    onClick = submitQuick,
+                    modifier = Modifier.width(54.dp).height(56.dp)
                 )
             }
             val samples = listOf("返回桌面", "打开设置", "调大音量", "显示编号")

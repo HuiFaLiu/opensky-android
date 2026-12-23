@@ -1,15 +1,25 @@
 package app.opensky.android.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -20,9 +30,14 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -30,23 +45,89 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/**
+ * Apple Liquid Glass luminous ambient backdrop with soft radial aurora orbs.
+ */
+@Composable
+fun LiquidGlassBackdrop(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val palette = LocalSoraPalette.current
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(palette.bgGradient))
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(palette.orbPrimary, Color.Transparent),
+                    center = Offset(w * 0.16f, h * 0.10f),
+                    radius = w * 0.78f
+                ),
+                radius = w * 0.78f,
+                center = Offset(w * 0.16f, h * 0.10f)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(palette.orbSecondary, Color.Transparent),
+                    center = Offset(w * 0.88f, h * 0.28f),
+                    radius = w * 0.72f
+                ),
+                radius = w * 0.72f,
+                center = Offset(w * 0.88f, h * 0.28f)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(palette.orbTertiary, Color.Transparent),
+                    center = Offset(w * 0.24f, h * 0.82f),
+                    radius = w * 0.66f
+                ),
+                radius = w * 0.66f,
+                center = Offset(w * 0.24f, h * 0.82f)
+            )
+        }
+        content()
+    }
+}
+
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    accentBorder: Color = LocalSoraPalette.current.line,
-    cornerRadius: Dp = 16.dp,
+    accentBorder: Color? = null,
+    cornerRadius: Dp = 20.dp,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val palette = LocalSoraPalette.current
     val shape = RoundedCornerShape(cornerRadius)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (onClick != null && pressed) 0.985f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMediumLow),
+        label = "glassCardScale"
+    )
+    val borderBrush = if (accentBorder != null) {
+        Brush.verticalGradient(listOf(accentBorder, accentBorder.copy(alpha = accentBorder.alpha * 0.55f)))
+    } else {
+        Brush.verticalGradient(listOf(palette.specularTop, palette.line, palette.specularBottom))
+    }
     val baseMod = modifier
         .fillMaxWidth()
+        .scale(scale)
         .clip(shape)
-        .background(palette.surface)
-        .border(BorderStroke(0.5.dp, accentBorder), shape)
-    val clickableMod = if (onClick != null) baseMod.clickable(onClick = onClick) else baseMod
+        .background(Brush.verticalGradient(listOf(palette.surfaceTop, palette.surfaceBottom)))
+        .border(BorderStroke(0.75.dp, borderBrush), shape)
+    val clickableMod = if (onClick != null) {
+        baseMod.clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+    } else {
+        baseMod
+    }
     Column(
         modifier = clickableMod.padding(contentPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -63,23 +144,60 @@ fun AuroraPrimaryButton(
     danger: Boolean = false
 ) {
     val palette = LocalSoraPalette.current
-    val shape = RoundedCornerShape(12.dp)
-    val bgColor = when {
-        !enabled -> palette.disabledBg
-        danger -> palette.stop
-        else -> palette.ctaBg
-    }
-    val txtColor = when {
-        !enabled -> palette.textHint
-        danger -> Color.White
-        else -> palette.ctaInk
-    }
+    val shape = RoundedCornerShape(14.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && pressed) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 520f),
+        label = "primaryBtnScale"
+    )
+    val topColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> palette.disabledBg
+            danger -> Color(0xFFFF5E54)
+            else -> palette.ctaTop
+        },
+        animationSpec = tween(180),
+        label = "primaryBtnTop"
+    )
+    val bottomColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> palette.disabledBg
+            danger -> palette.stop
+            else -> palette.ctaBottom
+        },
+        animationSpec = tween(180),
+        label = "primaryBtnBottom"
+    )
+    val txtColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> palette.textHint
+            danger -> Color.White
+            else -> palette.ctaInk
+        },
+        animationSpec = tween(180),
+        label = "primaryBtnTxt"
+    )
     Box(
         modifier = modifier
             .height(48.dp)
+            .scale(scale)
             .clip(shape)
-            .background(bgColor)
-            .clickable(enabled = enabled, onClick = onClick)
+            .background(Brush.verticalGradient(listOf(topColor, bottomColor)))
+            .border(
+                BorderStroke(
+                    0.75.dp,
+                    Brush.verticalGradient(listOf(palette.specularTop, Color.Transparent))
+                ),
+                shape
+            )
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -104,20 +222,40 @@ fun GlassPillChip(
 ) {
     val palette = LocalSoraPalette.current
     val shape = RoundedCornerShape(999.dp)
-    val bg = if (selected) accentColor else palette.surfaceSolid
-    val borderColor = if (selected) Color.Transparent else palette.line
-    val txtColor = when {
-        !selected -> palette.textSecondary
-        accentColor == palette.ctaBg -> palette.ctaInk
-        accentColor == palette.warn -> Color(0xFF111114)
-        else -> Color.White
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 540f),
+        label = "chipScale"
+    )
+    val bg by animateColorAsState(
+        targetValue = if (selected) accentColor else palette.surfaceSolid,
+        animationSpec = tween(180),
+        label = "chipBg"
+    )
+    val txtColor by animateColorAsState(
+        targetValue = when {
+            !selected -> palette.textSecondary
+            accentColor == palette.ctaBg -> palette.ctaInk
+            accentColor == palette.warn -> Color(0xFF10131A)
+            else -> Color.White
+        },
+        animationSpec = tween(180),
+        label = "chipTxt"
+    )
+    val borderBrush = if (selected) {
+        Brush.verticalGradient(listOf(palette.specularTop, Color.Transparent))
+    } else {
+        Brush.verticalGradient(listOf(palette.specularTop.copy(alpha = 0.6f), palette.line))
     }
     Box(
         modifier = modifier
+            .scale(scale)
             .clip(shape)
             .background(bg)
-            .border(0.5.dp, borderColor, shape)
-            .clickable(onClick = onClick)
+            .border(BorderStroke(0.75.dp, borderBrush), shape)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -146,7 +284,7 @@ fun StatusPillBadge(
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
                 .background(color)
-                .padding(3.dp)
+                .padding(3.5.dp)
         )
         Text(
             text = text,
@@ -216,6 +354,6 @@ fun glassTextFieldColors(): TextFieldColors {
         unfocusedLabelColor = palette.textHint,
         focusedContainerColor = palette.well,
         unfocusedContainerColor = palette.well,
-        cursorColor = palette.textPrimary
+        cursorColor = palette.accent
     )
 }

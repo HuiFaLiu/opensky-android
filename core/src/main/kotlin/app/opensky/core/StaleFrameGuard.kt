@@ -49,7 +49,10 @@ object StaleFrameGuard {
                 reason = "STALE_FRAME: Foreground app switched from $plannedPkg to $livePkg during model thinking. Aborted stale click; re-observe the current screen."
             )
         }
-        if (plannedUiFp != 0L && liveUiFp != 0L && plannedUiFp != liveUiFp) {
+        val needsPixelStableUi = steps.any {
+            it.action in UI_DEPENDENT_ACTIONS && it.action != MobileAction.TYPE
+        }
+        if (needsPixelStableUi && plannedUiFp != 0L && liveUiFp != 0L && plannedUiFp != liveUiFp) {
             return StaleFrameVerdict(
                 status = StaleFrameStatus.STALE_UI_MUTATED,
                 reason = "STALE_FRAME: Screen UI changed while the model was thinking (async popup or transition). Aborted stale click; re-observe the updated screen."

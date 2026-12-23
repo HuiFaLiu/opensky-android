@@ -65,9 +65,9 @@ class HyperIslandNotifier(private val context: Context) {
         }.getOrDefault(false)
 
         fun buildShortCriticalText(step: Int, totalSteps: Int, isCompleted: Boolean): String = when {
-            isCompleted -> "浮光 · 已完成"
-            totalSteps > 0 -> "浮光 $step/$totalSteps"
-            else -> "浮光 · 执行中"
+            isCompleted -> "Sora · 已完成"
+            totalSteps > 0 -> "Sora $step/$totalSteps"
+            else -> "Sora · 执行中"
         }
 
         /**
@@ -83,7 +83,7 @@ class HyperIslandNotifier(private val context: Context) {
             cancel: Boolean = false,
             enableFloat: Boolean = false
         ): String {
-            val safeTitle = title.trim().take(24).ifBlank { "Opensky 浮光" }
+            val safeTitle = title.trim().take(24).ifBlank { "Sora" }
             val safeContent = content.trim().take(42).ifBlank { "正在执行操作" }
             val progressPct = if (totalSteps > 0) ((step.coerceAtLeast(0) * 100) / totalSteps).coerceIn(0, 100) else 0
 
@@ -212,7 +212,7 @@ class HyperIslandNotifier(private val context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "浮光实时动态（超级岛）",
+                "Sora 实时动态（超级岛）",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = "在小米澎湃 OS 4 实时动态 / 超级岛与 Android 16 Live Updates 中展示任务进度"
@@ -245,7 +245,7 @@ class HyperIslandNotifier(private val context: Context) {
         if (!hasNotificationPermission()) return
         clearAutoDismiss()
         val tierSuffix = if (tierTag.isNotBlank()) " · $tierTag" else ""
-        val title = if (totalSteps > 0) "浮光 · 第 $step/$totalSteps 步$tierSuffix" else "浮光正在执行$tierSuffix"
+        val title = if (totalSteps > 0) "Sora · $step/$totalSteps$tierSuffix" else "Sora 正在执行$tierSuffix"
         val cleanStatus = statusText.trim().ifBlank { "正在观察并规划..." }
         val shortChip = buildShortCriticalText(step, totalSteps, isCompleted = false)
 
@@ -332,7 +332,7 @@ class HyperIslandNotifier(private val context: Context) {
             @Suppress("DEPRECATION") Notification.Builder(context)
         }
             .setSmallIcon(R.drawable.ic_launcher_fg)
-            .setContentTitle("浮光 · 任务已完成")
+            .setContentTitle("Sora · 任务已完成")
             .setContentText(cleanSummary)
             .setStyle(Notification.BigTextStyle().bigText(cleanSummary))
             .setContentIntent(openPending)

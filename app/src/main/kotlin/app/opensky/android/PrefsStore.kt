@@ -84,8 +84,8 @@ class PrefsStore(context: Context) {
         set(value) = prefs.edit().putBoolean("always_ready_voice", value).apply()
 
     var wakeWord: String
-        get() = (prefs.getString("wake_word", "浮光") ?: "浮光").ifBlank { "浮光" }
-        set(value) = prefs.edit().putString("wake_word", value.trim().ifBlank { "浮光" }).apply()
+        get() = (prefs.getString("wake_word", "Sora") ?: "Sora").ifBlank { "Sora" }
+        set(value) = prefs.edit().putString("wake_word", value.trim().ifBlank { "Sora" }).apply()
 
     var ambientGlowEnabled: Boolean
         get() = prefs.getBoolean("ambient_glow_enabled", true)

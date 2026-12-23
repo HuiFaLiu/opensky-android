@@ -12,7 +12,22 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import app.opensky.android.ui.DiagnosticSheet
 import app.opensky.android.ui.HomeTabScreen
+import app.opensky.android.ui.LiquidGlassBackdrop
 import app.opensky.android.ui.LocalSoraPalette
 import app.opensky.android.ui.MainSettingsViewModel
 import app.opensky.android.ui.SettingsTabScreen
@@ -79,11 +95,7 @@ class MainActivity : ComponentActivity() {
                 var selectedTab by remember { mutableIntStateOf(0) }
                 var showDiagnostics by remember { mutableStateOf(false) }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(palette.bg)
-                ) {
+                LiquidGlassBackdrop {
                     Scaffold(
                         containerColor = Color.Transparent,
                         bottomBar = {
@@ -99,7 +111,16 @@ class MainActivity : ComponentActivity() {
                                 .statusBarsPadding()
                                 .padding(padding)
                         ) {
-                            when (selectedTab) {
+                            AnimatedContent(
+                                targetState = selectedTab,
+                                transitionSpec = {
+                                    val dir = if (targetState > initialState) 1 else -1
+                                    (slideInHorizontally(animationSpec = tween(240)) { dir * it / 8 } + fadeIn(tween(220)))
+                                        .togetherWith(slideOutHorizontally(animationSpec = tween(180)) { -dir * it / 8 } + fadeOut(tween(160)))
+                                },
+                                label = "mainTabTransition"
+                            ) { tab ->
+                            when (tab) {
                                 0 -> HomeTabScreen(
                                     state = state,
                                     overlayRunning = overlayRunning,
@@ -136,6 +157,7 @@ class MainActivity : ComponentActivity() {
                                     vm = vm,
                                     onOpenDiagnostics = { showDiagnostics = true }
                                 )
+                            }
                             }
                         }
                     }
@@ -210,20 +232,44 @@ private fun AuroraBottomNavBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(999.dp))
-                .background(palette.navBarBg)
-                .border(0.5.dp, palette.line, RoundedCornerShape(999.dp))
+                .background(Brush.verticalGradient(listOf(palette.navBarTop, palette.navBarBottom)))
+                .border(
+                    BorderStroke(
+                        0.75.dp,
+                        Brush.verticalGradient(listOf(palette.specularTop, palette.line, palette.specularBottom))
+                    ),
+                    RoundedCornerShape(999.dp)
+                )
                 .padding(5.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             tabs.forEach { (idx, label) ->
                 val active = selectedTab == idx
                 val shape = RoundedCornerShape(999.dp)
+                val interactionSource = remember { MutableInteractionSource() }
+                val pressed by interactionSource.collectIsPressedAsState()
+                val scale by animateFloatAsState(
+                    targetValue = if (pressed) 0.95f else 1f,
+                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 540f),
+                    label = "navTabScale"
+                )
+                val pillBg by animateColorAsState(
+                    targetValue = if (active) palette.ctaBg else Color.Transparent,
+                    animationSpec = tween(200),
+                    label = "navPillBg"
+                )
+                val labelColor by animateColorAsState(
+                    targetValue = if (active) palette.ctaInk else palette.textSecondary,
+                    animationSpec = tween(200),
+                    label = "navLabelColor"
+                )
                 Box(
                     modifier = Modifier
                         .weight(1f)
+                        .scale(scale)
                         .clip(shape)
-                        .background(if (active) palette.ctaBg else Color.Transparent)
-                        .clickable { onSelect(idx) }
+                        .background(pillBg)
+                        .clickable(interactionSource = interactionSource, indication = null) { onSelect(idx) }
                         .padding(vertical = 11.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -231,7 +277,7 @@ private fun AuroraBottomNavBar(
                         text = label,
                         fontSize = 13.5.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (active) palette.ctaInk else palette.textSecondary
+                        color = labelColor
                     )
                 }
             }
