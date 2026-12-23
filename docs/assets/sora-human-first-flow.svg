@@ -1,0 +1,186 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560" role="img" aria-label="Sora v3.7.0 Human-First State Machine and Full-Duplex Voice">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0D1322"/>
+      <stop offset="50%" stop-color="#0B0F1A"/>
+      <stop offset="100%" stop-color="#141126"/>
+    </linearGradient>
+    <radialGradient id="orbA" cx="20%" cy="24%" r="42%">
+      <stop offset="0%" stop-color="#30D158" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#30D158" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orbB" cx="84%" cy="32%" r="42%">
+      <stop offset="0%" stop-color="#0A84FF" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#0A84FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#222A40" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#131826" stop-opacity="0.82"/>
+    </linearGradient>
+    <linearGradient id="node" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2A3552" stop-opacity="0.84"/>
+      <stop offset="100%" stop-color="#171E30" stop-opacity="0.92"/>
+    </linearGradient>
+    <linearGradient id="spec" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+    </linearGradient>
+    <marker id="arrB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#60A5FA"/>
+    </marker>
+    <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#4ADE80"/>
+    </marker>
+    <marker id="arrY" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#FBBF24"/>
+    </marker>
+    <style>
+      .f { font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
+      .h1 { font-size: 20px; font-weight: 700; fill: #F8FAFC; }
+      .sub { font-size: 12px; fill: #94A3B8; }
+      .pt { font-size: 13.5px; font-weight: 700; fill: #E2E8F0; }
+      .ct { font-size: 12.5px; font-weight: 700; fill: #F8FAFC; }
+      .cs { font-size: 11px; fill: #94A3B8; }
+      .pill { font-size: 10.5px; font-weight: 700; fill: #E2E8F0; }
+    </style>
+  </defs>
+
+  <rect width="1120" height="560" rx="22" fill="url(#bg)"/>
+  <rect width="1120" height="560" rx="22" fill="url(#orbA)"/>
+  <rect width="1120" height="560" rx="22" fill="url(#orbB)"/>
+  <rect x="0.75" y="0.75" width="1118.5" height="558.5" rx="21.5" fill="none" stroke="url(#spec)" stroke-width="1.2"/>
+
+  <text x="34" y="42" class="f h1">「人工优先」协作状态机 × 全双工语音音频链路</text>
+  <text x="34" y="62" class="f sub">人手触碰屏幕 &lt;50ms 瞬时让权 · 隐私/支付页 0ms 强拆浮窗 · 断点续接零失忆 · 单持有者 AEC 防误打断</text>
+
+  <!-- LEFT PANEL: HUMAN-FIRST STATE MACHINE -->
+  <rect x="32" y="84" width="620" height="446" rx="18" fill="url(#panel)" stroke="url(#spec)"/>
+  <text x="52" y="112" class="f pt">1. 核心交互状态机 (OverlayMode × HumanPriorityArbiter)</text>
+
+  <!-- IDLE -->
+  <g transform="translate(52, 130)">
+    <rect width="160" height="72" rx="13" fill="url(#node)" stroke="#94A3B8" stroke-opacity="0.5"/>
+    <circle cx="20" cy="24" r="5" fill="#94A3B8"/>
+    <text x="32" y="28" class="f ct">IDLE 待机</text>
+    <text x="16" y="48" class="f cs">顶部静默微胶囊</text>
+    <text x="16" y="63" class="f cs">焦点: NEW_COMMAND</text>
+  </g>
+  <line x1="212" y1="166" x2="246" y2="166" stroke="#60A5FA" stroke-width="2" marker-end="url(#arrB)"/>
+
+  <!-- LISTENING -->
+  <g transform="translate(250, 130)">
+    <rect width="176" height="72" rx="13" fill="url(#node)" stroke="#38BDF8" stroke-opacity="0.6"/>
+    <circle cx="20" cy="24" r="5" fill="#38BDF8"/>
+    <text x="32" y="28" class="f ct">LISTENING 聆听</text>
+    <text x="16" y="48" class="f cs">WSS 双色流式字幕</text>
+    <text x="16" y="63" class="f cs">焦点: NEW_COMMAND</text>
+  </g>
+  <line x1="426" y1="166" x2="458" y2="166" stroke="#60A5FA" stroke-width="2" marker-end="url(#arrB)"/>
+
+  <!-- THINKING / ACTING -->
+  <g transform="translate(462, 130)">
+    <rect width="170" height="72" rx="13" fill="url(#node)" stroke="#0A84FF" stroke-opacity="0.8"/>
+    <circle cx="20" cy="24" r="5" fill="#0A84FF"/>
+    <text x="32" y="28" class="f ct">THINKING/ACTING</text>
+    <text x="16" y="48" class="f cs">脉冲蓝点 + 步数药丸</text>
+    <text x="16" y="63" class="f cs">焦点: TASK_BARGE_IN</text>
+  </g>
+
+  <!-- Arrows down from ACTING -->
+  <line x1="547" y1="202" x2="547" y2="250" stroke="#4ADE80" stroke-width="2" marker-end="url(#arrG)"/>
+  <text x="556" y="232" class="f cs" fill="#86EFAC">四信号让权</text>
+  <path d="M 480 202 L 480 226 L 236 226 L 236 250" fill="none" stroke="#FBBF24" stroke-width="1.8" marker-end="url(#arrY)"/>
+  <text x="300" y="220" class="f cs" fill="#FDE68A">遇歧义 / 高危动作</text>
+
+  <!-- CLARIFY / APPROVAL -->
+  <g transform="translate(52, 254)">
+    <rect width="342" height="80" rx="13" fill="url(#node)" stroke="#FBBF24" stroke-opacity="0.6"/>
+    <circle cx="20" cy="24" r="5" fill="#FBBF24"/>
+    <text x="32" y="28" class="f ct">CLARIFY 反问澄清  /  APPROVAL 高危审批</text>
+    <text x="16" y="48" class="f cs">脉动黄点 · L3 弹出选项或支付/删除风控确认卡</text>
+    <text x="16" y="66" class="f cs">支持直接语音直选或说出“确认/取消”继续</text>
+  </g>
+
+  <!-- HUMAN_YIELDED -->
+  <g transform="translate(414, 254)">
+    <rect width="218" height="80" rx="13" fill="url(#node)" stroke="#30D158" stroke-opacity="0.8"/>
+    <circle cx="20" cy="24" r="5" fill="#30D158"/>
+    <text x="32" y="28" class="f ct">HUMAN_YIELDED 让权</text>
+    <text x="16" y="48" class="f cs">绿点“点击恢复” · 禁截屏</text>
+    <text x="16" y="66" class="f cs">焦点: RESUME_OR_STEER</text>
+  </g>
+
+  <!-- Resume Arrow back to ACTING -->
+  <path d="M 632 294 L 642 294 L 642 166 L 634 166" fill="none" stroke="#4ADE80" stroke-width="2" marker-end="url(#arrG)"/>
+
+  <!-- Four Signals Box -->
+  <rect x="52" y="354" width="580" height="156" rx="14" fill="#13192A" stroke="url(#spec)"/>
+  <text x="68" y="378" class="f ct" fill="#93C5FD">HumanPriorityArbiter 四信号仲裁 + 断点续接机制</text>
+
+  <g transform="translate(68, 392)">
+    <rect width="266" height="48" rx="10" fill="#1F2840"/>
+    <text x="12" y="20" class="f pill" fill="#86EFAC">Signal 1 · 外部物理触控 (24ms 去抖)</text>
+    <text x="12" y="38" class="f cs">350ms 自身浮窗抑制 + 手势租约豁免</text>
+  </g>
+  <g transform="translate(348, 392)">
+    <rect width="268" height="48" rx="10" fill="#1F2840"/>
+    <text x="12" y="20" class="f pill" fill="#93C5FD">Signal 2 &amp; 3 · 手势取消 / 外部交互</text>
+    <text x="12" y="38" class="f cs">用户滑动或接管输入时原子递增 epochId</text>
+  </g>
+  <g transform="translate(68, 448)">
+    <rect width="266" height="48" rx="10" fill="#1F2840"/>
+    <text x="12" y="20" class="f pill" fill="#FCA5A5">Signal 4 · 隐私页 / 音量下键 0ms 强拆</text>
+    <text x="12" y="38" class="f cs">密码框/黑名单应用瞬间卸载全部 4 层浮窗</text>
+  </g>
+  <g transform="translate(348, 448)">
+    <rect width="268" height="48" rx="10" fill="#1F2840"/>
+    <text x="12" y="20" class="f pill" fill="#FDE68A">LastTaskSnapshot · 语音/文本无缝续接</text>
+    <text x="12" y="38" class="f cs">说“继续 / 接着做”保留完整 stepHistory</text>
+  </g>
+
+  <!-- RIGHT PANEL: FULL-DUPLEX VOICE PIPELINE -->
+  <rect x="670" y="84" width="418" height="446" rx="18" fill="url(#panel)" stroke="url(#spec)"/>
+  <text x="690" y="112" class="f pt">2. 全双工语音与抗噪打断管线</text>
+
+  <!-- AudioCaptureHub -->
+  <g transform="translate(690, 130)">
+    <rect width="378" height="84" rx="13" fill="url(#node)" stroke="#38BDF8" stroke-opacity="0.55"/>
+    <text x="14" y="26" class="f ct">AudioCaptureHub（单持有者互斥总线）</text>
+    <text x="14" y="46" class="f cs">• 单 Mutex + pumpEpoch / consumerEpoch 防 ABA 竞态</text>
+    <text x="14" y="64" class="f cs">• 120 零帧看门狗：系统抢麦或静音卡死自动自愈重开</text>
+  </g>
+  <line x1="879" y1="214" x2="879" y2="236" stroke="#60A5FA" stroke-width="2" marker-end="url(#arrB)"/>
+
+  <!-- Dual Audio Routing -->
+  <g transform="translate(690, 240)">
+    <rect width="182" height="80" rx="12" fill="url(#node)" stroke="#30D158" stroke-opacity="0.5"/>
+    <text x="12" y="24" class="f ct" fill="#86EFAC">DUPLEX_AEC 模式</text>
+    <text x="12" y="44" class="f cs">VOICE_COMMUNICATION</text>
+    <text x="12" y="60" class="f cs">硬件回声消除 + 降噪</text>
+    <text x="12" y="74" class="f cs">支持外放期实时插话</text>
+  </g>
+  <g transform="translate(886, 240)">
+    <rect width="182" height="80" rx="12" fill="url(#node)" stroke="#FBBF24" stroke-opacity="0.5"/>
+    <text x="12" y="24" class="f ct" fill="#FDE68A">MEDIA_SAFE 回退</text>
+    <text x="12" y="44" class="f cs">MIC + USAGE_ASSISTANT</text>
+    <text x="12" y="60" class="f cs">回声泄漏超阈平滑降级</text>
+    <text x="12" y="74" class="f cs">兼顾小众 ROM 兼容</text>
+  </g>
+  <line x1="879" y1="320" x2="879" y2="342" stroke="#60A5FA" stroke-width="2" marker-end="url(#arrB)"/>
+
+  <!-- VAD + Streaming ASR -->
+  <g transform="translate(690, 346)">
+    <rect width="378" height="74" rx="13" fill="url(#node)" stroke="#5E5CE6" stroke-opacity="0.6"/>
+    <text x="14" y="24" class="f ct">端云协同 VAD + StreamingAsrClient (WSS)</text>
+    <text x="14" y="44" class="f cs">• fullNeuralVad 优先端侧 ONNX 神经 VAD / 回落能量过零率</text>
+    <text x="14" y="62" class="f cs">• StreamingPartialStabilizer 切分稳定高亮段 + 暂定灰段</text>
+  </g>
+  <line x1="879" y1="420" x2="879" y2="442" stroke="#4ADE80" stroke-width="2" marker-end="url(#arrG)"/>
+
+  <!-- BargeInController -->
+  <g transform="translate(690, 446)">
+    <rect width="378" height="64" rx="13" fill="#172A24" stroke="#30D158" stroke-opacity="0.55"/>
+    <text x="14" y="24" class="f ct" fill="#86EFAC">BargeInController 防误触发打断门控</text>
+    <text x="14" y="44" class="f cs">执行中需满足硬停词 / 唤醒前缀 Sora / 强转向词 + SNR ≥ 10 dB</text>
+  </g>
+</svg>

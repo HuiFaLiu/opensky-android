@@ -1,0 +1,203 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560" role="img" aria-label="Sora v3.7.0 Perception Planning Execution Pipeline">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0D1322"/>
+      <stop offset="50%" stop-color="#0B0F1A"/>
+      <stop offset="100%" stop-color="#141126"/>
+    </linearGradient>
+    <radialGradient id="orb1" cx="12%" cy="22%" r="38%">
+      <stop offset="0%" stop-color="#0A84FF" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#0A84FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orb2" cx="88%" cy="78%" r="42%">
+      <stop offset="0%" stop-color="#5E5CE6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#5E5CE6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#27314A" stop-opacity="0.78"/>
+      <stop offset="100%" stop-color="#151B2B" stop-opacity="0.88"/>
+    </linearGradient>
+    <linearGradient id="cardAccent" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1C345C" stop-opacity="0.86"/>
+      <stop offset="100%" stop-color="#131B30" stop-opacity="0.92"/>
+    </linearGradient>
+    <linearGradient id="spec" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+    </linearGradient>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#60A5FA"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#4ADE80"/>
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#FBBF24"/>
+    </marker>
+    <style>
+      .f { font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
+      .h1 { font-size: 20px; font-weight: 700; fill: #F8FAFC; }
+      .sub { font-size: 12px; fill: #94A3B8; }
+      .sec { font-size: 12.5px; font-weight: 700; fill: #93C5FD; letter-spacing: 0.4px; }
+      .ct { font-size: 13px; font-weight: 700; fill: #F8FAFC; }
+      .cs { font-size: 11px; fill: #94A3B8; }
+      .tag { font-size: 10.5px; font-weight: 700; fill: #E2E8F0; }
+    </style>
+  </defs>
+
+  <rect width="1120" height="560" rx="22" fill="url(#bg)"/>
+  <rect width="1120" height="560" rx="22" fill="url(#orb1)"/>
+  <rect width="1120" height="560" rx="22" fill="url(#orb2)"/>
+  <rect x="0.75" y="0.75" width="1118.5" height="558.5" rx="21.5" fill="none" stroke="url(#spec)" stroke-width="1.2"/>
+
+  <text x="34" y="42" class="f h1">四级协议路由 · 三级自适应感知 · SSE Step-0 流式执行闭环</text>
+  <text x="34" y="62" class="f sub">本地可解决的指令零 Token 直达；复杂多步任务进入低延迟视觉闭环并受五重运行时守卫全程保护</text>
+
+  <!-- TOP ROW: 4-TIER PROTOCOL-FIRST ROUTER -->
+  <text x="34" y="92" class="f sec">STAGE 1  ·  四级协议优先路由（零 Token 优先）</text>
+
+  <g transform="translate(34, 104)">
+    <rect width="166" height="82" rx="14" fill="url(#cardAccent)" stroke="#38BDF8" stroke-opacity="0.55"/>
+    <text x="14" y="28" class="f ct">用户输入</text>
+    <text x="14" y="48" class="f cs">语音流式转写 / 键盘直输</text>
+    <text x="14" y="66" class="f cs">快捷指令 / 灵动岛触发</text>
+  </g>
+  <line x1="200" y1="145" x2="228" y2="145" stroke="#60A5FA" stroke-width="2" marker-end="url(#arr)"/>
+
+  <g transform="translate(232, 104)">
+    <rect width="192" height="82" rx="14" fill="url(#card)" stroke="url(#spec)"/>
+    <rect x="12" y="10" width="46" height="18" rx="9" fill="#30D158" fill-opacity="0.22"/>
+    <text x="35" y="23" class="f tag" text-anchor="middle" fill="#4ADE80">Tier 1</text>
+    <text x="66" y="24" class="f ct">断点续接拦截</text>
+    <text x="14" y="48" class="f cs">识别“继续 / 接着做 / 恢复”</text>
+    <text x="14" y="66" class="f cs">恢复 TaskSessionState 续跑</text>
+  </g>
+  <line x1="424" y1="145" x2="452" y2="145" stroke="#60A5FA" stroke-width="2" marker-end="url(#arr)"/>
+
+  <g transform="translate(456, 104)">
+    <rect width="194" height="82" rx="14" fill="url(#card)" stroke="url(#spec)"/>
+    <rect x="12" y="10" width="46" height="18" rx="9" fill="#0A84FF" fill-opacity="0.22"/>
+    <text x="35" y="23" class="f tag" text-anchor="middle" fill="#60A5FA">Tier 2</text>
+    <text x="66" y="24" class="f ct">Workflow 宏</text>
+    <text x="14" y="48" class="f cs">匹配用户保存的快捷指令</text>
+    <text x="14" y="66" class="f cs">按预设步骤稳定零延迟执行</text>
+  </g>
+  <line x1="650" y1="145" x2="678" y2="145" stroke="#60A5FA" stroke-width="2" marker-end="url(#arr)"/>
+
+  <g transform="translate(682, 104)">
+    <rect width="194" height="82" rx="14" fill="url(#card)" stroke="url(#spec)"/>
+    <rect x="12" y="10" width="46" height="18" rx="9" fill="#5E5CE6" fill-opacity="0.26"/>
+    <text x="35" y="23" class="f tag" text-anchor="middle" fill="#A5B4FC">Tier 3</text>
+    <text x="66" y="24" class="f ct">MCP 工具直调</text>
+    <text x="14" y="48" class="f cs">匹配已配置 MCP Servers</text>
+    <text x="14" y="66" class="f cs">JSON-RPC 2.0 协议直达结果</text>
+  </g>
+  <line x1="876" y1="145" x2="904" y2="145" stroke="#60A5FA" stroke-width="2" marker-end="url(#arr)"/>
+
+  <g transform="translate(908, 104)">
+    <rect width="178" height="82" rx="14" fill="url(#card)" stroke="url(#spec)"/>
+    <rect x="12" y="10" width="46" height="18" rx="9" fill="#F59E0B" fill-opacity="0.24"/>
+    <text x="35" y="23" class="f tag" text-anchor="middle" fill="#FBBF24">Tier 4</text>
+    <text x="66" y="24" class="f ct">本地指令直达</text>
+    <text x="14" y="48" class="f cs">桌面/设置/音量/DeepLink</text>
+    <text x="14" y="66" class="f cs">复杂多步 → 进入视觉闭环</text>
+  </g>
+
+  <!-- Connector down to Stage 2 -->
+  <path d="M 997 186 L 997 212 L 154 212 L 154 240" fill="none" stroke="#60A5FA" stroke-width="2" marker-end="url(#arr)"/>
+  <rect x="466" y="200" width="218" height="22" rx="11" fill="#172036" stroke="#38BDF8" stroke-opacity="0.4"/>
+  <text x="575" y="215" class="f tag" text-anchor="middle" fill="#93C5FD">复杂跨应用任务进入视觉闭环</text>
+
+  <!-- MIDDLE ROW: VISION AGENT CLOSED LOOP -->
+  <text x="34" y="238" class="f sec">STAGE 2  ·  视觉闭环（屏树并行观察 → SSE 流式投机早发 → 批执行与重定位）</text>
+
+  <!-- Step A: Perception -->
+  <g transform="translate(34, 248)">
+    <rect width="246" height="152" rx="16" fill="url(#card)" stroke="url(#spec)"/>
+    <text x="16" y="28" class="f ct">1. 三级自适应感知</text>
+    <text x="16" y="48" class="f cs">TurnObservationManager</text>
+    <rect x="14" y="58" width="218" height="24" rx="8" fill="#30D158" fill-opacity="0.14" stroke="#30D158" stroke-opacity="0.35"/>
+    <text x="24" y="74" class="f tag" fill="#86EFAC">FAST · 640px · 32 控件 · 无思考</text>
+    <rect x="14" y="88" width="218" height="24" rx="8" fill="#0A84FF" fill-opacity="0.14" stroke="#0A84FF" stroke-opacity="0.35"/>
+    <text x="24" y="104" class="f tag" fill="#93C5FD">DETAILED · 960px · 48 控件</text>
+    <rect x="14" y="118" width="218" height="24" rx="8" fill="#F59E0B" fill-opacity="0.16" stroke="#F59E0B" stroke-opacity="0.4"/>
+    <text x="24" y="134" class="f tag" fill="#FDE68A">RECOVERY · 1080px · 开启思考</text>
+  </g>
+  <line x1="280" y1="324" x2="310" y2="324" stroke="#60A5FA" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- Step B: Streaming Planning -->
+  <g transform="translate(314, 248)">
+    <rect width="256" height="152" rx="16" fill="url(#cardAccent)" stroke="#5E5CE6" stroke-opacity="0.6"/>
+    <text x="16" y="28" class="f ct">2. 多模型 SSE 流式规划</text>
+    <text x="16" y="48" class="f cs">Qwen / Gemini / OpenAI / DeepSeek</text>
+    <text x="16" y="72" class="f cs">• PrefixCacheSession 稳定 KV 前缀</text>
+    <text x="16" y="92" class="f cs">• WHATWG 多行 SSE 抗分片组装</text>
+    <text x="16" y="112" class="f cs">• StreamingStepExtractor 解析</text>
+    <rect x="14" y="122" width="228" height="20" rx="8" fill="#5E5CE6" fill-opacity="0.28"/>
+    <text x="128" y="136" class="f tag" text-anchor="middle" fill="#C7D2FE">Step-0 投机早发：流未完先派发首步</text>
+  </g>
+  <line x1="570" y1="324" x2="600" y2="324" stroke="#60A5FA" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- Step C: Multi-Action Batch Execution -->
+  <g transform="translate(604, 248)">
+    <rect width="250" height="152" rx="16" fill="url(#card)" stroke="url(#spec)"/>
+    <text x="16" y="28" class="f ct">3. 多动作批执行管线</text>
+    <text x="16" y="48" class="f cs">StepExecutionPipeline (18 种动作)</text>
+    <text x="16" y="72" class="f cs">• 批内实时控件树语义重定位</text>
+    <text x="16" y="92" class="f cs">• 重叠浮窗原子触摸穿透</text>
+    <text x="16" y="112" class="f cs">• 手势租约自动收缩 (300ms)</text>
+    <rect x="14" y="122" width="222" height="20" rx="8" fill="#0A84FF" fill-opacity="0.2"/>
+    <text x="125" y="136" class="f tag" text-anchor="middle" fill="#93C5FD">原生无障碍 / 可选 Shizuku 后端</text>
+  </g>
+  <line x1="854" y1="324" x2="884" y2="324" stroke="#4ADE80" stroke-width="2" marker-end="url(#arrGreen)"/>
+
+  <!-- Step D: Post-Step Settle & Reuse -->
+  <g transform="translate(888, 248)">
+    <rect width="198" height="152" rx="16" fill="url(#card)" stroke="#30D158" stroke-opacity="0.5"/>
+    <text x="16" y="28" class="f ct">4. 沉降复盘与复用</text>
+    <text x="16" y="48" class="f cs">过滤 SystemUI 网速噪声</text>
+    <text x="16" y="72" class="f cs">• 复用 afterControls 树</text>
+    <text x="16" y="92" class="f cs">• PreCapture 预抓帧</text>
+    <text x="16" y="112" class="f cs">• GKD 风格零 Token 跳广告</text>
+    <rect x="14" y="122" width="170" height="20" rx="8" fill="#30D158" fill-opacity="0.2"/>
+    <text x="99" y="136" class="f tag" text-anchor="middle" fill="#86EFAC">Done 核验通过 → 任务完成</text>
+  </g>
+
+  <!-- Loopback arrow from Step 4 back to Step 1 -->
+  <path d="M 987 400 L 987 424 L 154 424 L 154 402" fill="none" stroke="#4ADE80" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrGreen)"/>
+  <text x="570" y="418" class="f tag" text-anchor="middle" fill="#86EFAC">下一轮观察直接复用沉降指纹与预抓帧 · 零冗余树遍历</text>
+
+  <!-- BOTTOM ROW: FIVE RUNTIME GUARDS -->
+  <text x="34" y="454" class="f sec">STAGE 3  ·  五重运行时安全与稳定性守卫（贯穿每一轮规划与每一步执行）</text>
+
+  <g transform="translate(34, 466)">
+    <rect width="198" height="68" rx="12" fill="url(#card)" stroke="#F59E0B" stroke-opacity="0.45"/>
+    <text x="14" y="24" class="f ct">StaleFrameGuard</text>
+    <text x="14" y="42" class="f cs">切包硬中止 · 同包防动态</text>
+    <text x="14" y="57" class="f cs">WebView 死锁放行机制</text>
+  </g>
+  <g transform="translate(246, 466)">
+    <rect width="198" height="68" rx="12" fill="url(#card)" stroke="#F59E0B" stroke-opacity="0.45"/>
+    <text x="14" y="24" class="f ct">ActionGuard</text>
+    <text x="14" y="42" class="f cs">连续 No-Op 停滞检测</text>
+    <text x="14" y="57" class="f cs">A↔B 震荡自动升档恢复</text>
+  </g>
+  <g transform="translate(458, 466)">
+    <rect width="204" height="68" rx="12" fill="url(#card)" stroke="#F59E0B" stroke-opacity="0.45"/>
+    <text x="14" y="24" class="f ct">CompletionGuard</text>
+    <text x="14" y="42" class="f cs">拦截无证据提前 done</text>
+    <text x="14" y="57" class="f cs">强制高清核验防伪完成</text>
+  </g>
+  <g transform="translate(676, 466)">
+    <rect width="200" height="68" rx="12" fill="url(#card)" stroke="#EF4444" stroke-opacity="0.5"/>
+    <text x="14" y="24" class="f ct">RiskClassifier (8 级)</text>
+    <text x="14" y="42" class="f cs">NONE → DELETE → PAY</text>
+    <text x="14" y="57" class="f cs">高危动作语音/卡片人工审批</text>
+  </g>
+  <g transform="translate(890, 466)">
+    <rect width="196" height="68" rx="12" fill="url(#card)" stroke="#EF4444" stroke-opacity="0.5"/>
+    <text x="14" y="24" class="f ct">PopupSafetyClassifier</text>
+    <text x="14" y="42" class="f cs">区分广告关闭与高危权限</text>
+    <text x="14" y="57" class="f cs">防止误关/误点付费弹窗</text>
+  </g>
+</svg>

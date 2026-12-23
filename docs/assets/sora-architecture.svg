@@ -1,0 +1,218 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 680" width="1120" height="680" role="img" aria-label="Sora Android v3.7.0 Layered Architecture">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0D1322"/>
+      <stop offset="50%" stop-color="#0B0F1A"/>
+      <stop offset="100%" stop-color="#141126"/>
+    </linearGradient>
+    <radialGradient id="orbBlue" cx="18%" cy="16%" r="42%">
+      <stop offset="0%" stop-color="#0A84FF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#0A84FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orbIndigo" cx="85%" cy="30%" r="40%">
+      <stop offset="0%" stop-color="#5E5CE6" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#5E5CE6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orbGreen" cx="52%" cy="92%" r="40%">
+      <stop offset="0%" stop-color="#30D158" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#30D158" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glassLayer" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#222A40" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#131826" stop-opacity="0.78"/>
+    </linearGradient>
+    <linearGradient id="glassCard" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2A3450" stop-opacity="0.68"/>
+      <stop offset="100%" stop-color="#171D2E" stop-opacity="0.82"/>
+    </linearGradient>
+    <linearGradient id="specBorder" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="blueGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0A84FF"/>
+      <stop offset="100%" stop-color="#5E5CE6"/>
+    </linearGradient>
+    <linearGradient id="greenGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#30D158"/>
+      <stop offset="100%" stop-color="#0A84FF"/>
+    </linearGradient>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#5AC8FA"/>
+    </marker>
+    <marker id="arrowIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#9E9BFF"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#4ADE80"/>
+    </marker>
+    <style>
+      .f { font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
+      .title { font-size: 21px; font-weight: 700; fill: #F8FAFC; }
+      .sub { font-size: 12.5px; fill: #94A3B8; }
+      .layerTitle { font-size: 13.5px; font-weight: 700; fill: #E2E8F0; letter-spacing: 0.3px; }
+      .badge { font-size: 11px; font-weight: 600; fill: #CBD5E1; }
+      .cardTitle { font-size: 13px; font-weight: 700; fill: #F8FAFC; }
+      .cardSub { font-size: 11px; fill: #94A3B8; }
+      .pillTxt { font-size: 11px; font-weight: 600; fill: #E2E8F0; }
+    </style>
+  </defs>
+
+  <!-- Canvas Backdrop -->
+  <rect width="1120" height="680" rx="22" fill="url(#bg)"/>
+  <rect width="1120" height="680" rx="22" fill="url(#orbBlue)"/>
+  <rect width="1120" height="680" rx="22" fill="url(#orbIndigo)"/>
+  <rect width="1120" height="680" rx="22" fill="url(#orbGreen)"/>
+  <rect x="0.75" y="0.75" width="1118.5" height="678.5" rx="21.5" fill="none" stroke="url(#specBorder)" stroke-width="1.2"/>
+
+  <!-- Header -->
+  <text x="36" y="44" class="f title">Sora v3.7.0 双模块分层系统架构</text>
+  <text x="36" y="66" class="f sub">纯 Kotlin 单 APK 原生安卓架构 · :app Android 运行时壳层 + :core 纯 JVM 领域引擎（73 源码文件 · 134 离线测试）</text>
+
+  <!-- Top Right Legend Pills -->
+  <rect x="820" y="26" width="128" height="28" rx="14" fill="#0A84FF" fill-opacity="0.16" stroke="#0A84FF" stroke-opacity="0.45"/>
+  <circle cx="837" cy="40" r="4" fill="#38BDF8"/>
+  <text x="849" y="44" class="f pillTxt">:app (42 Files)</text>
+  <rect x="958" y="26" width="128" height="28" rx="14" fill="#30D158" fill-opacity="0.16" stroke="#30D158" stroke-opacity="0.45"/>
+  <circle cx="975" cy="40" r="4" fill="#4ADE80"/>
+  <text x="987" y="44" class="f pillTxt">:core (31 Files)</text>
+
+  <!-- LAYER 1: UI & OVERLAY -->
+  <rect x="32" y="88" width="1056" height="148" rx="18" fill="url(#glassLayer)" stroke="url(#specBorder)" stroke-width="1"/>
+  <rect x="32" y="88" width="5" height="148" rx="2.5" fill="url(#blueGrad)"/>
+  <text x="52" y="114" class="f layerTitle">表现与交互层  ·  app/ui + app/overlay</text>
+  <text x="840" y="114" class="f badge" text-anchor="end">Apple Liquid Glass 双主题 · 单向 StateFlow 驱动</text>
+  <rect x="854" y="99" width="218" height="22" rx="11" fill="#0A84FF" fill-opacity="0.16" stroke="#0A84FF" stroke-opacity="0.35"/>
+  <text x="963" y="114" class="f badge" text-anchor="middle">OverlayWindowHost 原子窗口托管</text>
+
+  <!-- UI Cards (5 cards) -->
+  <g transform="translate(52, 130)">
+    <rect width="194" height="88" rx="13" fill="url(#glassCard)" stroke="url(#specBorder)"/>
+    <text x="14" y="26" class="f cardTitle">MainActivity</text>
+    <text x="14" y="46" class="f cardSub">Compose 3-Tab 极简主界面</text>
+    <text x="14" y="64" class="f cardSub">首页 / 偏好隐私 / 设置</text>
+    <text x="14" y="79" class="f cardSub" fill="#60A5FA">LiquidGlassBackdrop</text>
+  </g>
+  <g transform="translate(258, 130)">
+    <rect width="194" height="88" rx="13" fill="url(#glassCard)" stroke="url(#specBorder)"/>
+    <text x="14" y="26" class="f cardTitle">L1 AmbientCanvas</text>
+    <text x="14" y="46" class="f cardSub">边缘动态极光微光</text>
+    <text x="14" y="64" class="f cardSub">SoM 操作编号叠加层</text>
+    <text x="14" y="79" class="f cardSub" fill="#60A5FA">FLAG_NOT_TOUCHABLE</text>
+  </g>
+  <g transform="translate(464, 130)">
+    <rect width="204" height="88" rx="13" fill="url(#glassCard)" stroke="url(#specBorder)"/>
+    <text x="14" y="26" class="f cardTitle">L2 ControlAnchor</text>
+    <text x="14" y="46" class="f cardSub">L2A 挖孔灵动岛（三态弹簧）</text>
+    <text x="14" y="64" class="f cardSub">L2B 单手侧边双键胶囊</text>
+    <text x="14" y="79" class="f cardSub" fill="#60A5FA">全局唯一 OutsideTouch</text>
+  </g>
+  <g transform="translate(680, 130)">
+    <rect width="198" height="88" rx="13" fill="url(#glassCard)" stroke="url(#specBorder)"/>
+    <text x="14" y="26" class="f cardTitle">L3 InteractiveSheet</text>
+    <text x="14" y="46" class="f cardSub">双色流式字幕 · 键盘直输</text>
+    <text x="14" y="64" class="f cardSub">反问澄清 · 高危审批 · 卡片</text>
+    <text x="14" y="79" class="f cardSub" fill="#60A5FA">IME 防遮挡自适应抬升</text>
+  </g>
+  <g transform="translate(890, 130)">
+    <rect width="182" height="88" rx="13" fill="url(#glassCard)" stroke="url(#specBorder)"/>
+    <text x="14" y="26" class="f cardTitle">HyperIslandNotifier</text>
+    <text x="14" y="46" class="f cardSub">HyperOS 超级岛通知</text>
+    <text x="14" y="64" class="f cardSub">实时进度 / 桌面快捷磁贴</text>
+    <text x="14" y="79" class="f cardSub" fill="#60A5FA">DiagnosticSheet 诊断</text>
+  </g>
+
+  <!-- Vertical Connectors Layer 1 <-> Layer 2 -->
+  <line x1="250" y1="236" x2="250" y2="270" stroke="#5AC8FA" stroke-width="1.8" marker-start="url(#arrowBlue)" marker-end="url(#arrowBlue)"/>
+  <line x1="560" y1="236" x2="560" y2="270" stroke="#5AC8FA" stroke-width="1.8" marker-start="url(#arrowBlue)" marker-end="url(#arrowBlue)"/>
+  <line x1="870" y1="236" x2="870" y2="270" stroke="#5AC8FA" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+  <text x="572" y="258" class="f badge">OverlayUiSnapshot StateFlow / 0ms 安全页强拆</text>
+
+  <!-- LAYER 2: ANDROID RUNTIME & DISPATCH -->
+  <rect x="32" y="272" width="1056" height="168" rx="18" fill="url(#glassLayer)" stroke="url(#specBorder)" stroke-width="1"/>
+  <rect x="32" y="272" width="5" height="168" rx="2.5" fill="#5E5CE6"/>
+  <text x="52" y="298" class="f layerTitle">Android 运行时与执行调度层  ·  app/ + app/agent + app/voice + app/backend</text>
+  <text x="1072" y="298" class="f badge" text-anchor="end">免 GMS 全适配 · 零闪烁截屏 · 全双工 AEC</text>
+
+  <!-- Runtime Row 1 (4 cards) -->
+  <g transform="translate(52, 314)">
+    <rect width="242" height="108" rx="13" fill="url(#glassCard)" stroke="url(#specBorder)"/>
+    <text x="14" y="26" class="f cardTitle">OverlayService + Orchestrator</text>
+    <text x="14" y="46" class="f cardSub">前景服务与多轮任务主编排</text>
+    <text x="14" y="64" class="f cardSub">4 级协议优先路由 (Workflow / MCP)</text>
+    <text x="14" y="82" class="f cardSub">TaskSessionState 断点无缝续接</text>
+    <text x="14" y="99" class="f cardSub" fill="#A5B4FC">AgentOrchestrator · ProtocolFirstRouter</text>
+  </g>
+  <g transform="translate(308, 314)">
+    <rect width="244" height="108" rx="13" fill="url(#glassCard)" stroke="url(#specBorder)"/>
+    <text x="14" y="26" class="f cardTitle">感知与执行管线</text>
+    <text x="14" y="46" class="f cardSub">TurnObservationManager 屏树并行</text>
+    <text x="14" y="64" class="f cardSub">PreCapture 预抓帧 + 控件树复用</text>
+    <text x="14" y="82" class="f cardSub">StepExecutionPipeline 批内重定位</text>
+    <text x="14" y="99" class="f cardSub" fill="#A5B4FC">NativeA11yBackend / Shizuku 可选</text>
+  </g>
+  <g transform="translate(566, 314)">
+    <rect width="244" height="108" rx="13" fill="url(#glassCard)" stroke="url(#specBorder)"/>
+    <text x="14" y="26" class="f cardTitle">多模型流式视觉客户端</text>
+    <text x="14" y="46" class="f cardSub">Qwen · Gemini · OpenAI · DeepSeek</text>
+    <text x="14" y="64" class="f cardSub">WHATWG 多行 SSE 容错解析</text>
+    <text x="14" y="82" class="f cardSub">Step-0 投机早发 + MCP JSON-RPC</text>
+    <text x="14" y="99" class="f cardSub" fill="#A5B4FC">VisionAiClient · GeminiLiveClient</text>
+  </g>
+  <g transform="translate(824, 314)">
+    <rect width="248" height="108" rx="13" fill="url(#glassCard)" stroke="url(#specBorder)"/>
+    <text x="14" y="26" class="f cardTitle">无障碍引擎 &amp; 全双工语音</text>
+    <text x="14" y="46" class="f cardSub">OpenskyAccessibilityService 手势/截屏</text>
+    <text x="14" y="64" class="f cardSub">AudioCaptureHub 单持有者 AEC 总线</text>
+    <text x="14" y="82" class="f cardSub">StreamingAsrClient WSS + 神经 VAD</text>
+    <text x="14" y="99" class="f cardSub" fill="#A5B4FC">VoiceFocusRouter · VoiceOutput</text>
+  </g>
+
+  <!-- Vertical Connectors Layer 2 <-> Layer 3 -->
+  <line x1="250" y1="440" x2="250" y2="474" stroke="#4ADE80" stroke-width="1.8" marker-start="url(#arrowGreen)" marker-end="url(#arrowGreen)"/>
+  <line x1="560" y1="440" x2="560" y2="474" stroke="#4ADE80" stroke-width="1.8" marker-start="url(#arrowGreen)" marker-end="url(#arrowGreen)"/>
+  <line x1="870" y1="440" x2="870" y2="474" stroke="#4ADE80" stroke-width="1.8" marker-start="url(#arrowGreen)" marker-end="url(#arrowGreen)"/>
+  <text x="572" y="462" class="f badge">零 Android SDK 依赖 · 纯 Kotlin JVM 毫秒级单测与闭环仿真</text>
+
+  <!-- LAYER 3: CORE PURE JVM ENGINE -->
+  <rect x="32" y="476" width="1056" height="176" rx="18" fill="url(#glassLayer)" stroke="url(#specBorder)" stroke-width="1"/>
+  <rect x="32" y="476" width="5" height="176" rx="2.5" fill="url(#greenGrad)"/>
+  <text x="52" y="502" class="f layerTitle">纯 JVM 核心领域引擎  ·  :core (app.opensky.core — 31 Kotlin Files)</text>
+  <rect x="854" y="487" width="218" height="22" rx="11" fill="#30D158" fill-opacity="0.16" stroke="#30D158" stroke-opacity="0.4"/>
+  <text x="963" y="502" class="f badge" text-anchor="middle">92 核心单测 + 22 闭环对抗场景</text>
+
+  <!-- Core Cards (4 cards) -->
+  <g transform="translate(52, 518)">
+    <rect width="242" height="114" rx="13" fill="url(#glassCard)" stroke="url(#specBorder)"/>
+    <text x="14" y="26" class="f cardTitle">人工优先 &amp; 安全风控</text>
+    <text x="14" y="46" class="f cardSub">HumanPriorityArbiter 四信号仲裁</text>
+    <text x="14" y="64" class="f cardSub">RiskClassifier 8 级操作风控审批</text>
+    <text x="14" y="82" class="f cardSub">PopupSafetyClassifier 弹窗识别</text>
+    <text x="14" y="100" class="f cardSub" fill="#4ADE80">BargeInController SNR 抗噪打断</text>
+  </g>
+  <g transform="translate(308, 518)">
+    <rect width="244" height="114" rx="13" fill="url(#glassCard)" stroke="url(#specBorder)"/>
+    <text x="14" y="26" class="f cardTitle">运行时五重守卫</text>
+    <text x="14" y="46" class="f cardSub">StaleFrameGuard 帧陈旧/漂移守卫</text>
+    <text x="14" y="64" class="f cardSub">ActionGuard 停滞与 A↔B 震荡检测</text>
+    <text x="14" y="82" class="f cardSub">CompletionGuard 两阶段伪完成拦截</text>
+    <text x="14" y="100" class="f cardSub" fill="#4ADE80">ScreenMutationTracker 变迁追踪</text>
+  </g>
+  <g transform="translate(566, 518)">
+    <rect width="244" height="114" rx="13" fill="url(#glassCard)" stroke="url(#specBorder)"/>
+    <text x="14" y="26" class="f cardTitle">感知分级 &amp; 流式引擎</text>
+    <text x="14" y="46" class="f cardSub">AdaptiveTiering (FAST/DETAIL/REC)</text>
+    <text x="14" y="64" class="f cardSub">StreamingStepExtractor 早发解析</text>
+    <text x="14" y="82" class="f cardSub">PrefixCacheSession KV 缓存稳定前缀</text>
+    <text x="14" y="100" class="f cardSub" fill="#4ADE80">ControlNormalizer 控件语义归一化</text>
+  </g>
+  <g transform="translate(824, 518)">
+    <rect width="248" height="114" rx="13" fill="url(#glassCard)" stroke="url(#specBorder)"/>
+    <text x="14" y="26" class="f cardTitle">会话记忆 &amp; 闭环评测</text>
+    <text x="14" y="46" class="f cardSub">TaskSessionState / TaskMemory</text>
+    <text x="14" y="64" class="f cardSub">VisualMemoryBuffer (8 帧记忆)</text>
+    <text x="14" y="82" class="f cardSub">LocalCommandRouter / DeepLink</text>
+    <text x="14" y="100" class="f cardSub" fill="#4ADE80">AgentBenchmarkRunner 22 场景</text>
+  </g>
+</svg>

@@ -1,0 +1,158 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560" role="img" aria-label="Sora v3.7.0 Three-Layer Atomic Overlay Anatomy">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0D1322"/>
+      <stop offset="50%" stop-color="#0B0F1A"/>
+      <stop offset="100%" stop-color="#141126"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="28%" cy="54%" r="36%">
+      <stop offset="0%" stop-color="#0A84FF" stop-opacity="0.30"/>
+      <stop offset="65%" stop-color="#5E5CE6" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#0A84FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edgeGlow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#28334E" stop-opacity="0.86"/>
+      <stop offset="100%" stop-color="#151B2B" stop-opacity="0.92"/>
+    </linearGradient>
+    <linearGradient id="spec" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+    </linearGradient>
+    <style>
+      .f { font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
+      .h1 { font-size: 20px; font-weight: 700; fill: #F8FAFC; }
+      .sub { font-size: 12px; fill: #94A3B8; }
+      .ct { font-size: 13.5px; font-weight: 700; fill: #F8FAFC; }
+      .cs { font-size: 11.5px; fill: #94A3B8; }
+      .tag { font-size: 11px; font-weight: 700; fill: #E2E8F0; }
+      .som { font-size: 10px; font-weight: 700; fill: #FFFFFF; }
+    </style>
+  </defs>
+
+  <rect width="1120" height="560" rx="22" fill="url(#bg)"/>
+  <rect width="1120" height="560" rx="22" fill="url(#glow)"/>
+  <rect x="0.75" y="0.75" width="1118.5" height="558.5" rx="21.5" fill="none" stroke="url(#spec)" stroke-width="1.2"/>
+
+  <text x="34" y="42" class="f h1">三层原子悬浮窗 × 居中挖孔灵动岛空间解剖</text>
+  <text x="34" y="62" class="f sub">Apple Liquid Glass 双主题自适应 · Android 12–16 Untrusted Touch 合规 · API 34+ 零闪烁目标窗截屏</text>
+
+  <!-- LEFT: PHONE MOCKUP -->
+  <g transform="translate(88, 92)">
+    <!-- Phone Outer Bezel -->
+    <rect x="0" y="0" width="236" height="438" rx="34" fill="#0A0E18" stroke="#334155" stroke-width="2.5"/>
+    <!-- L1 Edge Glow -->
+    <rect x="7" y="7" width="222" height="424" rx="28" fill="#101727" stroke="url(#edgeGlow)" stroke-width="3.2"/>
+
+    <!-- Centered Punch-Hole Camera -->
+    <circle cx="118" cy="22" r="6" fill="#020617" stroke="#334155" stroke-width="1"/>
+    <text x="26" y="25" class="f" font-size="9.5" fill="#94A3B8">23:10</text>
+    <text x="190" y="25" class="f" font-size="9.5" fill="#94A3B8">5G 92%</text>
+
+    <!-- L2A Cutout-Aware Dynamic Island (cleanly below cutout!) -->
+    <rect x="34" y="38" width="168" height="32" rx="16" fill="url(#glass)" stroke="url(#spec)"/>
+    <circle cx="50" cy="54" r="4.5" fill="#0A84FF"/>
+    <text x="61" y="58" class="f" font-size="10.5" font-weight="600" fill="#F8FAFC">感知屏幕中…</text>
+    <rect x="152" y="45" width="40" height="18" rx="9" fill="#0A84FF" fill-opacity="0.25"/>
+    <text x="172" y="58" class="f" font-size="9.5" font-weight="700" fill="#93C5FD" text-anchor="middle">2/60</text>
+
+    <!-- Mock App Content inside Phone + SoM Badges -->
+    <rect x="20" y="88" width="196" height="44" rx="11" fill="#1B2336" stroke="#2D3A54"/>
+    <text x="32" y="114" class="f" font-size="10.5" fill="#94A3B8">搜索商品或目的地…</text>
+    <rect x="192" y="83" width="20" height="16" rx="5" fill="#0A84FF"/>
+    <text x="202" y="94" class="f som" text-anchor="middle">1</text>
+
+    <rect x="20" y="146" width="92" height="72" rx="11" fill="#1B2336" stroke="#2D3A54"/>
+    <rect x="124" y="146" width="92" height="72" rx="11" fill="#1B2336" stroke="#2D3A54"/>
+    <rect x="94" y="141" width="20" height="16" rx="5" fill="#5E5CE6"/>
+    <text x="104" y="152" class="f som" text-anchor="middle">2</text>
+    <rect x="198" y="141" width="20" height="16" rx="5" fill="#5E5CE6"/>
+    <text x="208" y="152" class="f som" text-anchor="middle">3</text>
+
+    <rect x="20" y="232" width="150" height="46" rx="11" fill="#1B2336" stroke="#2D3A54"/>
+    <rect x="152" y="227" width="20" height="16" rx="5" fill="#30D158"/>
+    <text x="162" y="238" class="f som" text-anchor="middle">4</text>
+
+    <!-- L2B Thumb Capsule on Right Edge (65% height) -->
+    <rect x="190" y="234" width="34" height="78" rx="17" fill="url(#glass)" stroke="url(#spec)" stroke-width="1.2"/>
+    <circle cx="207" cy="254" r="11" fill="#0A84FF" fill-opacity="0.22"/>
+    <!-- Pause icon -->
+    <rect x="203" y="249" width="2.8" height="10" rx="1" fill="#F8FAFC"/>
+    <rect x="208.2" y="249" width="2.8" height="10" rx="1" fill="#F8FAFC"/>
+    <line x1="198" y1="273" x2="216" y2="273" stroke="#FFFFFF" stroke-opacity="0.16"/>
+    <!-- Stop icon -->
+    <rect x="202" y="287" width="10" height="10" rx="2.5" fill="#FF453A"/>
+
+    <!-- L3 Bottom Interactive Sheet -->
+    <rect x="16" y="330" width="204" height="88" rx="18" fill="url(#glass)" stroke="url(#spec)" stroke-width="1.2"/>
+    <text x="28" y="352" class="f" font-size="10.5" font-weight="700" fill="#F8FAFC">帮我打开设置</text>
+    <text x="98" y="352" class="f" font-size="10.5" fill="#94A3B8">并调大媒体音量</text>
+    <!-- Mini waveform bars -->
+    <g transform="translate(28, 366)" fill="#38BDF8">
+      <rect x="0" y="6" width="3" height="10" rx="1.5"/>
+      <rect x="7" y="2" width="3" height="18" rx="1.5" fill="#60A5FA"/>
+      <rect x="14" y="0" width="3" height="22" rx="1.5" fill="#818CF8"/>
+      <rect x="21" y="4" width="3" height="14" rx="1.5" fill="#34D399"/>
+      <rect x="28" y="7" width="3" height="8" rx="1.5"/>
+      <rect x="35" y="3" width="3" height="16" rx="1.5" fill="#60A5FA"/>
+    </g>
+    <rect x="150" y="366" width="58" height="24" rx="12" fill="#0A84FF"/>
+    <text x="179" y="382" class="f" font-size="10" font-weight="700" fill="#FFFFFF" text-anchor="middle">发送 ↑</text>
+    <text x="28" y="408" class="f" font-size="9" fill="#94A3B8">双色字幕 · 键盘直输 · 反问 / 审批</text>
+  </g>
+
+  <!-- Callout Lines -->
+  <line x1="312" y1="138" x2="390" y2="138" stroke="#38BDF8" stroke-width="1.6" stroke-dasharray="4 3"/>
+  <circle cx="312" cy="138" r="3.5" fill="#38BDF8"/>
+
+  <line x1="290" y1="146" x2="390" y2="246" stroke="#818CF8" stroke-width="1.6" stroke-dasharray="4 3"/>
+  <circle cx="290" cy="146" r="3.5" fill="#818CF8"/>
+
+  <line x1="312" y1="365" x2="390" y2="356" stroke="#34D399" stroke-width="1.6" stroke-dasharray="4 3"/>
+  <circle cx="312" cy="365" r="3.5" fill="#34D399"/>
+
+  <line x1="308" y1="466" x2="390" y2="466" stroke="#FBBF24" stroke-width="1.6" stroke-dasharray="4 3"/>
+  <circle cx="308" cy="466" r="3.5" fill="#FBBF24"/>
+
+  <!-- RIGHT: 4 LAYER DETAIL CARDS -->
+  <g transform="translate(396, 94)">
+    <rect width="690" height="96" rx="15" fill="url(#glass)" stroke="#38BDF8" stroke-opacity="0.5"/>
+    <rect x="16" y="14" width="98" height="22" rx="11" fill="#0A84FF" fill-opacity="0.22"/>
+    <text x="65" y="29" class="f tag" text-anchor="middle" fill="#7DD3FC">L1_AMBIENT</text>
+    <text x="128" y="30" class="f ct">AmbientCanvasLayer · 边缘极光 &amp; SoM 操作编号</text>
+    <text x="16" y="54" class="f cs">• 全屏不可触摸透传（FLAG_NOT_TOUCHABLE），回退浮窗强制满足 Android 12+ 最大不透明度合规约束</text>
+    <text x="16" y="76" class="f cs">• 截屏期间通过 alpha=0f 隐身绝不隐藏触摸热区；API 34+ 优先 takeScreenshotOfWindow 零闪烁直截</text>
+  </g>
+
+  <g transform="translate(396, 204)">
+    <rect width="690" height="96" rx="15" fill="url(#glass)" stroke="#818CF8" stroke-opacity="0.55"/>
+    <rect x="16" y="14" width="98" height="22" rx="11" fill="#5E5CE6" fill-opacity="0.26"/>
+    <text x="65" y="29" class="f tag" text-anchor="middle" fill="#C7D2FE">L2A_ISLAND</text>
+    <text x="128" y="30" class="f ct">居中挖孔自适应灵动岛 · 三态弹簧形变</text>
+    <text x="16" y="54" class="f cs">• CutoutDetector + fitInsetsTypes=0 + 实时 WindowInsets 三重定位，稳落挖孔正下方零遮挡</text>
+    <text x="16" y="76" class="f cs">• MINIMAL / COMPACT / EXPANDED 弹性过渡；全局唯一持有 FLAG_WATCH_OUTSIDE_TOUCH 监听</text>
+  </g>
+
+  <g transform="translate(396, 314)">
+    <rect width="690" height="96" rx="15" fill="url(#glass)" stroke="#34D399" stroke-opacity="0.5"/>
+    <rect x="16" y="14" width="98" height="22" rx="11" fill="#30D158" fill-opacity="0.22"/>
+    <text x="65" y="29" class="f tag" text-anchor="middle" fill="#86EFAC">L2B_THUMB</text>
+    <text x="128" y="30" class="f ct">单手拇指双键胶囊 · 矢量图标动态切换</text>
+    <text x="16" y="54" class="f cs">• 停靠屏幕 65% 黄金热区，支持左/右切换与垂直拖拽吸边（触觉震动反馈 + 高度持久化）</text>
+    <text x="16" y="76" class="f cs">• 11 枚 24dp 矢量图标随状态切换：待机(语音/键盘) · 执行(暂停/停止) · 让权(绿色恢复/结束)</text>
+  </g>
+
+  <g transform="translate(396, 424)">
+    <rect width="690" height="106" rx="15" fill="url(#glass)" stroke="#FBBF24" stroke-opacity="0.5"/>
+    <rect x="16" y="14" width="98" height="22" rx="11" fill="#F59E0B" fill-opacity="0.22"/>
+    <text x="65" y="29" class="f tag" text-anchor="middle" fill="#FDE68A">L3_SHEET</text>
+    <text x="128" y="30" class="f ct">InteractiveSheetLayer · 统一底部交互抽屉</text>
+    <text x="16" y="54" class="f cs">• 统一承载 5 类卡片：VoiceInput（双色字幕/声波/键盘）、TimelineDrawer、Clarify、Approval、Completion</text>
+    <text x="16" y="74" class="f cs">• 键盘聚焦模式移除 FLAG_LAYOUT_IN_SCREEN 并启用 ADJUST_RESIZE + IME Insets，彻底防遮挡</text>
+    <text x="16" y="94" class="f cs">• 遇隐私黑名单或密码安全页，postAtFrontOfQueue 0ms 强拆 L1–L3 全部窗口</text>
+  </g>
+</svg>

@@ -1,209 +1,220 @@
 <div align="center">
 
-<img src="./docs/assets/opensky-v3-hero.jpg" alt="Opensky 浮光 v3.0 Hero Banner" width="100%" />
+<img src="docs/assets/sora-v37-hero.jpg" alt="Sora Android v3.7.0 Hero Banner" width="100%" />
 
-# ✦ Opensky 浮光（`opensky-android`）
+<br />
 
-**纯 Kotlin 单 APK 原生 Android 全双工多模态 GUI 智能体**  
-*「L2 辅助驾驶级」人机协同 · 零 GMS 国产 ROM 友好 · 人类操作 `<50ms` 绝对优先*
+# Sora Android
 
-<p>
-  <img src="https://img.shields.io/badge/Kotlin-100%25_Native-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
-  <img src="https://img.shields.io/badge/Android-API_26--36-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" />
-  <img src="https://img.shields.io/badge/GMS-Zero_Dependency-38BDF8?style=flat-square" alt="Zero GMS" />
-  <img src="https://img.shields.io/badge/Main_Branch-v2.8.0_Stable-4FE0B0?style=flat-square" alt="v2.8.0" />
-  <img src="https://img.shields.io/badge/Architecture-v3.0_Blueprint_Frozen-818CF8?style=flat-square" alt="v3.0 Blueprint" />
-  <img src="https://img.shields.io/badge/16KB_Page_Aligned-Ready-F59E0B?style=flat-square" alt="16KB Page Aligned" />
-</p>
+**原生安卓全双工多模态 GUI 智能体 · 纯 Kotlin 单 APK · 免电脑 · 免 Root · 免 GMS**
 
-<p>
-  <a href="#-为什么是-opensky-浮光">核心理念</a> ·
-  <a href="#-v30-总体架构">系统架构</a> ·
-  <a href="#-3-层零闪烁-ui-与人机优先仲裁">UI 与人机优先</a> ·
-  <a href="#-全双工流式语音与管线化执行">流式全双工引擎</a> ·
-  <a href="#-生态横向对比">横向对比</a> ·
-  <a href="#-快速构建与上手">快速构建</a> ·
-  <a href="./docs/v3-planning/PROGRESS.md">推进进度看板</a>
-</p>
+[![Release](https://img.shields.io/badge/Release-v3.7.0-0A84FF?style=for-the-badge)](https://github.com/HuiFaLiu/opensky-android/releases/tag/v3.7.0)
+[![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--34%2B)-30D158?style=for-the-badge&logo=android&logoColor=white)](#快速上手普通用户)
+[![Kotlin](https://img.shields.io/badge/Kotlin-100%25%20Pure-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](#开发者指南)
+[![Zero GMS](https://img.shields.io/badge/Chinese%20ROM-Zero--GMS%20Ready-5E5CE6?style=for-the-badge)](#国产系统权限说明)
+[![Tests](https://img.shields.io/badge/Offline%20Tests-134%2F134%20Pass-248A3D?style=for-the-badge)](#运行测试与闭环评测)
+
+[立即下载 APK](https://github.com/HuiFaLiu/opensky-android/releases/tag/v3.7.0) · [快速上手](#快速上手普通用户) · [核心特性](#核心特性) · [系统架构](#系统架构与工作原理) · [开发者构建](#开发者指南)
 
 </div>
 
-> [!NOTE]
-> **仓库当前状态**：`main` 分支已按版本完整归档可编译运行的 `v2.5.0 → v2.8.0` 源码基线（附 Git Tags）。**v3.0 总体架构蓝图、4 路行业/学术/UX 专项调研与推进看板已终审定稿**，托管于 [`docs/v3-planning/`](./docs/v3-planning/README.md)，即将基于 `main` 拉出 `feat/v2.9-human-first-stream` 分支分两轮落地重构。
+---
+
+## 什么是 Sora？
+
+**Sora**（包名保留 `app.opensky.android`，老版本覆盖安装零权限丢失）是一款开源的**纯原生安卓 GUI 智能体**。你只需用自然语言说话或打字，Sora 就能像坐在副驾的智能助手一样看懂当前手机屏幕、跨应用完成多步操作——同时把**最高控制权始终留给人类**：手指一碰屏幕即刻让权，进入密码与支付页面瞬间撤除浮窗，说完“继续”即可从断点无缝接力。
+
+无需电脑 ADB 桥接、无需 Root 权限、无需 Google 移动服务（GMS），全面适配 **HyperOS / HarmonyOS / ColorOS / OriginOS** 及原生 Android 设备。
 
 ---
 
-## ✦ 为什么是 Opensky 浮光？
-
-传统移动端 GUI Agent 普遍面临四个死结：**依赖电脑 ADB / Python 后端**、**国产免 GMS 手机语音不可用**、**串行回合制卡顿（4–6 秒/步）**，以及最致命的——**执行期与用户抢夺手机控制权、被超级 App 风控拦死**。
-
-Opensky 浮光围绕 **4 条不可妥协的工程铁律**，重新定义原生安卓 Agent：
-
-| 工程铁律 | 核心落地机制 |
-| :--- | :--- |
-| **1. 纯 Kotlin 单 APK 原生形态** | 零 Python 后端、零 Electron 壳、零 PC ADB 桥接；默认 100% 免 Root（`AccessibilityService` + 悬浮窗），可选 Tier-2 Shizuku 极客后端；严格兼容 Android 15/16 **16KB 页对齐**（`cloudOnly` ≤ 12 MB / `fullNeuralVad` ≤ 34 MB）。 |
-| **2. 零 GMS 国产 ROM 全兼容** | 深度适配 **HyperOS / HarmonyOS（AOSP 兼容层）/ ColorOS / OriginOS**；内置纯 OkHttp WebSocket 实时流式 ASR（大陆直连百炼 `fun-asr-realtime` / OpenAI Realtime / Gemini Live），不依赖 Google 语音服务。 |
-| **3. 人类操作永远高于 Agent** | 引入 **L2 辅助驾驶级人机仲裁**——手指一碰屏幕或切出 App，Agent 在 **`<50ms` 内立刻交权挂起**；遇到 `FLAG_SECURE` / 密码 / 支付界面 **0ms 摘除全部覆盖窗**（彻底规避 `FLAG_WINDOW_IS_OBSCURED` 拦截与隐私截屏）。 |
-| **4. 严格零按 App 硬编码** | 拒绝针对少数 App 写死私有 Scheme 或坐标拟合；全部沉淀为通用 **协议快车道（标准 Intent / 通用 MCP）→ 混合感知（无障碍树 + 按需 SoM 视觉）→ 风险感知优雅降级** 能力。 |
-
----
-
-## 🏗 v3.0 总体架构
-
-Opensky 采用严格的 **纯 JVM 核心层（`:core`，零 Android SDK 依赖）** 与 **原生安卓驱动/交互层（`:app`）** 双模块分层，确保核心状态机、前缀缓存、风控与对抗基准可在纯 JVM 毫秒级确定性验证。
+## 界面与悬浮交互预览
 
 <div align="center">
-  <img src="./docs/assets/diagram-architecture.svg" alt="Opensky 浮光 v3.0 四层全景架构图" width="100%" />
+  <img src="docs/assets/sora-v37-ux-showcase.jpg" alt="Sora v3.7.0 Apple Liquid Glass Dual-Theme UI Showcase" width="100%" />
 </div>
 
----
-
-## 🎨 3 层零闪烁 UI 与「人机优先」仲裁
+Sora v3.7.0 全面采用 **Apple Liquid Glass 磨砂玻璃视觉语言**，自动跟随系统浅色 / 深色主题，并构建了不遮挡操作视线的三层原子悬浮窗体系：
 
 <div align="center">
-  <img src="./docs/assets/opensky-v3-ux-showcase.jpg" alt="Opensky 浮光 v3.0 三态交互概念图" width="100%" />
-  <br />
-  <sub><b>左：流式聆听双色字幕浮卡</b> · <b>中：极光外框 + 顶岛 + 右下拇指单手微胶囊</b> · <b>右：人类接管 0 遮挡瞬时让权</b></sub>
-</div>
-
-### 彻底解决 v2.8 的 5 大真机交互痛点
-1. **8 窗割裂 → 3 层内聚**：将原 2,577 行 `OverlayService.kt` 拆解为 `L1 AmbientCanvas`、`L2 ControlAnchor`、`L3 InteractiveSheet`，任务完成不再 4 层弹窗同时轰炸。
-2. **真·零闪烁抓屏**：Android 14+（API 34+）采用 `takeScreenshotOfWindow(targetWindowId)` 直抓目标应用窗口，悬浮窗 **0ms 隐藏、0 闪烁**；Android 11–13 回退至 `alpha = 0f`（绝不用 `View.INVISIBLE`），**确保停止/暂停按钮在抓屏瞬间也不会在指尖消失**。
-3. **单手拇指热区可达**：除了顶部挖孔灵动岛（负责余光扫视），在屏幕右侧约 65% 高度停靠一枚极小半透明 **单手拇指微胶囊**，大屏单手随时一键暂停、接管或插话转向。
-4. **流式双色字幕 + 语音直答**：录音时声纹与实时转写共存（已定稿白字 + 实时预测青字 + 抢跑撤销徽章）；当 `ASK_USER` 追问弹出时，`VoiceFocusRouter` 将语音输入直连澄清卡，自然开口即可回复并继续执行。
-5. **Android 12+ 反劫持与安全合规**：L1 全屏层优先挂载 `TYPE_ACCESSIBILITY_OVERLAY`（兜底 `alpha ≤ 0.78f` 避免触发 `BLOCK_UNTRUSTED_TOUCHES`）；遇到支付/银行/密码壁垒时 **0ms 摘除全部覆盖窗**，严格满足 `FLAG_WINDOW_IS_OBSCURED == 0` 与 `FLAG_WINDOW_IS_PARTIALLY_OBSCURED == 0`。
-
-### 7 态人机协同状态机
-
-<div align="center">
-  <img src="./docs/assets/diagram-state-machine.svg" alt="Opensky 浮光 v3.0 7 态人机优先状态机" width="100%" />
+  <img src="docs/assets/sora-overlay-layers.svg" alt="Sora v3.7.0 Three-Layer Atomic Overlay Anatomy" width="100%" />
 </div>
 
 ---
 
-## ⚡ 全双工流式语音与管线化执行
+## 核心特性
 
-告别 `v2.8` 的「每 640ms 重传整段 WAV（5.8× 流量放大）」与「SSE 等整包结束才点第 1 步」，v3.0 将语音采集、增量转写、安全抢跑、真前缀缓存、流式管线化执行与事件驱动盯屏拉通为一条低延迟流水线：
-
-<div align="center">
-  <img src="./docs/assets/diagram-streaming-pipeline.svg" alt="Opensky 浮光 v3.0 全双工流式管线耗时对比" width="100%" />
-</div>
-
-### 核心引擎升级亮点（`v2.8 → v3.0.0`）
-
-| 模块 | `v2.8` 现状瓶颈 | `v3.0` 架构方案 | 预期核心收益 |
-| :--- | :--- | :--- | :--- |
-| **流式语音 ASR** | 累计整段 WAV 定时 HTTP 重传（5.8× 计费）；三协程抢麦竞态 | 全局单 `AudioRecord` **`AudioCaptureHub`** + 纯 OkHttp WSS（DashScope `fun-asr-realtime` 等）+ 回声泄漏自动降级 | 首字延迟 **≤ 250ms**、流量/ASR 成本降 **80%+**、0 抢麦死锁 |
-| **前缀 KV-Cache** | `VisionAiClient` `.takeLast(6)` 每轮滑窗致云端缓存率 ≈ 0% | **`PrefixCacheSession v3`**：删除滑窗，Strict Append-Only 文本轨迹 + 尾部瞬态图像槽 + `noop` 不入库 + 真 `cached_tokens` 统计 | 5 步+长任务真实云端缓存命中率 **≥ 55%**，等效 Token 成本大幅下降 |
-| **流式任务执行** | `StreamingStepExtractor` 仅做 UI 预览；Gemini 未开流式 | **`StreamGuard (attempt, offset)`** 安全管线化执行（仅 `RiskEffect.NONE` 非终态）+ Gemini `:streamGenerateContent?alt=sse` | 单步 P50 耗时压至 **≤ 0.9s**，动作与尾包生成并行折叠 |
-| **感知与防风控** | 固定盲轮询 `waitForUiSettle`；死代码 `waitForUiQuiet`；硬编码 40+ App 别名 | **Tree Health Score** 混合感知 + 繁忙动画屏抑制 + 事件驱动 `waitForUiQuiet` + `<20ms` `FLAG_SECURE`/敏感树优雅交权 + 通用 Intent/MCP 快车道 | 零按 App 硬编码，大幅降低国产 ROM 截屏限流与账号风控风险 |
-
----
-
-## 📊 生态横向对比
-
-| 维度 | **Opensky 浮光 v3.0** | OpenAI Skydive | MiniSkydive-Android | Freefall v0.3 | 手机 OEM 系统 Agent |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **运行形态** | **纯 Kotlin 单 APK**（免 Root） | 闭源桌面客户端 | Kotlin APK（纯像素） | Swift + Python 双进程 | 深度绑定自家 ROM 私有权限 |
-| **安装包体积** | **≤ 12 MB** (`cloudOnly`)<br>**≤ 34 MB** (`fullNeuralVad`, 16KB 对齐) | 闭源桌面 | 263.4 MB（内置 SenseVoice） | ~140 MB | 系统预装（不可跨品牌） |
-| **零 GMS 国产机** | **100% 原生支持** | 不支持移动端 | 需自配大模型 | 仅 macOS | 仅限单品牌旗舰机 |
-| **感知与定位** | **无障碍树 + 按需 SoM 视觉 + 局部放大** | 连续 H.264 视频流 | 纯像素点击（无无障碍树） | 4 级混合 + 动画抑制 | 系统私有 View 树 / Intent |
-| **典型运行成本** | **~$0.02–$0.20 / hr**（按需 + 真 KV-Cache） | 极高周配额 | 低–中（按需调用） | 中（含云端安全裁决） | 厂商补贴 / 闭源 |
-| **人机优先与风控** | **`<50ms` 触控让权 + 0ms 支付全清窗 + 本地硬风控** | 句中停顿易误触发 | 缺少硬安全确认弹窗 | 云端 +400ms 安全审批 | 厂商私有通道 / 2026 面临 SAEP 博弈 |
+- **纯 Kotlin 单 APK，零外部依赖**：无需 PC、无需 Python 后端、默认无需 Root（同时可选接入 Shizuku 增强后端），安装即用。
+- **「人工优先」随时接管与断点续接**：
+  - 任务执行期间，只要你的手指触碰屏幕，Sora 在 `<50ms` 内自动让权暂停并停止截屏；
+  - 遇到隐私黑名单应用或密码/支付界面，`0ms` 瞬间卸载全部浮窗；
+  - 手动处理完后，点击侧边绿色恢复键或直接语音/键盘说**「继续 / 接着做」**，携带完整步骤历史无缝续跑。
+- **全双工语音交互与抗噪打断**：
+  - 单持有者音频总线 + 硬件回声消除（`DUPLEX_AEC`）+ WSS 实时流式识别，底部实时显示**双色流式字幕**（主色稳定段 + 柔和灰暂定段）；
+  - 执行过程中可随时自然插话转向或喊停（支持唤醒词 `Sora` 与 `SNR ≥ 10 dB` 抗环境杂音门控）。
+- **多模型自由切换 + 低延迟流式管线**：
+  - 内置 **通义百炼（Qwen）/ Gemini / OpenAI / DeepSeek / 任意 OpenAI 兼容接口** 预设，填入自己的 API Key 即可使用；
+  - 结合**四级协议优先路由**（断点续接 → 快捷指令宏 → MCP 工具 → 本地零模型指令 → 视觉闭环）、**三级自适应感知**与 **SSE Step-0 投机早发**，兼顾速度、准确率与 Token 成本。
+- **五重运行时守卫，防死循环防误支付**：
+  - 内置帧陈旧与动态页面防死锁守卫（`StaleFrameGuard`）、无效点击与震荡检测（`ActionGuard`）、两阶段伪完成拦截（`CompletionGuard`）、8 级高危风控审批（`RiskClassifier`）与异步弹窗识别（`PopupSafetyClassifier`）。
 
 ---
 
-## 🚀 快速构建与上手
+## 快速上手（普通用户）
 
-> 当前 `main` 分支对应可运行的 **`v2.8.0-duplex-stream`** 工程基线；`v2.9 → v3.0.0` 将在此基础上平滑演进。
+### 1. 下载与安装
 
-### 1. 环境要求与构建
+前往 **[GitHub Releases (v3.7.0)](https://github.com/HuiFaLiu/opensky-android/releases/tag/v3.7.0)** 下载 `sora-v3.7.0-debug.apk` 并安装到安卓手机（Android 8.0 及以上）。
 
-- **JDK 17** + **Android SDK**（当前 `v2.8` 为 `compileSdk 34 / AGP 8.4.2 / Kotlin 1.9.24`；`v3.0.0` 将按 [ADR-02](./docs/v3-planning/PROGRESS.md) 升级至 `AGP ≥ 8.9.0 / Kotlin 2.0+ / API 36`）
+> **平滑升级提示**：应用保留 `app.opensky.android` 包名，从早期版本直接覆盖安装不会丢失已授予的无障碍、悬浮窗与麦克风权限。
 
-```bash
-# 克隆仓库
-git clone https://github.com/HuiFaLiu/opensky-android.git
-cd opensky-android
+### 2. 授予 3 项核心权限
 
-# 运行 :core 纯 JVM 单元测试与 20 项基准回归
-./gradlew :core:test
+打开 Sora 首页，按引导卡片依次开启以下 3 项权限（全部授权后引导栏会自动隐藏）：
 
-# 构建 Debug APK
-./gradlew :app:assembleDebug
-```
-
-### 2. 零 GMS 模型与语音配置
-
-安装 APK 后在首页完成无障碍、悬浮窗与麦克风授权，在「模型与设置」任选其一填入 API Key 即可开箱使用（严禁将真实 Key 提交至仓库）：
-
-- **阿里百炼 DashScope（大陆直连推荐）**：同 Key 同时驱动多模态视觉规划与免 GMS 云端语音识别
-- **Google Gemini**：原生视觉推理 + 可选 Gemini Live 双向实时语音
-- **OpenAI / OpenRouter / DeepSeek / 局域网 Ollama**：兼容标准 OpenAI Chat Completions + Tool Calling 协议
-- **纯本地零模型模式**：留空 API Key 仍可使用 `LocalCommandRouter`（音量/亮度/导航/打开应用/屏幕编号点击/快捷工作流，0 截屏 0 Token）
+1. **悬浮窗权限**：用于展示顶部挖孔灵动岛、侧边单手胶囊与底部语音/键盘栏；
+2. **无障碍服务**：用于读取界面控件树、执行点击/滑动与安全截屏；
+3. **麦克风权限**：用于流式语音输入与语音打断。
 
 <details>
-<summary><b>📂 点击展开：仓库模块结构与文档索引</b></summary>
+<summary><b>国产系统权限说明（HyperOS / HarmonyOS / ColorOS / OriginOS / Android 13+）</b></summary>
 
-```text
-opensky-android/
-├── core/                                    # 纯 JVM Kotlin 模块（零 Android SDK 依赖）
-│   └── src/main/kotlin/app/opensky/core/
-│       ├── Protocol.kt                      # 统一动作与模型协议定义
-│       ├── ControlNormalizer.kt             # 控件过滤、隐私脱敏、归一化坐标与目标优先排序
-│       ├── AdaptiveTiering.kt               # FAST / DETAILED / RECOVERY 三档自适应感知策略
-│       ├── PrefixCacheSession.kt            # 纯追加共享前缀 KV-Cache 与 85%→50% 本地压缩
-│       ├── ActionGuard.kt & StaleFrameGuard.kt # 状态震荡/退回桌面/执行前陈旧帧守卫
-│       ├── RiskClassifier.kt & PopupSafetyClassifier.kt # 7 级本地确定性风控与开屏广告安全分类
-│       ├── StreamingIntentGate.kt & StreamingPartialStabilizer.kt & BargeInController.kt
-│       ├── StreamingStepExtractor.kt & ScreenMutationTracker.kt & VisualMemoryBuffer.kt
-│       └── AgentBenchmark.kt                # 纯 JVM 确定性评测引擎
-├── app/                                     # Android 原生应用模块
-│   └── src/main/kotlin/app/opensky/android/
-│       ├── OpenskyAccessibilityService.kt   # 多窗口采集、SoM 标注截屏、事件追踪与手势执行
-│       ├── AgentOrchestrator.kt             # 多轮自主规划主循环与安全审批编排
-│       ├── VisionAiClient.kt                # 多协议 VLM SSE 流式客户端与云端 ASR
-│       ├── VoiceInputManager.kt & VoiceOutputManager.kt & GeminiLiveClient.kt
-│       ├── OverlayService.kt & AmbientGlowOverlay.kt & CutoutDetector.kt & HyperIslandNotifier.kt
-│       └── MainActivity.kt & PrefsStore.kt & OemPermissionHelper.kt
-└── docs/
-    ├── assets/                              # README 高清视觉资源
-    └── v3-planning/                         # ★ v3.0 协作者规划、调研与进度中心
-        ├── README.md                        # 协作者阅读导览
-        ├── PROGRESS.md                      # 已拍板 ADR、里程碑与可认领任务清单
-        ├── opensky_v3_0_master_blueprint.md # 终审签核的 v3.0 总架构蓝图（757 行）
-        ├── opensky_v2_5_to_v2_8_architecture_review.md # 代码深度审阅与 P0 缺陷审计
-        ├── research/                        # 4 份独立深度调研报告（Skydive/OEM/论文/UX）
-        └── handover/                        # v0.1 → v2.8 历史演进交接档案
-```
+- **“受限设置”导致无障碍开关灰色无法开启**：进入系统「设置 → 应用管理 → Sora → 右上角更多菜单 → 允许受限设置」，验证锁屏密码后再返回无障碍页面开启。
+- **小米 HyperOS**：建议同时开启「自启动」并将省电策略设为「无限制」，避免后台执行多步任务时被系统清理；如使用超级岛实时通知，请允许通知权限。
+- **华为 HarmonyOS / OPPO ColorOS / vivo OriginOS**：建议在多任务界面锁定 Sora 卡片，并关闭后台冻结限制。
 
 </details>
 
----
+### 3. 配置模型 API Key
 
-## 🗺 路线图与真机验收目标
+切换到 **「设置」** 标签页：
+1. 选择你常用的模型服务商预设（推荐**通义百炼 Qwen 视觉模型**、**Gemini** 或 **OpenAI / 自定义兼容接口**）；
+2. 填入你的 API Key（仅加密/本地保存在你的设备中，绝不上传至任何第三方中转服务器）；
+3. 点击「测试连通性」确认通过。
 
-我们采用 **两轮核心重构 + 一轮协议扩展** 的务实演进节奏（完整任务拆解与认领状态请见 **[PROGRESS.md](./docs/v3-planning/PROGRESS.md)**）：
+### 4. 开始使用
 
-| 阶段 | 核心交付 | 关键真机验收红线 |
-| :--- | :--- | :--- |
-| **`v2.9.0-human-first-stream`** | 关闭 v2.8 全部 P0 竞态/假完成缺陷 · 落地 `HumanPriorityArbiter`（`<50ms` 触控让权 + 0ms 安全清窗）· 单麦 `AudioCaptureHub` + WSS 流式 ASR · 3 层零闪烁 UI 与 `OverlayService` 拆解 | ASR 首字 ≤ 380ms · 让权 ≤ 80ms · `cloudOnly` ≤ 12 MB · 0 抢麦死锁 |
-| **`v3.0.0-true-pipeline`** | 升级 `AGP 8.9+ / Kotlin 2.0+ / API 36` + Android 16 Live Updates · `StreamGuard` 安全管线化执行 · `PrefixCacheSession v3` 真云端缓存 · 混合感知 + `waitForUiQuiet` · 双风味 `Silero VAD` · `MainActivity` 重构与 7 项对抗基准 | ASR 首字 **≤ 250ms** · 让权 **≤ 50ms** · 单步 P50 **≤ 0.9s** · 真缓存命中 **≥ 55%** · 20 任务真机盲测 SR **≥ 85%** |
-| **`v3.1.0-protocol-evolution`** | 离线流式 ASR 按需下载包 · 通用用户自配 MCP Client 快车道 · 可选 Tier-2 Shizuku 后端 · 跨任务在线 Tips/Shortcuts 演化 | 核心 APK +0 MB · 高频意图 5–10× 加速 |
-
----
-
-## 🤝 参与协作
-
-欢迎 Android 系统工程师、多模态 Agent 研究者与交互设计师共同打造真正日常可用的开源安卓智能体：
-
-1. **先读导览与蓝图**：[`docs/v3-planning/README.md`](./docs/v3-planning/README.md) → [`docs/v3-planning/opensky_v3_0_master_blueprint.md`](./docs/v3-planning/opensky_v3_0_master_blueprint.md)
-2. **认领任务模块**：在 [`docs/v3-planning/PROGRESS.md`](./docs/v3-planning/PROGRESS.md) 查看 Stage 1（`v2.9.0`）待认领清单并开 Issue 讨论
-3. **提交规范**：遵循 4 条工程铁律（零按 App 硬编码、零真实密钥入库、新增核心机制必配 `:core` 确定性测试与真机录屏验证）
+- 点击首页「启动」后，屏幕顶部居中挖孔正下方会出现**灵动岛**，屏幕右侧 65% 高度会出现可上下拖拽的**单手双键胶囊**；
+- **待机状态**：点胶囊上键语音下达指令，点下键弹出键盘打字（自动避让输入法，绝不遮挡）；
+- **执行状态**：点胶囊上键暂停、下键停止；随时直接触摸屏幕即可瞬间接管；
+- **暂停/让权状态**：处理完登录、验证码或选规格后，点绿色播放键或直接说**「继续」**即可接力完成剩余步骤；
+- **偏好与隐私**：在「偏好」页可填写个人习惯（如“少辣、优先选高评分”）、配置**隐私应用黑名单**，或保存常用**快捷指令（Workflow）**。
 
 ---
 
-## 🙏 致谢与灵感来源
+## 系统架构与工作原理
 
-本项目在演进与 v3.0 架构设计中深度参考并致敬了以下优秀开源项目与研究工作：
-[`saadkamal/opensky`](https://github.com/saadkamal/opensky) · [`MiG-NJU/MiniSkydive`](https://github.com/MiG-NJU/MiniSkydive) · [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall) · `DroidRun` · `Mobile-MCP` · `UI-TARS` · `Agent S2` · `MobileUse` · `GUI-KV` · `sherpa-onnx`
+### 1. 双模块解耦架构（`:app` + `:core`）
+
+Sora 将全部状态机、风控守卫、流式解析、感知分级、任务记忆与闭环评测逻辑下沉至无 Android SDK 依赖的纯 JVM `:core` 模块，`:app` 专注系统权限、无障碍执行、原生悬浮窗与 Compose UI：
+
+<div align="center">
+  <img src="docs/assets/sora-architecture.svg" alt="Sora v3.7.0 Dual-Module Layered Architecture" width="100%" />
+</div>
+
+### 2. 四级协议路由与流式执行闭环
+
+简单指令由本地零 Token 通道秒级完成；复杂跨应用任务进入视觉闭环，通过 **SSE Step-0 投机早发**、**沉降控件树复用** 与 **五重守卫** 在低延迟与高成功率间取得平衡：
+
+<div align="center">
+  <img src="docs/assets/sora-execution-pipeline.svg" alt="Sora v3.7.0 Perception Planning Execution Pipeline" width="100%" />
+</div>
+
+#### 三级自适应感知策略（`AdaptiveTiering`）
+
+| 档位 | 适用场景 | 截图长边（SoM / 无 SoM） | JPEG 质量 | 节点 / 控件上限 | 云端思考模式 |
+| --- | --- | --- | ---: | ---: | --- |
+| **`FAST`** | 常规清晰原生界面 | `640px` / `560px` | 65% | `160` / `32` | 关闭（极速首步） |
+| **`DETAILED`** | 控件密集、截断、WebView/Canvas 或放大轮次 | `960px` / `800px` | 76% | `320` / `48` | 轻量思考 |
+| **`RECOVERY`** | 连续无响应停滞、震荡循环、失败或核验驳回 | `1080px` / `960px` | 82% | `420` / `64` | 开启深度思考 |
+
+### 3. 「人工优先」协作状态机与全双工语音
+
+<div align="center">
+  <img src="docs/assets/sora-human-first-flow.svg" alt="Sora v3.7.0 Human-First State Machine and Full-Duplex Voice" width="100%" />
+</div>
+
+---
+
+## 开发者指南
+
+### 环境要求
+
+- **JDK 17**
+- **Android SDK**：`compileSdk = 34` / `targetSdk = 34` / `minSdk = 26`
+- **Gradle Wrapper**：项目内置 `./gradlew`
+
+### 项目目录结构
+
+```text
+opensky-android/
+├── core/                                   # 纯 JVM 核心引擎（31 个 Kotlin 文件，零 Android 依赖）
+│   ├── src/main/kotlin/app/opensky/core/   # Protocol, HumanPriorityArbiter, Five Guards,
+│   │                                       # AdaptiveTiering, StreamingStepExtractor, TaskSessionState,
+│   │                                       # PrefixCacheSession, LocalCommandRouter, AgentBenchmark
+│   └── src/test/kotlin/app/opensky/core/   # 92 项核心单测 + 22 场景闭环对抗仿真 + 实机回归测试
+├── app/                                    # Android 运行时与 UI（42 个 Kotlin 文件 + 12 矢量图标）
+│   ├── src/main/kotlin/app/opensky/android/
+│   │   ├── agent/                          # ProtocolFirstRouter, McpJsonRpcClient, TurnObservationManager,
+│   │   │                                   # StepExecutionPipeline, StepDescriber, AgentTelemetryBus
+│   │   ├── backend/                        # ActionBackend, NativeA11yBackend, ShizukuActionBackend
+│   │   ├── overlay/                        # OverlayWindowHost, AmbientCanvasLayer, ControlAnchorLayer,
+│   │   │                                   # InteractiveSheetLayer, VoiceWaveView, OverlayUiState
+│   │   ├── ui/                             # Liquid Glass Tokens/UiKit, Home/Skills/Settings, DiagnosticSheet
+│   │   ├── voice/                          # AudioCaptureHub, StreamingAsrClient, VadEngine, VoiceFocusRouter
+│   │   └── *.kt                            # AgentOrchestrator, VisionAiClient, OpenskyAccessibilityService,
+│   │                                       # OverlayService, CutoutDetector, HyperIslandNotifier, PrefsStore
+│   ├── src/fullNeuralVad/                  # 默认风味：支持端侧 ONNX 神经 VAD + 能量回退
+│   ├── src/cloudOnly/                      # 轻量风味：云端识别 + 本地能量门限
+│   └── src/test/kotlin/app/opensky/android/# 42 项 Robolectric + MockWebServer 端到端单测
+└── docs/assets/                            # README 视觉横幅与定制矢量架构图
+```
+
+### 构建风味与编译命令
+
+Sora 提供两个构建风味（`vad` dimension）：
+
+| 风味 | 说明 | Debug APK 编译命令 |
+| --- | --- | --- |
+| **`fullNeuralVad`**（默认） | 支持端侧 ONNX 神经 VAD（自动回退能量/过零率门限） | `./gradlew :app:assembleFullNeuralVadDebug` |
+| **`cloudOnly`** | 轻量纯云端流式 + 能量门限，包体更精简 | `./gradlew :app:assembleCloudOnlyDebug` |
+
+Release 构建默认开启 R8 代码压缩、资源裁剪与 `arm64-v8a` ABI 精简（`jniLibs.useLegacyPackaging = false`，支持 16KB 页对齐）：
+
+```bash
+# 编译默认风味 Debug APK
+./gradlew :app:assembleFullNeuralVadDebug
+
+# 编译 Release APK（需配置签名）
+./gradlew :app:assembleFullNeuralVadRelease
+```
+
+### 运行测试与闭环评测
+
+全部 134 项测试（`:core:test` 92 项 + `:app:testFullNeuralVadDebugUnitTest` 42 项）均可在本地离线毫秒/秒级运行，无需连接真机或外网模型：
+
+```bash
+# 运行全部核心单测、22 场景闭环对抗仿真、SSE 模糊测试与 App 端到端单测
+./gradlew :core:test :app:testFullNeuralVadDebugUnitTest
+```
+
+### 扩展能力：MCP 工具与 Shizuku 后端
+
+- **MCP（Model Context Protocol）**：在「设置 → 高级 → MCP Servers JSON」中填入兼容 JSON-RPC 2.0 的服务端配置，Sora 会在视觉规划前优先通过协议直调工具。
+- **Shizuku 可选后端**：默认 100% 零 Root 原生无障碍运行；如设备已安装并授权 Shizuku，可在高级设置切换 `ShizukuActionBackend`。
+
+---
+
+## 隐私与安全声明
+
+- **本地优先存储**：API Key、个人偏好与快捷指令仅存储在你的本机设备中。
+- **隐私零截屏保护**：在隐私黑名单应用、密码输入框或人工让权暂停状态下，Sora 强制禁止截屏并瞬间撤除浮窗。
+- **高危操作必经确认**：支付、删除、发送等高风险动作受 8 级风控分类器保护，未获你明确批准不会执行。
+
+---
+
+## 参与贡献与开源协议
+
+欢迎提交 Issue 反馈真机兼容性问题（请附上机型、ROM 版本与「设置 → 高级 → 诊断」中的关键日志，注意隐去 API Key），也欢迎提交 Pull Request 共同完善通用安卓 GUI 感知与交互体验。
+
+本项目遵循开源协议发布，详见仓库内代码与提交历史。
