@@ -13,7 +13,8 @@ data class RawControl(
     val clickable: Boolean = true,
     val checked: Boolean? = null,
     val enabled: Boolean = true,
-    val selected: Boolean = false
+    val selected: Boolean = false,
+    val className: String = ""
 )
 
 data class NormalizedControl(
@@ -29,7 +30,8 @@ data class NormalizedControl(
     val clickable: Boolean = true,
     val checked: Boolean? = null,
     val enabled: Boolean = true,
-    val selected: Boolean = false
+    val selected: Boolean = false,
+    val className: String = ""
 )
 
 object ControlNormalizer {
@@ -104,7 +106,8 @@ object ControlNormalizer {
                 clickable = c.clickable,
                 checked = c.checked,
                 enabled = c.enabled,
-                selected = c.selected
+                selected = c.selected,
+                className = c.className
             )
         }
         return out
@@ -116,10 +119,10 @@ object ControlNormalizer {
         val tokens = LinkedHashSet<String>()
         Regex("[a-z0-9]{2,}|[\u4e00-\u9fa5]{2,}").findAll(g).forEach { m ->
             val w = m.value
-            if (w.length <= 6) tokens.add(w)
-            else {
-                for (i in 0..(w.length - 2) step 2) {
-                    tokens.add(w.substring(i, minOf(i + 2, w.length)))
+            if (w.length in 2..6) tokens.add(w)
+            if (w.length > 2 && w.any { it.code in 0x4E00..0x9FFF }) {
+                for (i in 0..(w.length - 2)) {
+                    tokens.add(w.substring(i, i + 2))
                 }
             }
         }

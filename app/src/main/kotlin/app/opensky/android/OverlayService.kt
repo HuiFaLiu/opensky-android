@@ -1,6 +1,9 @@
 package app.opensky.android
 
+import android.Manifest
 import android.app.Service
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -87,16 +90,27 @@ class OverlayService : Service(), OverlayCallbacks {
 
     private val partialStabilizer = StreamingPartialStabilizer()
     private var activeCommandJob: Job? = null
-    private var activeClarifySubmit: ((String?) -> Unit)? = null
-    private var activeClarifyOptions: List<String> = emptyList()
-    private var activeApprovalDecide: ((Boolean) -> Unit)? = null
-    private var activeApprovalRisk: RiskEffect = RiskEffect.NONE
-    private var activeApprovalRequireManualTap: Boolean = false
+    @Volatile private var activeClarifySubmit: ((String?) -> Unit)? = null
+    @Volatile private var activeClarifyOptions: List<String> = emptyList()
+    @Volatile private var activeApprovalDecide: ((Boolean) -> Unit)? = null
+    @Volatile private var activeApprovalRisk: RiskEffect = RiskEffect.NONE
+    @Volatile private var activeApprovalRequireManualTap: Boolean = false
+
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     private val yieldListener = object : HumanYieldListener {
         override fun onYielded(snapshot: PreYieldSnapshot, removeAllOverlays: Boolean) {
-            serviceScope.launch {
-                val isBarrier = removeAllOverlays || snapshot.reason == TakeoverReason.SECURITY_OR_PRIVACY_BARRIER
+            val isBarrier = removeAllOverlays || snapshot.reason == TakeoverReason.SECURITY_OR_PRIVACY_BARRIER
+            uiState.update {
+                it.copy(
+                    mode = OverlayMode.HUMAN_YIELDED,
+                    statusText = if (isBarrier) "隐私/安全保护中" else "已交由人工操作",
+                    yieldReason = snapshot.reason,
+                    isSecurityBarrier = isBarrier,
+                    sheet = SheetContent.None
+                )
+            }
+            val teardown = {
                 if (isBarrier) {
                     windowHost.teardownAllForSecurityBarrier()
                     ambientLayer.hide()
@@ -105,15 +119,11 @@ class OverlayService : Service(), OverlayCallbacks {
                     windowHost.collapseForHumanYield()
                     ambientLayer.hide()
                 }
-                uiState.update {
-                    it.copy(
-                        mode = OverlayMode.HUMAN_YIELDED,
-                        statusText = if (isBarrier) "隐私/安全保护中" else "已交由人工操作",
-                        yieldReason = snapshot.reason,
-                        isSecurityBarrier = isBarrier,
-                        sheet = SheetContent.None
-                    )
-                }
+            }
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                teardown()
+            } else {
+                mainHandler.postAtFrontOfQueue { teardown() }
             }
         }
     }
@@ -215,6 +225,10 @@ class OverlayService : Service(), OverlayCallbacks {
         orchestrator.cancelActiveTask()
         voiceManager.destroy()
         voiceOutput.shutdown()
+        activeClarifySubmit = null
+        activeApprovalDecide = null
+        anchorLayer.removeAll()
+        sheetLayer.render(SheetContent.None)
         hyperIsland.clear()
         ambientLayer.hide()
         windowHost.destroyAll()
@@ -223,7 +237,11 @@ class OverlayService : Service(), OverlayCallbacks {
         super.onDestroy()
     }
 
+    private fun hasMicPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
     private fun promoteToMicrophoneFgsAndRun(block: () -> Unit) {
+        if (!hasMicPermission()) return
         OverlayForegroundHelper.promoteToMicrophone(this)
         block()
         AgentTelemetryBus.recordAudioProfile(voiceManager.captureHub.routingProfile.value.name, voiceManager.captureHub.vadEngineName)
@@ -279,13 +297,29 @@ class OverlayService : Service(), OverlayCallbacks {
     }
 
     private fun resumeFromHumanYield() {
-        val acc = OpenskyAccessibilityService.instance
-        val hint = orchestrator.humanPriorityArbiter.resumeFromYield(acc?.currentPackageName().orEmpty())
-        orchestrator.setSpeculativePreActionHint(hint)
         val pausedGoal = orchestrator.consumePausedGoal()
-        uiState.update { it.copy(mode = OverlayMode.IDLE, isSecurityBarrier = false, statusText = "已恢复") }
-        if (!pausedGoal.isNullOrBlank()) {
-            launchCommand(pausedGoal, fromVoice = false)
+        if (pausedGoal.isNullOrBlank()) {
+            orchestrator.humanPriorityArbiter.forceIdle()
+            uiState.update { it.copy(mode = OverlayMode.IDLE, isSecurityBarrier = false, statusText = "浮光") }
+            return
+        }
+        val prevJob = activeCommandJob
+        prevJob?.cancel()
+        uiState.update { it.copy(mode = OverlayMode.IDLE, isSecurityBarrier = false, statusText = "已恢复", sheet = SheetContent.None) }
+        activeCommandJob = agentScope.launch {
+            runCatching { prevJob?.join() }
+            runCatching { voiceManager.stopAndAwaitRelease(cancel = true) }
+            val acc = OpenskyAccessibilityService.instance
+            val hint = orchestrator.humanPriorityArbiter.resumeFromYield(
+                acc?.currentPackageName().orEmpty(),
+                afterTreeHash = acc?.fastUiFingerprint()?.toString().orEmpty()
+            )
+            try {
+                orchestrator.resumePausedTask(pausedGoal, hint)
+            } finally {
+                voiceManager.stopActiveTaskBargeInMonitor()
+                if (prefs.alwaysReadyVoice) voiceManager.startAlwaysReadyStandby()
+            }
         }
     }
 
@@ -332,15 +366,19 @@ class OverlayService : Service(), OverlayCallbacks {
     }
 
     private fun handleSpeculativePartial(partial: String, speechMs: Long) {
-        val dec = partialStabilizer.onPartial(partial, speechMs)
-        if (dec is StreamingIntentGate.Decision.Dispatch) {
-            val appName = dec.step.text.orEmpty()
-            if (appName.isNotEmpty()) {
-                OpenskyAccessibilityService.instance?.openAppByName(appName)
-                orchestrator.setSpeculativePreActionHint(partialStabilizer.formatHint())
-                uiState.update { cur ->
-                    val s = cur.sheet as? SheetContent.VoiceInput ?: return@update cur
-                    cur.copy(sheet = s.copy(speculativeLabel = appName))
+        serviceScope.launch {
+            val dec = partialStabilizer.onPartial(partial, speechMs)
+            if (dec is StreamingIntentGate.Decision.Dispatch) {
+                val appName = dec.step.text.orEmpty()
+                if (appName.isNotEmpty()) {
+                    val acc = OpenskyAccessibilityService.instance
+                    acc?.humanPriorityArbiter?.acquireActionLease(app.opensky.core.ActionLeaseKind.OPEN_APP, 600L)
+                    acc?.openAppByName(appName)
+                    orchestrator.setSpeculativePreActionHint(partialStabilizer.formatHint())
+                    uiState.update { cur ->
+                        val s = cur.sheet as? SheetContent.VoiceInput ?: return@update cur
+                        cur.copy(sheet = s.copy(speculativeLabel = appName))
+                    }
                 }
             }
         }
@@ -360,7 +398,10 @@ class OverlayService : Service(), OverlayCallbacks {
             is RoutedVoiceOutcome.SpeculativeEarlyAction -> handleSpeculativePartial(text, 600L)
             is RoutedVoiceOutcome.BargeIn -> when (routed.decision.action) {
                 BargeInController.Action.HARD_STOP -> orchestrator.cancelActiveTask()
-                BargeInController.Action.STEER_IN_PLACE -> orchestrator.handleBargeInInterrupt(routed.decision.cleanedDirective)
+                BargeInController.Action.STEER_IN_PLACE -> {
+                    uiState.update { it.copy(statusText = "已收到补充指令，正在调整…") }
+                    orchestrator.applyBargeInDecision(routed.decision)
+                }
                 BargeInController.Action.IGNORE -> Unit
             }
             is RoutedVoiceOutcome.ClarifyReply -> activeClarifySubmit?.invoke(routed.text)
@@ -407,8 +448,8 @@ class OverlayService : Service(), OverlayCallbacks {
     override fun updateStatus(message: String, isWorking: Boolean) {
         uiState.update { cur ->
             val nextMode = when {
-                isWorking -> OverlayMode.ACTING
                 cur.mode == OverlayMode.HUMAN_YIELDED -> OverlayMode.HUMAN_YIELDED
+                isWorking -> OverlayMode.ACTING
                 else -> OverlayMode.IDLE
             }
             cur.copy(statusText = message, mode = nextMode)
@@ -437,7 +478,24 @@ class OverlayService : Service(), OverlayCallbacks {
     override fun showPointerRing(nx: Int, ny: Int) = ambientLayer.showPointerRing(nx, ny)
 
     override fun setExecutionCompactMode(active: Boolean, statusText: String) {
-        uiState.update { it.copy(mode = if (active) OverlayMode.ACTING else OverlayMode.IDLE, statusText = statusText.ifBlank { it.statusText }, glowMood = if (active) GlowMood.WORKING else GlowMood.SUCCESS, sheet = if (active) SheetContent.None else it.sheet) }
+        uiState.update { cur ->
+            val preserveYield = !active && cur.mode == OverlayMode.HUMAN_YIELDED
+            val nextMode = when {
+                active -> OverlayMode.ACTING
+                preserveYield -> OverlayMode.HUMAN_YIELDED
+                else -> OverlayMode.IDLE
+            }
+            cur.copy(
+                mode = nextMode,
+                statusText = statusText.ifBlank { cur.statusText },
+                glowMood = when {
+                    active -> GlowMood.WORKING
+                    preserveYield -> cur.glowMood
+                    else -> GlowMood.SUCCESS
+                },
+                sheet = if (active) SheetContent.None else cur.sheet
+            )
+        }
         if (!active) hyperIsland.clear()
     }
 
@@ -464,7 +522,23 @@ class OverlayService : Service(), OverlayCallbacks {
         }
         activeApprovalDecide = decide; activeApprovalRisk = risk; activeApprovalRequireManualTap = requireManualTap
         uiState.update { it.copy(mode = OverlayMode.APPROVAL, sheet = SheetContent.Approval(title, detail, risk, requireManualTap)) }
-        return withTimeoutOrNull(45_000L) { deferred.await() } ?: run { decide(false); false }
+        return try {
+            withTimeoutOrNull(45_000L) { deferred.await() } ?: run {
+                if (deferred.complete(false)) {
+                    activeApprovalDecide = null; activeApprovalRisk = RiskEffect.NONE; activeApprovalRequireManualTap = false
+                    uiState.update { it.copy(mode = OverlayMode.IDLE, sheet = SheetContent.None) }
+                }
+                false
+            }
+        } finally {
+            if (!deferred.isCompleted) {
+                deferred.cancel()
+                activeApprovalDecide = null; activeApprovalRisk = RiskEffect.NONE; activeApprovalRequireManualTap = false
+                uiState.update { cur ->
+                    if (cur.sheet is SheetContent.Approval) cur.copy(mode = OverlayMode.IDLE, sheet = SheetContent.None) else cur
+                }
+            }
+        }
     }
 
     override suspend fun askUserClarification(question: String, options: List<String>, timeoutMs: Long): String? {
@@ -477,10 +551,20 @@ class OverlayService : Service(), OverlayCallbacks {
         }
         activeClarifySubmit = submit; activeClarifyOptions = options
         uiState.update { it.copy(mode = OverlayMode.CLARIFY, sheet = SheetContent.Clarify(question, options, timeoutMs)) }
-        return withTimeoutOrNull(timeoutMs) { deferred.await() } ?: run {
-            activeClarifySubmit = null; activeClarifyOptions = emptyList()
-            uiState.update { it.copy(mode = OverlayMode.IDLE, sheet = SheetContent.None) }
-            null
+        return try {
+            withTimeoutOrNull(timeoutMs) { deferred.await() } ?: run {
+                activeClarifySubmit = null; activeClarifyOptions = emptyList()
+                uiState.update { it.copy(mode = OverlayMode.IDLE, sheet = SheetContent.None) }
+                null
+            }
+        } finally {
+            if (!deferred.isCompleted) {
+                deferred.cancel()
+                activeClarifySubmit = null; activeClarifyOptions = emptyList()
+                uiState.update { cur ->
+                    if (cur.sheet is SheetContent.Clarify) cur.copy(mode = OverlayMode.IDLE, sheet = SheetContent.None) else cur
+                }
+            }
         }
     }
 }

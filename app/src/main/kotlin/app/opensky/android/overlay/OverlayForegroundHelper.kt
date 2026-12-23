@@ -24,7 +24,7 @@ object OverlayForegroundHelper {
         val nm = service.getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(CHANNEL_ID) == null) {
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Opensky 浮光悬浮窗", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, "Opensky", NotificationManager.IMPORTANCE_LOW)
             )
         }
         val pi = PendingIntent.getActivity(
@@ -36,7 +36,7 @@ object OverlayForegroundHelper {
         val notif: Notification = NotificationCompat.Builder(service, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Opensky 浮光就绪")
-            .setContentText("L2 原生悬浮交互运行中")
+            .setContentText("待命")
             .setContentIntent(pi)
             .setOngoing(true)
             .build()
@@ -52,7 +52,7 @@ object OverlayForegroundHelper {
             val notif = NotificationCompat.Builder(service, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setContentTitle("Opensky 浮光聆听中")
-                .setContentText("全双工流式语音通道已激活")
+                .setContentText("聆听中")
                 .setOngoing(true)
                 .build()
             runCatching {

@@ -6,6 +6,7 @@ import android.hardware.input.InputManager
 import android.os.Build
 import android.view.View
 import android.view.WindowManager
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -29,9 +30,18 @@ class OverlayWindowHost(
 ) {
     enum class Layer { L1_AMBIENT, L2A_ISLAND, L2B_THUMB, L3_SHEET }
 
-    private val views = mutableMapOf<Layer, View>()
-    private val params = mutableMapOf<Layer, WindowManager.LayoutParams>()
-    private val owners = mutableMapOf<Layer, WindowManager>()
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val views = ConcurrentHashMap<Layer, View>()
+    private val params = ConcurrentHashMap<Layer, WindowManager.LayoutParams>()
+    private val owners = ConcurrentHashMap<Layer, WindowManager>()
+
+    private inline fun runOnMain(crossinline block: () -> Unit) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post { block() }
+        }
+    }
 
     fun maxObscuringOpacity(): Float {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -60,25 +70,27 @@ class OverlayWindowHost(
             lp.alpha = minOf(lp.alpha.coerceIn(0f, 1f), maxObscuringOpacity())
         }
 
-        val existingView = views[layer]
-        val existingOwner = owners[layer]
-        if (existingView === view && existingOwner === targetWm) {
-            params[layer] = lp
-            runCatching { targetWm.updateViewLayout(view, lp) }
-            return
-        }
-        if (existingView != null) {
-            removeLayer(layer)
-        }
-        runCatching {
-            targetWm.addView(view, lp)
-            views[layer] = view
-            params[layer] = lp
-            owners[layer] = targetWm
+        runOnMain {
+            val existingView = views[layer]
+            val existingOwner = owners[layer]
+            if (existingView === view && existingOwner === targetWm) {
+                params[layer] = lp
+                runCatching { targetWm.updateViewLayout(view, lp) }
+                return@runOnMain
+            }
+            if (existingView != null) {
+                removeLayerImmediate(layer)
+            }
+            runCatching {
+                targetWm.addView(view, lp)
+                views[layer] = view
+                params[layer] = lp
+                owners[layer] = targetWm
+            }
         }
     }
 
-    fun removeLayer(layer: Layer) {
+    private fun removeLayerImmediate(layer: Layer) {
         val v = views.remove(layer) ?: return
         val wm = owners.remove(layer)
         params.remove(layer)
@@ -86,9 +98,13 @@ class OverlayWindowHost(
             .onFailure { runCatching { wm?.removeView(v) } }
     }
 
+    fun removeLayer(layer: Layer) {
+        runOnMain { removeLayerImmediate(layer) }
+    }
+
     fun setLayerAlpha(layer: Layer, alpha: Float) {
-        val v = views[layer] ?: return
-        v.alpha = alpha.coerceIn(0f, 1f)
+        val clamped = alpha.coerceIn(0f, 1f)
+        runOnMain { views[layer]?.alpha = clamped }
     }
 
     /** 0ms full-layer teardown on SECURITY_OR_PRIVACY_BARRIER (FLAG_WINDOW_IS_OBSCURED == 0). */
@@ -115,7 +131,7 @@ class OverlayWindowHost(
      * so Pause/Stop buttons remain touchable during screenshot capture.
      */
     suspend fun <T> withAlphaFadeForCapture(
-        fadeLayers: Set<Layer> = setOf(Layer.L2B_THUMB, Layer.L3_SHEET),
+        fadeLayers: Set<Layer> = setOf(Layer.L1_AMBIENT, Layer.L2A_ISLAND, Layer.L2B_THUMB, Layer.L3_SHEET),
         block: suspend () -> T
     ): T {
         val savedAlphas = mutableMapOf<Layer, Float>()
@@ -126,11 +142,11 @@ class OverlayWindowHost(
                 v.alpha = 0f
             }
         }
-        if (savedAlphas.isNotEmpty()) delay(32L)
+        if (savedAlphas.isNotEmpty()) delay(56L)
         return try {
             block()
         } finally {
-            withContext(Dispatchers.Main) {
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
                 for ((layer, alpha) in savedAlphas) {
                     views[layer]?.alpha = alpha
                 }
@@ -163,7 +179,7 @@ class OverlayWindowHost(
             block()
         } finally {
             if (overlapping.isNotEmpty()) {
-                withContext(Dispatchers.Main) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
                     for ((layer, saved) in overlapping) {
                         val lp = params[layer] ?: continue
                         val v = views[layer] ?: continue

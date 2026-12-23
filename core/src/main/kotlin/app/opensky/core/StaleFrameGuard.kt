@@ -25,7 +25,9 @@ object StaleFrameGuard {
         MobileAction.LONG_PRESS,
         MobileAction.CLICK_NUMBER,
         MobileAction.CLICK_CONTROL,
-        MobileAction.SWIPE
+        MobileAction.SWIPE,
+        MobileAction.SCROLL,
+        MobileAction.TYPE
     )
 
     fun requiresFreshFrame(steps: List<ActionStep>): Boolean =
@@ -51,6 +53,59 @@ object StaleFrameGuard {
             return StaleFrameVerdict(
                 status = StaleFrameStatus.STALE_UI_MUTATED,
                 reason = "STALE_FRAME: Screen UI changed while the model was thinking (async popup or transition). Aborted stale click; re-observe the updated screen."
+            )
+        }
+        return StaleFrameVerdict(StaleFrameStatus.FRESH)
+    }
+
+    /**
+     * Mid-batch safety check executed between step i and step i+1 in a Skydive-style multi-action batch.
+     * Allows deterministic same-screen combos (e.g. tap search box -> type -> submit), while immediately
+     * aborting coordinate/SoM follow-up taps if an earlier action unexpectedly switched apps or mutated UI.
+     */
+    fun checkMidBatch(
+        prevPkg: String,
+        prevUiFp: Long,
+        livePkg: String,
+        liveUiFp: Long,
+        lastExecuted: ActionStep,
+        nextStep: ActionStep
+    ): StaleFrameVerdict {
+        if (nextStep.abortPolicy == BatchGuardPolicy.CONTINUE) {
+            return StaleFrameVerdict(StaleFrameStatus.FRESH)
+        }
+        if (nextStep.action !in UI_DEPENDENT_ACTIONS) {
+            return StaleFrameVerdict(StaleFrameStatus.FRESH)
+        }
+        if (prevPkg.isNotBlank() && livePkg.isNotBlank() && prevPkg != livePkg) {
+            return StaleFrameVerdict(
+                status = StaleFrameStatus.STALE_PACKAGE_CHANGED,
+                reason = "MID_BATCH_ABORT: Foreground app switched from $prevPkg to $livePkg after ${lastExecuted.action.wire}. Skipped remaining batch steps; re-observe."
+            )
+        }
+        // Typing into a newly focused input box or scrolling on the same package is expected to follow a tap
+        if (nextStep.action == MobileAction.TYPE || nextStep.abortPolicy == BatchGuardPolicy.ABORT_ON_PKG_CHANGE) {
+            return StaleFrameVerdict(StaleFrameStatus.FRESH)
+        }
+        val prevMutatedScreen = lastExecuted.action in setOf(
+            MobileAction.TAP,
+            MobileAction.LONG_PRESS,
+            MobileAction.CLICK_NUMBER,
+            MobileAction.CLICK_CONTROL,
+            MobileAction.SWIPE,
+            MobileAction.OPEN_APP
+        )
+        val nextNeedsStableCoords = nextStep.action in setOf(
+            MobileAction.TAP,
+            MobileAction.LONG_PRESS,
+            MobileAction.CLICK_NUMBER,
+            MobileAction.CLICK_CONTROL,
+            MobileAction.SWIPE
+        )
+        if (prevMutatedScreen && nextNeedsStableCoords && prevUiFp != 0L && liveUiFp != 0L && prevUiFp != liveUiFp) {
+            return StaleFrameVerdict(
+                status = StaleFrameStatus.STALE_UI_MUTATED,
+                reason = "MID_BATCH_ABORT: UI changed unexpectedly after ${lastExecuted.action.wire} before ${nextStep.action.wire}. Skipped remaining batch steps to avoid blind tap; re-observe."
             )
         }
         return StaleFrameVerdict(StaleFrameStatus.FRESH)

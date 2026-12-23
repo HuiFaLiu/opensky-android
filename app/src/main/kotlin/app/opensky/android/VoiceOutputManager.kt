@@ -2,6 +2,9 @@ package app.opensky.android
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import app.opensky.android.voice.AudioRoutingProfile
@@ -19,7 +22,10 @@ class VoiceOutputManager(
     context: Context,
     @Volatile var feedbackPolicy: VoiceFeedbackPolicy = VoiceFeedbackPolicy.MILESTONES_ONLY,
     @Volatile var routingProfile: AudioRoutingProfile = AudioRoutingProfile.MEDIA_SAFE,
-    @Volatile var onSpeakingStateChanged: ((Boolean) -> Unit)? = null
+    @Volatile var onSpeakingStateChanged: ((Boolean) -> Unit)? = null,
+    private val clockMs: () -> Long = {
+        runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.currentTimeMillis() }
+    }
 ) {
     private val appContext = context.applicationContext
     private var tts: TextToSpeech? = null
@@ -39,9 +45,19 @@ class VoiceOutputManager(
     @Volatile
     private var pendingText: String? = null
 
+    private fun notifySpeakingState(isSpeaking: Boolean) {
+        val cb = onSpeakingStateChanged ?: return
+        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+        if (mainLooper != null && Looper.myLooper() != mainLooper) {
+            Handler(mainLooper).post { cb(isSpeaking) }
+        } else {
+            cb(isSpeaking)
+        }
+    }
+
     fun isSpeakingOrCoolingDown(cooldownMs: Long = 550L): Boolean {
         if (speaking) return true
-        val elapsed = System.currentTimeMillis() - lastSpeechEndMs
+        val elapsed = clockMs() - lastSpeechEndMs
         return lastSpeechEndMs > 0L && elapsed in 0L..cooldownMs
     }
 
@@ -51,14 +67,14 @@ class VoiceOutputManager(
         val uid = "opensky_${utteranceSeq.incrementAndGet()}"
         activeUtteranceId = uid
         speaking = true
-        onSpeakingStateChanged?.invoke(true)
+        notifySpeakingState(true)
         return uid
     }
 
     internal fun handleUtteranceStarted(utteranceId: String?) {
         if (utteranceId != null && utteranceId != activeUtteranceId) return
         speaking = true
-        onSpeakingStateChanged?.invoke(true)
+        notifySpeakingState(true)
     }
 
     internal fun handleUtteranceEnded(utteranceId: String?) {
@@ -66,8 +82,8 @@ class VoiceOutputManager(
         if (utteranceId != null && utteranceId != activeUtteranceId) return
         speaking = false
         activeUtteranceId = null
-        lastSpeechEndMs = System.currentTimeMillis()
-        onSpeakingStateChanged?.invoke(false)
+        lastSpeechEndMs = clockMs()
+        notifySpeakingState(false)
     }
 
     private fun audioAttributesFor(profile: AudioRoutingProfile): AudioAttributes {
@@ -113,62 +129,74 @@ class VoiceOutputManager(
     private fun ensureInitAndSpeak(text: String) {
         synchronized(this) {
             if (shutDown) return
-            if (initializing) {
-                pendingText = text
-                return
-            }
-            initializing = true
             pendingText = text
+            if (initializing) return
+            initializing = true
         }
         runCatching {
             var createdEngine: TextToSpeech? = null
-            var callbackEngineReady = false
-            val engine = TextToSpeech(appContext) { status ->
+            var callbackFired = false
+            var callbackStatus = TextToSpeech.ERROR
+
+            fun finalizeInit(engine: TextToSpeech, status: Int) {
+                var shouldShutdown = false
+                var shouldConfigure = false
                 val toSpeak: String?
                 synchronized(this) {
                     initializing = false
-                    val activeEngine = tts ?: createdEngine
-                    if (shutDown) {
-                        runCatching { activeEngine?.stop(); activeEngine?.shutdown() }
-                        tts = null
+                    if (shutDown || status != TextToSpeech.SUCCESS) {
+                        shouldShutdown = true
+                        if (tts === engine) tts = null
                         ready = false
                         pendingText = null
-                        return@TextToSpeech
-                    }
-                    ready = (status == TextToSpeech.SUCCESS)
-                    if (ready) {
-                        if (activeEngine != null) {
-                            configureEngine(activeEngine)
-                        } else {
-                            callbackEngineReady = true
-                        }
+                        toSpeak = null
+                    } else {
+                        tts = engine
+                        ready = true
+                        shouldConfigure = true
                         toSpeak = pendingText
                         pendingText = null
-                    } else {
-                        runCatching { activeEngine?.shutdown() }
-                        tts = null
-                        pendingText = null
-                        toSpeak = null
                     }
                 }
+                if (shouldShutdown) {
+                    runCatching { engine.stop(); engine.shutdown() }
+                    return
+                }
+                if (shouldConfigure) configureEngine(engine)
                 if (toSpeak != null) speakNow(toSpeak)
             }
-            val deferredSpeak: String? = synchronized(this) {
+
+            val engine = TextToSpeech(appContext) { status ->
+                val e = synchronized(this) {
+                    if (createdEngine == null) {
+                        callbackFired = true
+                        callbackStatus = status
+                        null
+                    } else {
+                        createdEngine
+                    }
+                }
+                if (e != null) finalizeInit(e, status)
+            }
+
+            val pendingStatus = synchronized(this) {
                 createdEngine = engine
-                if (shutDown) {
-                    runCatching { engine.shutdown() }
-                    null
+                if (shutDown && !callbackFired) {
+                    initializing = false
+                    pendingText = null
+                    Int.MIN_VALUE
+                } else if (callbackFired) {
+                    callbackStatus
                 } else {
                     tts = engine
-                    if (callbackEngineReady && ready) {
-                        configureEngine(engine)
-                        val p = pendingText
-                        pendingText = null
-                        p
-                    } else null
+                    null
                 }
             }
-            if (deferredSpeak != null) speakNow(deferredSpeak)
+            when (pendingStatus) {
+                Int.MIN_VALUE -> runCatching { engine.shutdown() }
+                null -> Unit
+                else -> finalizeInit(engine, pendingStatus)
+            }
         }.onFailure {
             synchronized(this) {
                 initializing = false
@@ -222,30 +250,33 @@ class VoiceOutputManager(
     }
 
     fun stop() {
-        synchronized(this) {
+        val engine = synchronized(this) {
             pendingText = null
             activeUtteranceId = null
             speaking = false
-            lastSpeechEndMs = System.currentTimeMillis()
-            onSpeakingStateChanged?.invoke(false)
-            runCatching { tts?.stop() }
+            lastSpeechEndMs = clockMs()
+            tts
         }
+        notifySpeakingState(false)
+        runCatching { engine?.stop() }
     }
 
     fun shutdown() {
-        synchronized(this) {
+        val engine = synchronized(this) {
             shutDown = true
             pendingText = null
             activeUtteranceId = null
             speaking = false
-            onSpeakingStateChanged?.invoke(false)
-            runCatching {
-                tts?.stop()
-                tts?.shutdown()
-            }
-            tts = null
             ready = false
             initializing = false
+            val e = tts
+            tts = null
+            e
+        }
+        notifySpeakingState(false)
+        runCatching {
+            engine?.stop()
+            engine?.shutdown()
         }
     }
 }

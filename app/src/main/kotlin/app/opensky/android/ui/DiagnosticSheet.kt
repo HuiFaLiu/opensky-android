@@ -4,7 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -16,7 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -29,34 +31,30 @@ fun DiagnosticSheet(onDismiss: () -> Unit) {
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF0E1A33)
+        containerColor = OpenskyTokens.SurfaceTop
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Opensky v3.0 实时引擎诊断", color = OpenskyTokens.Ice, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("诊断", color = OpenskyTokens.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 StatusPillBadge(snap.activeBackend, OpenskyTokens.Ok)
             }
-            DiagnosticRow("WSS TTFT-ASR", snap.asrTtftMs?.let { "${it} ms" } ?: "待首次语音")
-            DiagnosticRow("音频路由 / VAD", "${snap.aecProfile} · ${snap.vadEngineName}")
-            DiagnosticRow("VLM 单步耗时", snap.vlmLatencyMs?.let { "${it} ms" } ?: "待首次规划")
-            DiagnosticRow("真实 KV-Cache 命中", "${snap.cacheHitRatePercent}% (${snap.cachedTokens}/${snap.promptTokens} tok)")
+            DiagnosticRow("ASR 首字", snap.asrTtftMs?.let { "${it} ms" } ?: "—")
+            DiagnosticRow("音频 / VAD", "${snap.aecProfile} · ${snap.vadEngineName}")
+            DiagnosticRow("VLM 耗时", snap.vlmLatencyMs?.let { "${it} ms" } ?: "—")
+            DiagnosticRow("KV 命中", "${snap.cacheHitRatePercent}% (${snap.cachedTokens}/${snap.promptTokens})")
             DiagnosticRow("截屏通道", snap.captureChannel)
-            DiagnosticRow("平均人机让权耗时", snap.avgYieldMs?.let { "${it} ms (共 ${snap.yieldCount} 次)" } ?: "0 次让权")
-            DiagnosticRow("最近规划结果", snap.lastPlanOutcome)
-            AuroraPrimaryButton(
-                text = "关闭诊断面板",
-                onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 18.dp)
-            )
+            DiagnosticRow("让权耗时", snap.avgYieldMs?.let { "${it} ms (${snap.yieldCount})" } ?: "—")
+            DiagnosticRow("最近结果", snap.lastPlanOutcome)
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -66,13 +64,13 @@ private fun DiagnosticRow(label: String, value: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0x6606122B))
+            .clip(RoundedCornerShape(10.dp))
+            .background(OpenskyTokens.Well)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = OpenskyTokens.TextHint, fontSize = 12.5.sp)
-        Text(value, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = OpenskyTokens.TextSecondary, fontSize = 13.sp)
+        Text(value, color = OpenskyTokens.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace)
     }
 }

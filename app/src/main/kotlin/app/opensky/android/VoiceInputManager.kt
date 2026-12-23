@@ -66,11 +66,13 @@ class VoiceInputManager(
         context = context.applicationContext,
         vadEngine = VadEngineFactory.create(context.applicationContext),
         onDemotedToMediaSafePersist = { demoted -> prefs?.aecFallbackToMediaSafe = demoted },
-        initialAecDemoted = prefs?.aecFallbackToMediaSafe == true
+        initialAecDemoted = prefs?.aecFallbackToMediaSafe == true,
+        ttsSpeakingProvider = isTtsSpeaking
     )
 
     private var recognizer: SpeechRecognizer? = null
-    private var asrClient: StreamingAsrClient? = null
+    private val asrClientLock = Any()
+    @Volatile private var asrClient: StreamingAsrClient? = null
     private var lastAsrKeyHash: Int = 0
 
     private val listening = AtomicBoolean(false)
@@ -79,6 +81,7 @@ class VoiceInputManager(
     private val destroyed = AtomicBoolean(false)
     private val wssFailedForUtterance = AtomicBoolean(false)
     private val finalDispatchedForEpoch = AtomicLong(-1L)
+    private val finishedForEpoch = AtomicLong(-1L)
 
     @Volatile private var activeBargeInToken: Long = 0L
     @Volatile private var activeBargeInCallback: ((String) -> Unit)? = null
@@ -136,12 +139,18 @@ class VoiceInputManager(
         val url = prefs?.apiBaseUrl?.trim().orEmpty()
         if (key.isEmpty()) return null
         val h = 31 * key.hashCode() + url.hashCode()
-        if (asrClient == null || h != lastAsrKeyHash) {
-            asrClient?.abortSession()
-            asrClient = StreamingAsrClient(apiKey = key, baseUrl = url)
-            lastAsrKeyHash = h
+        return synchronized(asrClientLock) {
+            val current = asrClient
+            if (current == null || h != lastAsrKeyHash) {
+                current?.abortSession()
+                StreamingAsrClient(apiKey = key, baseUrl = url).also {
+                    asrClient = it
+                    lastAsrKeyHash = h
+                }
+            } else {
+                current
+            }
         }
-        return asrClient
     }
 
     fun start() {
@@ -149,7 +158,7 @@ class VoiceInputManager(
         standbyActive.set(false)
         bargeInActive.set(false)
         if (!hasMicPermission()) {
-            onStatus("错误：请先在首页授予麦克风权限后再使用语音")
+            mainHandler.post { onStatus("错误：请先在首页授予麦克风权限后再使用语音") }
             return
         }
         val canUseCloud = (prefs?.cloudAsrEnabled != false) && !prefs?.apiKey.isNullOrBlank() && aiClient != null
@@ -161,7 +170,7 @@ class VoiceInputManager(
         } else if (nativeAvailable) {
             startNativeRecognizer()
         } else {
-            onStatus("错误：当前系统无内置语音引擎，请在首页配置百炼或 Gemini API Key 开启免 GMS 云端语音")
+            mainHandler.post { onStatus("错误：当前系统无内置语音引擎，请在首页配置百炼或 Gemini API Key 开启免 GMS 云端语音") }
         }
     }
 
@@ -270,13 +279,15 @@ class VoiceInputManager(
                     }
                 }
             })
-            if (isDictation) {
+            if (isDictation && !destroyed.get() && listening.get() && epoch == captureHub.sessionEpoch) {
                 openWssForEpoch(epoch, mode)
             }
         }
     }
 
     private fun openWssForEpoch(epoch: Long, mode: CaptureMode) {
+        val modeActive = if (mode == CaptureMode.TASK_BARGE_IN) bargeInActive.get() else listening.get()
+        if (destroyed.get() || !modeActive || epoch != captureHub.sessionEpoch) return
         val client = getOrCreateAsrClient()
         if (client == null || !client.isWssAvailable()) {
             wssFailedForUtterance.set(true)
@@ -345,8 +356,15 @@ class VoiceInputManager(
     }
 
     private fun handleAsrEvent(ev: AsrPartialEvent, mode: CaptureMode) {
+        if (destroyed.get() ||
+            ev.sessionEpoch != captureHub.sessionEpoch ||
+            ev.sessionEpoch <= finalDispatchedForEpoch.get()
+        ) {
+            return
+        }
         if (ev.ttftMs != null) {
-            onAsrTtftMeasured?.invoke(ev.ttftMs)
+            val ms = ev.ttftMs
+            mainHandler.post { onAsrTtftMeasured?.invoke(ms) }
         }
         val combined = ev.combinedText.trim()
         if (combined.isNotEmpty()) {
@@ -359,7 +377,7 @@ class VoiceInputManager(
             }
             if (!ev.isFinal && combined.isNotEmpty()) {
                 val elapsed = (System.currentTimeMillis() - utteranceStartMs).coerceAtLeast(0L)
-                onSpeculativePartial?.invoke(combined, elapsed)
+                mainHandler.post { onSpeculativePartial?.invoke(combined, elapsed) }
             }
         }
         if (ev.isFinal) {
@@ -368,6 +386,11 @@ class VoiceInputManager(
     }
 
     private fun finishActiveUtterance(mode: CaptureMode, epoch: Long) {
+        while (true) {
+            val prev = finishedForEpoch.get()
+            if (epoch <= prev) return
+            if (finishedForEpoch.compareAndSet(prev, epoch)) break
+        }
         val rawPcm = synchronized(pcmLock) {
             val bytes = utterancePcm.toByteArray()
             utterancePcm.reset()
@@ -426,11 +449,10 @@ class VoiceInputManager(
     private fun dispatchFinalTranscriptOnce(mode: CaptureMode, epoch: Long, rawText: String) {
         val text = rawText.trim()
         if (text.isEmpty()) return
-        if (!finalDispatchedForEpoch.compareAndSet(finalDispatchedForEpoch.get(), epoch) &&
-            finalDispatchedForEpoch.get() == epoch
-        ) {
-            // Already dispatched for this epoch
-            return
+        while (true) {
+            val prev = finalDispatchedForEpoch.get()
+            if (epoch <= prev) return
+            if (finalDispatchedForEpoch.compareAndSet(prev, epoch)) break
         }
         when (mode) {
             CaptureMode.STANDBY_WAKE -> {
@@ -477,8 +499,9 @@ class VoiceInputManager(
     }
 
     private fun startNativeRecognizer() {
-        if (listening.getAndSet(true)) return
+        if (destroyed.get() || listening.getAndSet(true)) return
         mainHandler.post {
+            if (destroyed.get() || !listening.get()) return@post
             onStatus("正在使用系统语音聆听...")
             val sr = recognizer ?: SpeechRecognizer.createSpeechRecognizer(context).also { recognizer = it }
             sr.setRecognitionListener(object : RecognitionListener {

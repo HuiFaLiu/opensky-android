@@ -23,7 +23,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,25 +33,22 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    accentBorder: Color = Color(0x3366D7FF),
-    cornerRadius: Dp = 22.dp,
+    accentBorder: Color = OpenskyTokens.Line,
+    cornerRadius: Dp = 16.dp,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
-    val bgBrush = Brush.verticalGradient(
-        colors = listOf(Color(0xE618294A), Color(0xF00D172E))
-    )
     val baseMod = modifier
         .fillMaxWidth()
         .clip(shape)
-        .background(bgBrush)
-        .border(BorderStroke(1.dp, accentBorder), shape)
+        .background(OpenskyTokens.SurfaceTop)
+        .border(BorderStroke(0.5.dp, accentBorder), shape)
     val clickableMod = if (onClick != null) baseMod.clickable(onClick = onClick) else baseMod
     Column(
         modifier = clickableMod.padding(contentPadding),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         content = content
     )
 }
@@ -65,24 +61,29 @@ fun AuroraPrimaryButton(
     enabled: Boolean = true,
     danger: Boolean = false
 ) {
-    val shape = RoundedCornerShape(16.dp)
-    val brush = when {
-        !enabled -> Brush.horizontalGradient(listOf(Color(0xFF2B3A55), Color(0xFF233049)))
-        danger -> Brush.horizontalGradient(listOf(Color(0xFFE11D48), Color(0xFFFB7185)))
-        else -> Brush.horizontalGradient(listOf(OpenskyTokens.Sky, OpenskyTokens.Accent, OpenskyTokens.Indigo))
+    val shape = RoundedCornerShape(12.dp)
+    val bgColor = when {
+        !enabled -> Color(0xFF1C1C20)
+        danger -> OpenskyTokens.Stop
+        else -> Color(0xFFF5F5F7)
+    }
+    val txtColor = when {
+        !enabled -> OpenskyTokens.TextHint
+        danger -> Color.White
+        else -> Color(0xFF0A0A0C)
     }
     Box(
         modifier = modifier
             .height(48.dp)
             .clip(shape)
-            .background(brush)
+            .background(bgColor)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
-            color = if (enabled) Color.White else OpenskyTokens.TextHint,
+            color = txtColor,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -97,17 +98,21 @@ fun GlassPillChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    accentColor: Color = OpenskyTokens.Ice
+    accentColor: Color = Color(0xFFF5F5F7)
 ) {
     val shape = RoundedCornerShape(999.dp)
-    val bg = if (selected) accentColor.copy(alpha = 0.22f) else Color(0x16FFFFFF)
-    val borderColor = if (selected) accentColor.copy(alpha = 0.75f) else Color(0x26FFFFFF)
-    val txtColor = if (selected) Color.White else OpenskyTokens.TextSecondary
+    val bg = if (selected) accentColor else OpenskyTokens.SurfaceSolid
+    val borderColor = if (selected) Color.Transparent else OpenskyTokens.Line
+    val txtColor = when {
+        !selected -> OpenskyTokens.TextSecondary
+        accentColor == Color(0xFFF5F5F7) || accentColor == OpenskyTokens.Ice || accentColor == OpenskyTokens.Warn -> Color(0xFF0A0A0C)
+        else -> Color.White
+    }
     Box(
         modifier = modifier
             .clip(shape)
             .background(bg)
-            .border(1.dp, borderColor, shape)
+            .border(0.5.dp, borderColor, shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
@@ -128,19 +133,21 @@ fun StatusPillBadge(
     text: String,
     color: Color
 ) {
-    val shape = RoundedCornerShape(999.dp)
-    Box(
-        modifier = Modifier
-            .clip(shape)
-            .background(color.copy(alpha = 0.18f))
-            .border(1.dp, color.copy(alpha = 0.45f), shape)
-            .padding(horizontal = 10.dp, vertical = 4.dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(color)
+                .padding(3.dp)
+        )
         Text(
             text = text,
-            color = color,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
+            color = OpenskyTokens.TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
             maxLines = 1
         )
     }
@@ -164,8 +171,8 @@ fun GlassToggleRow(
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(
                 text = title,
-                color = Color.White,
-                fontSize = 14.sp,
+                color = OpenskyTokens.TextPrimary,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Medium
             )
             if (!subtitle.isNullOrBlank()) {
@@ -182,10 +189,10 @@ fun GlassToggleRow(
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
-                checkedTrackColor = OpenskyTokens.Sky,
-                uncheckedThumbColor = Color(0xFF94A3B8),
-                uncheckedTrackColor = Color(0xFF1E2D4A),
-                uncheckedBorderColor = Color(0x33FFFFFF)
+                checkedTrackColor = OpenskyTokens.Accent,
+                uncheckedThumbColor = Color(0xFF9898A0),
+                uncheckedTrackColor = Color(0xFF242429),
+                uncheckedBorderColor = Color.Transparent
             )
         )
     }
@@ -193,13 +200,13 @@ fun GlassToggleRow(
 
 @Composable
 fun glassTextFieldColors(): TextFieldColors = OutlinedTextFieldDefaults.colors(
-    focusedTextColor = Color.White,
-    unfocusedTextColor = Color(0xFFE2EEFF),
-    focusedContainerColor = Color(0x8006122B),
-    unfocusedContainerColor = Color(0x6606122B),
-    focusedBorderColor = OpenskyTokens.Ice,
-    unfocusedBorderColor = Color(0x30FFFFFF),
-    focusedLabelColor = OpenskyTokens.Ice,
+    focusedTextColor = OpenskyTokens.TextPrimary,
+    unfocusedTextColor = OpenskyTokens.TextPrimary,
+    focusedBorderColor = Color(0x55FFFFFF),
+    unfocusedBorderColor = OpenskyTokens.Line,
+    focusedLabelColor = OpenskyTokens.TextSecondary,
     unfocusedLabelColor = OpenskyTokens.TextHint,
-    cursorColor = OpenskyTokens.Ice
+    focusedContainerColor = OpenskyTokens.Well,
+    unfocusedContainerColor = OpenskyTokens.Well,
+    cursorColor = OpenskyTokens.TextPrimary
 )

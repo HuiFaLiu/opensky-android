@@ -7,6 +7,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.UUID
@@ -319,10 +320,6 @@ class StreamingAsrClient(
         if (ws !== webSocket) return
         val cb = listener ?: return
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return
-        val ttft = if (!firstTokenLogged) {
-            firstTokenLogged = true
-            (System.currentTimeMillis() - sessionStartMs).coerceAtLeast(1L)
-        } else null
 
         when (transport) {
             TransportKind.DASHSCOPE_FUN_ASR -> {
@@ -339,6 +336,7 @@ class StreamingAsrClient(
                             ?.optJSONObject("sentence") ?: return
                         val text = sentence.optString("text", "")
                         val sentenceEnd = sentence.optBoolean("sentence_end", false)
+                        val ttft = markTtftIfFirstNonEmpty(text)
                         if (sentenceEnd) {
                             stableBuilder.append(text)
                             tentativeBuilder.setLength(0)
@@ -354,7 +352,9 @@ class StreamingAsrClient(
                             stableBuilder.append(tentativeBuilder)
                             tentativeBuilder.setLength(0)
                         }
-                        cb(AsrPartialEvent(currentEpoch, stableBuilder.toString(), "", isFinal = true, ttftMs = ttft, providerId = providerId))
+                        val finalText = stableBuilder.toString()
+                        val ttft = markTtftIfFirstNonEmpty(finalText)
+                        cb(AsrPartialEvent(currentEpoch, finalText, "", isFinal = true, ttftMs = ttft, providerId = providerId))
                     }
                     "task-failed" -> {
                         openFlag.set(false)
@@ -369,6 +369,7 @@ class StreamingAsrClient(
                     "conversation.item.input_audio_transcription.delta" -> {
                         val delta = root.optString("delta", "")
                         if (delta.isNotEmpty()) {
+                            val ttft = markTtftIfFirstNonEmpty(delta)
                             tentativeBuilder.append(delta)
                             cb(AsrPartialEvent(currentEpoch, stableBuilder.toString(), tentativeBuilder.toString(), isFinal = false, ttftMs = ttft, providerId = providerId))
                         }
@@ -381,7 +382,9 @@ class StreamingAsrClient(
                             stableBuilder.append(tentativeBuilder)
                         }
                         tentativeBuilder.setLength(0)
-                        cb(AsrPartialEvent(currentEpoch, stableBuilder.toString(), "", isFinal = true, ttftMs = ttft, providerId = providerId))
+                        val finalText = stableBuilder.toString()
+                        val ttft = markTtftIfFirstNonEmpty(finalText)
+                        cb(AsrPartialEvent(currentEpoch, finalText, "", isFinal = true, ttftMs = ttft, providerId = providerId))
                     }
                     "error" -> {
                         openFlag.set(false)
@@ -392,6 +395,12 @@ class StreamingAsrClient(
             }
             TransportKind.UNSUPPORTED -> Unit
         }
+    }
+
+    private fun markTtftIfFirstNonEmpty(text: String): Long? {
+        if (text.isEmpty() || firstTokenLogged) return null
+        firstTokenLogged = true
+        return (System.currentTimeMillis() - sessionStartMs).coerceAtLeast(1L)
     }
 
     private fun notifyFailureOnce(reason: String) {
@@ -407,7 +416,7 @@ class StreamingAsrClient(
             .put("semantic_punctuation_enabled", true)
             .put("disfluency_removal_enabled", true)
         if (hotwords.isNotEmpty()) {
-            params.put("vocabulary_hints", hotwords.take(20))
+            params.put("vocabulary_hints", JSONArray(hotwords.take(20)))
         }
         return JSONObject()
             .put("header", JSONObject()

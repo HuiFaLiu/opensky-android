@@ -93,18 +93,7 @@ class MainActivity : ComponentActivity() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(OpenskyTokens.SkyTop, Color(0xFF0A1938), Color(0xFF060E22))
-                            )
-                        )
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(Color(0x33268BFF), Color.Transparent),
-                                center = Offset(920f, 180f),
-                                radius = 780f
-                            )
-                        )
+                        .background(OpenskyTokens.SkyTop)
                 ) {
                     Scaffold(
                         containerColor = Color.Transparent,
@@ -153,7 +142,11 @@ class MainActivity : ComponentActivity() {
                                     vm = vm,
                                     onRunWorkflow = { wfName -> dispatchCommandToOverlay("运行工作流 $wfName") }
                                 )
-                                else -> SettingsTabScreen(state = state, vm = vm)
+                                else -> SettingsTabScreen(
+                                    state = state,
+                                    vm = vm,
+                                    onOpenDiagnostics = { showDiagnostics = true }
+                                )
                             }
                         }
                     }
@@ -213,45 +206,42 @@ private fun AuroraBottomNavBar(
     onSelect: (Int) -> Unit
 ) {
     val tabs = listOf(
-        Triple(0, "✦", "首页"),
-        Triple(1, "🛡", "技能与隐私"),
-        Triple(2, "⚙", "设置")
+        0 to "首页",
+        1 to "偏好",
+        2 to "设置"
     )
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .padding(horizontal = 24.dp, vertical = 12.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(Color(0xEB0E1A33))
-                .border(1.dp, Color(0x3066D7FF), RoundedCornerShape(24.dp))
-                .padding(6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color(0xF0111113))
+                .border(0.5.dp, OpenskyTokens.Line, RoundedCornerShape(999.dp))
+                .padding(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            tabs.forEach { (idx, icon, label) ->
+            tabs.forEach { (idx, label) ->
                 val active = selectedTab == idx
-                val shape = RoundedCornerShape(18.dp)
-                Column(
+                val shape = RoundedCornerShape(999.dp)
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .clip(shape)
-                        .background(if (active) Color(0x2E268BFF) else Color.Transparent)
-                        .border(1.dp, if (active) Color(0x6666D7FF) else Color.Transparent, shape)
+                        .background(if (active) Color(0xFFF5F5F7) else Color.Transparent)
                         .clickable { onSelect(idx) }
-                        .padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                        .padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(icon, fontSize = 16.sp, color = if (active) OpenskyTokens.Ice else OpenskyTokens.TextHint)
                     Text(
                         text = label,
-                        fontSize = 11.5.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (active) Color.White else OpenskyTokens.TextHint
+                        fontSize = 13.5.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (active) Color(0xFF0A0A0C) else OpenskyTokens.TextSecondary
                     )
                 }
             }

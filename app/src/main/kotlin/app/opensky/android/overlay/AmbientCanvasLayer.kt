@@ -10,6 +10,9 @@ import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.SweepGradient
 import android.os.Build
+import android.os.Handler
+import java.util.concurrent.atomic.AtomicInteger
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -34,10 +37,23 @@ class AmbientCanvasLayer(
     private val host: OverlayWindowHost,
     private val hasA11yOverlay: () -> Boolean
 ) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val lifecycleEpoch = AtomicInteger(0)
     private val canvasView = AmbientCanvasView(context)
-    private var attached = false
+    @Volatile private var attached = false
 
-    fun show(mood: GlowMood = GlowMood.WORKING, glowEnabled: Boolean = true) {
+    private inline fun runOnMain(crossinline block: () -> Unit) {
+        val epoch = lifecycleEpoch.get()
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post {
+                if (lifecycleEpoch.get() == epoch) block()
+            }
+        }
+    }
+
+    fun show(mood: GlowMood = GlowMood.WORKING, glowEnabled: Boolean = true) = runOnMain {
         canvasView.setGlowState(mood, glowEnabled)
         val preferA11y = hasA11yOverlay()
         val winType = if (preferA11y) {
@@ -69,18 +85,18 @@ class AmbientCanvasLayer(
         attached = true
     }
 
-    fun setNumberBadges(controls: List<NormalizedControl>) {
+    fun setNumberBadges(controls: List<NormalizedControl>) = runOnMain {
         canvasView.controls = controls
         if (controls.isNotEmpty() && !attached) show(glowEnabled = false)
         canvasView.invalidate()
     }
 
-    fun showPointerRing(nx: Int, ny: Int) {
+    fun showPointerRing(nx: Int, ny: Int) = runOnMain {
         if (!attached) show(glowEnabled = false)
         canvasView.triggerPointerRipple(nx, ny)
     }
 
-    fun showVisualLabel(text: String, nx: Int, ny: Int) {
+    fun showVisualLabel(text: String, nx: Int, ny: Int) = runOnMain {
         canvasView.labelText = text
         canvasView.labelNx = nx
         canvasView.labelNy = ny
@@ -88,17 +104,27 @@ class AmbientCanvasLayer(
         canvasView.invalidate()
     }
 
-    fun clearAnnotations() {
+    fun clearAnnotations() = runOnMain {
         canvasView.controls = emptyList()
         canvasView.clearPointerAndLabel()
         canvasView.invalidate()
     }
 
     fun hide() {
-        canvasView.stopAnimations()
-        clearAnnotations()
-        host.removeLayer(OverlayWindowHost.Layer.L1_AMBIENT)
-        attached = false
+        lifecycleEpoch.incrementAndGet()
+        mainHandler.removeCallbacksAndMessages(null)
+        val doHide = {
+            canvasView.stopAnimations()
+            canvasView.controls = emptyList()
+            canvasView.clearPointerAndLabel()
+            host.removeLayer(OverlayWindowHost.Layer.L1_AMBIENT)
+            attached = false
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            doHide()
+        } else {
+            mainHandler.postAtFrontOfQueue { doHide() }
+        }
     }
 
     private class AmbientCanvasView(context: Context) : View(context) {
@@ -284,8 +310,8 @@ class AmbientCanvasLayer(
             }
 
             controls.forEachIndexed { idx, c ->
-                val px = c.centerX.toFloat().coerceIn(14f * dp, w - 14f * dp)
-                val py = c.centerY.toFloat().coerceIn(14f * dp, h - 14f * dp)
+                val px = app.opensky.core.ActionValidator.toPixel(c.centerX, w).toFloat().coerceIn(14f * dp, w - 14f * dp)
+                val py = app.opensky.core.ActionValidator.toPixel(c.centerY, h).toFloat().coerceIn(14f * dp, h - 14f * dp)
                 val r = 11.5f * dp
                 canvas.drawCircle(px, py, r, badgeFillPaint)
                 canvas.drawCircle(px, py, r, badgeStrokePaint)

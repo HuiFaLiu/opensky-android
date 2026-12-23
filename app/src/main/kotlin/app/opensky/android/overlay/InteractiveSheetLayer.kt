@@ -46,6 +46,7 @@ class InteractiveSheetLayer(
     private val dp = context.resources.displayMetrics.density
     private val waveView = CompactVoiceWaveView(context)
     private var lastRenderedSheetType: String = ""
+    private var lastSpeculativeLabel: String? = null
     private var keyboardEditText: EditText? = null
     private var voiceSubtitleView: TextView? = null
     private var voiceBadgeView: TextView? = null
@@ -75,7 +76,15 @@ class InteractiveSheetLayer(
     }
 
     fun render(sheet: SheetContent) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { render(sheet) }
+            return
+        }
         if (sheet is SheetContent.None) {
+            keyboardEditText?.let { edit ->
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(edit.windowToken, 0)
+            }
             waveView.stopWave()
             lastRenderedSheetType = ""
             keyboardEditText = null
@@ -90,11 +99,16 @@ class InteractiveSheetLayer(
             return
         }
         if (sheet is SheetContent.VoiceInput && !sheet.keyboardMode && lastRenderedSheetType == "VOICE_MIC" &&
-            voiceSubtitleView != null && sheet.speculativeLabel.isNullOrBlank()
+            voiceSubtitleView != null && sheet.speculativeLabel == lastSpeculativeLabel
         ) {
             voiceSubtitleView?.text = buildDualColorSubtitle(sheet.stableText, sheet.tentativeText)
             voiceBadgeView?.text = sheet.transportBadge.ifBlank { "WSS" }
             return
+        }
+        if (sheet is SheetContent.VoiceInput) {
+            lastSpeculativeLabel = sheet.speculativeLabel
+        } else {
+            lastSpeculativeLabel = null
         }
 
         rootContainer.removeAllViews()
@@ -160,23 +174,30 @@ class InteractiveSheetLayer(
             }
         }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            rootContainer.setOnApplyWindowInsetsListener { v, insets ->
-                if (needsKeyboardFocus) {
+            if (needsKeyboardFocus) {
+                rootContainer.setOnApplyWindowInsetsListener { v, insets ->
                     val imeBottom = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
                     val basePad = (14 * dp).toInt()
                     val extra = if (imeBottom > 0) (8 * dp).toInt() else 0
                     v.setPadding((16 * dp).toInt(), basePad, (16 * dp).toInt(), basePad + extra)
+                    insets
                 }
-                insets
+            } else {
+                rootContainer.setOnApplyWindowInsetsListener(null)
+                val basePad = (14 * dp).toInt()
+                rootContainer.setPadding((16 * dp).toInt(), basePad, (16 * dp).toInt(), basePad)
             }
         }
         host.attachOrUpdate(OverlayWindowHost.Layer.L3_SHEET, rootContainer, lp, preferA11yOverlay = false)
 
         if (needsKeyboardFocus) {
-            keyboardEditText?.post {
-                keyboardEditText?.requestFocus()
-                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                imm?.showSoftInput(keyboardEditText, InputMethodManager.SHOW_IMPLICIT)
+            val edit = keyboardEditText
+            edit?.post {
+                if (lastRenderedSheetType == "VOICE_KB" && keyboardEditText === edit && edit.isAttachedToWindow) {
+                    edit.requestFocus()
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+                }
             }
         }
     }

@@ -36,7 +36,7 @@ data class MainUiState(
     val ambientGlowEnabled: Boolean = true,
     val hyperIslandEnabled: Boolean = true,
     val somVisualEnabled: Boolean = true,
-    val maxAgentTurns: Int = 15,
+    val maxAgentTurns: Int = 40,
     val userPreferences: String = "",
     val humanFirstEnabled: Boolean = true,
     val backgroundAutoSuspendSec: Int = 120,
@@ -138,6 +138,11 @@ class MainSettingsViewModel(private val appContext: Context) {
     fun updateHumanFirst(v: Boolean) = mutate(OverlayService.ACTION_REFRESH_CONFIG) { prefs.humanFirstEnabled = v; it.copy(humanFirstEnabled = v) }
     fun updateThumbSide(v: String) = mutate(OverlayService.ACTION_REFRESH_CONFIG) { prefs.thumbHandleSide = v; it.copy(thumbHandleSide = v) }
     fun updateMcpServersJson(v: String) = mutate(OverlayService.ACTION_REFRESH_CONFIG) { prefs.mcpServersJson = v; it.copy(mcpServersJson = v) }
+    fun updateMaxAgentTurns(v: Int) = mutate(OverlayService.ACTION_REFRESH_CONFIG) {
+        val clamped = v.coerceIn(5, 100)
+        prefs.maxAgentTurns = clamped
+        it.copy(maxAgentTurns = clamped)
+    }
     fun updateShizukuEnabled(v: Boolean) = mutate(OverlayService.ACTION_REFRESH_CONFIG) { prefs.shizukuBackendEnabled = v; it.copy(shizukuBackendEnabled = v) }
     fun updateAecFallback(v: Boolean) = mutate(OverlayService.ACTION_REFRESH_VOICE) { prefs.aecFallbackToMediaSafe = v; it.copy(aecFallbackToMediaSafe = v) }
 

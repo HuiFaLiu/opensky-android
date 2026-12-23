@@ -28,7 +28,19 @@ object DeepLinkRouter {
 
         return when (key) {
             "open_url" -> {
-                val url = if (payload.startsWith("http://") || payload.startsWith("https://")) payload else "https://$payload"
+                if (payload.any { it.isWhitespace() || it.isISOControl() }) return null
+                val hasDisallowedScheme = Regex("""^(?:javascript|data|file|content|intent|vbscript|tel|mailto):""", RegexOption.IGNORE_CASE).containsMatchIn(payload)
+                if (hasDisallowedScheme) return null
+                val url = when {
+                    payload.startsWith("https://", ignoreCase = true) || payload.startsWith("http://", ignoreCase = true) -> payload
+                    Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://""").containsMatchIn(payload) -> return null
+                    else -> "https://$payload"
+                }
+                val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+                if (parsed.scheme?.lowercase() !in setOf("http", "https") ||
+                    parsed.host.isNullOrBlank() ||
+                    parsed.rawUserInfo != null
+                ) return null
                 DeepLinkSpec(uri = url)
             }
             else -> null

@@ -116,8 +116,8 @@ class PrefsStore(context: Context) {
         set(value) = prefs.edit().putBoolean("som_visual_enabled", value).apply()
 
     var maxAgentTurns: Int
-        get() = prefs.getInt("max_agent_turns", 25).coerceIn(5, 50)
-        set(value) = prefs.edit().putInt("max_agent_turns", value.coerceIn(5, 50)).apply()
+        get() = prefs.getInt("max_agent_turns", 40).coerceIn(5, 100)
+        set(value) = prefs.edit().putInt("max_agent_turns", value.coerceIn(5, 100)).apply()
 
     fun applyPreset(preset: ProviderPreset) {
         prefs.edit().apply {
@@ -240,8 +240,8 @@ class PrefsStore(context: Context) {
         set(value) = prefs.edit().putInt("bg_auto_suspend_sec", value.coerceIn(30, 600)).apply()
 
     var privacyDenylistPackages: Set<String>
-        get() = prefs.getStringSet("privacy_denylist_pkgs", emptySet()) ?: emptySet()
-        set(value) = prefs.edit().putStringSet("privacy_denylist_pkgs", value).apply()
+        get() = prefs.getStringSet("privacy_denylist_pkgs", emptySet())?.toSet() ?: emptySet()
+        set(value) = prefs.edit().putStringSet("privacy_denylist_pkgs", HashSet(value)).apply()
 
     var asrTransportMode: String
         get() = prefs.getString("asr_transport_mode", "STREAMING_WS") ?: "STREAMING_WS"

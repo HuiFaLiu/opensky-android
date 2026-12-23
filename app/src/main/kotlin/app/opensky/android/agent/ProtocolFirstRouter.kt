@@ -35,7 +35,7 @@ class ProtocolFirstRouter(
         RegexOption.IGNORE_CASE
     )
     private val deviceActionCue = Regex(
-        """(打开|点击|点一下|滑动|上滑|下滑|输入|搜索|发给|发送|截图|返回|主页|亮度|音量|手电筒|设置|通知|闹钟|定时|open|tap|click|scroll|swipe|type|search|settings)""",
+        """(打开|点击|点一下|滑动|上滑|下滑|输入|搜索|发给|发送|截图|截屏|放入|保存|复制|粘贴|写进|记下|切换|返回|回到主页|调亮度|调音量|开手电筒|关手电筒|打开设置|改设置|设闹钟|定闹钟|定时提醒|open|tap|click|scroll|swipe|type|search)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -43,9 +43,11 @@ class ProtocolFirstRouter(
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return ProtocolRouteDecision.PureChat("")
 
+        val stripped = localRouter.stripGreeting(trimmed)
+
         // 1. Saved Workflows
         val workflows = prefs.getWorkflows()
-        val wfCmd = workflowEngine.parseCommand(trimmed)
+        val wfCmd = workflowEngine.parseCommand(stripped)
         if (wfCmd != null) {
             val matched = workflows.firstOrNull { it.name.equals(wfCmd.name, ignoreCase = true) }
             return ProtocolRouteDecision.WorkflowAction(wfCmd, matched)
@@ -53,7 +55,7 @@ class ProtocolFirstRouter(
 
         // 2. Generic MCP JSON-RPC Tools (explicit "mcp:<server>/<tool>" or "@mcp <tool> <arg>")
         val mcpMatch = Regex("""^(?:mcp:|@mcp\s+)([a-zA-Z0-9_\-.]+)(?:/([a-zA-Z0-9_\-.]+))?(?:\s+(.*))?$""", RegexOption.IGNORE_CASE)
-            .matchEntire(trimmed)
+            .matchEntire(stripped)
         if (mcpMatch != null) {
             val servers = mcpClient.parseServerConfigs(prefs.mcpServersJson)
             val first = mcpMatch.groupValues[1]
@@ -65,12 +67,23 @@ class ProtocolFirstRouter(
                 servers.firstOrNull()
             }
             val toolName = if (second.isNotEmpty()) second else first
-            if (server != null) {
-                val args = org.json.JSONObject().apply { if (argText.isNotEmpty()) put("query", argText) }
-                val res = mcpClient.callTool(server, toolName, args)
-                if (res.ok) {
-                    return ProtocolRouteDecision.McpHandled(server.name, toolName, res.content)
-                }
+            if (server == null) {
+                return ProtocolRouteDecision.McpHandled(
+                    serverName = if (second.isNotEmpty()) first else "unconfigured",
+                    toolName = toolName,
+                    output = "MCP 调用失败：未找到已配置的 MCP 服务"
+                )
+            }
+            val args = org.json.JSONObject().apply { if (argText.isNotEmpty()) put("query", argText) }
+            val res = mcpClient.callTool(server, toolName, args)
+            return if (res.ok) {
+                ProtocolRouteDecision.McpHandled(server.name, toolName, res.content)
+            } else {
+                ProtocolRouteDecision.McpHandled(
+                    serverName = server.name,
+                    toolName = toolName,
+                    output = "MCP 调用失败：${res.error.ifBlank { "unknown_error" }}"
+                )
             }
         }
 
@@ -84,7 +97,7 @@ class ProtocolFirstRouter(
         }
 
         // 4. Pure conversational query (no device/UI intent)
-        if (pureChatCue.containsMatchIn(trimmed) && !deviceActionCue.containsMatchIn(trimmed)) {
+        if (pureChatCue.containsMatchIn(stripped) && !deviceActionCue.containsMatchIn(stripped)) {
             return ProtocolRouteDecision.PureChat(trimmed)
         }
 

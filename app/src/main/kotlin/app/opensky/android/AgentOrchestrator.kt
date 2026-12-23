@@ -9,12 +9,11 @@ import app.opensky.android.agent.TurnObservationManager
 import app.opensky.android.backend.ActionBackend
 import app.opensky.android.backend.NativeA11yBackend
 import app.opensky.android.backend.ShizukuActionBackend
-import app.opensky.core.ActionGuard
 import app.opensky.core.ActionStep
-import app.opensky.core.AdaptiveTierController
 import app.opensky.core.ArbiterState
 import app.opensky.core.BargeInController
 import app.opensky.core.ConversationMemory
+import app.opensky.core.GuardSeverity
 import app.opensky.core.HumanPriorityArbiter
 import app.opensky.core.HumanYieldListener
 import app.opensky.core.LocalCommandRouter
@@ -22,12 +21,11 @@ import app.opensky.core.MobileAction
 import app.opensky.core.NormalizedControl
 import app.opensky.core.PerceptionTier
 import app.opensky.core.PlanOutcome
-import app.opensky.core.PrefixCacheSession
 import app.opensky.core.RiskEffect
 import app.opensky.core.SavedWorkflow
 import app.opensky.core.SessionGuard
+import app.opensky.core.StaleFrameGuard
 import app.opensky.core.TakeoverReason
-import app.opensky.core.TaskMemory
 import app.opensky.core.TaskSessionState
 import app.opensky.core.TierSignals
 import app.opensky.core.VoiceReplyMode
@@ -40,9 +38,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 
 /**
- * Slim AgentOrchestrator (v3.0 M3: decomposed from 1,386 lines -> <= 370 lines).
- * Delegates cleanly to ProtocolFirstRouter, TurnObservationManager, StepExecutionPipeline,
- * shared OpenskyAccessibilityService.humanPriorityArbiter, and PrefixCacheSession v3.
+ * Slim AgentOrchestrator (v3.0.3):
+ *  - Single source of truth on TaskSessionState (taskMemory, actionGuard, tierController, prefixCache)
+ *  - Properly wired ActionGuard.evaluate(), TaskMemory persistence, StaleFrameGuard, ZoomMapper, RECALL_SCREEN
+ *  - Proper truncation retry hint + done-bundling protection
  */
 class AgentOrchestrator(
     private val prefs: PrefsStore,
@@ -55,7 +54,6 @@ class AgentOrchestrator(
     private val protocolRouter = ProtocolFirstRouter(router, prefs, McpJsonRpcClient())
     private val conversationMemory = ConversationMemory(maxTurns = 12)
     private val sessionGuard = SessionGuard()
-    private val actionGuard = ActionGuard()
     private val fallbackArbiter = HumanPriorityArbiter()
     private val observationManager = TurnObservationManager(prefs, callbacks)
 
@@ -73,7 +71,7 @@ class AgentOrchestrator(
         get() = OpenskyAccessibilityService.instance?.humanPriorityArbiter ?: fallbackArbiter
 
     private var sessionState = TaskSessionState(goal = "", maxTurns = 10)
-    private val prefixCache = PrefixCacheSession()
+    @Volatile private var activeTurnIndex: Int = 0
     @Volatile var yieldListener: HumanYieldListener? = null
         set(value) {
             field = value
@@ -111,6 +109,10 @@ class AgentOrchestrator(
 
     fun cancelActiveTask() {
         running = false
+        lastPausedGoal = null
+        sessionState.pendingBargeInHint = null
+        sessionState.activeZoom = null
+        speculativePreActionHint = null
         activePlanJob?.cancel()
         sessionGuard.cancel()
         humanPriorityArbiter.forceIdle()
@@ -119,22 +121,51 @@ class AgentOrchestrator(
         callbacks.updateStatus("已停止任务", isWorking = false)
     }
 
+    fun applyBargeInDecision(decision: BargeInController.Decision) {
+        when (decision.action) {
+            BargeInController.Action.HARD_STOP -> cancelActiveTask()
+            BargeInController.Action.STEER_IN_PLACE -> {
+                sessionState.pendingBargeInHint = decision.cleanedDirective
+                sessionState.prefixCache.appendInterruptedByUser(
+                    turnIndex = activeTurnIndex,
+                    reason = decision.cleanedDirective
+                )
+                activePlanJob?.cancel()
+            }
+            BargeInController.Action.IGNORE -> Unit
+        }
+    }
+
     fun handleBargeInInterrupt(utterance: String): BargeInController.Decision {
         val decision = BargeInController.classifyInterrupt(
             utterance = utterance,
             activeGoal = sessionState.goal,
             wakePrefix = prefs.wakeWord
         )
-        when (decision.action) {
-            BargeInController.Action.HARD_STOP -> cancelActiveTask()
-            BargeInController.Action.STEER_IN_PLACE -> {
-                sessionState.pendingBargeInHint = decision.cleanedDirective
-                prefixCache.appendInterruptedByUser(turnIndex = 0, reason = decision.cleanedDirective)
-                activePlanJob?.cancel()
-            }
-            BargeInController.Action.IGNORE -> Unit
-        }
+        applyBargeInDecision(decision)
         return decision
+    }
+
+    suspend fun resumePausedTask(goal: String, resumeHint: String) {
+        val cleanGoal = goal.trim()
+        if (cleanGoal.isEmpty()) return
+        val token = sessionGuard.beginSession()
+        running = true
+        lastPausedGoal = null
+        syncRuntimeBindings(OpenskyAccessibilityService.instance)
+        speculativePreActionHint = resumeHint
+        val t0 = System.currentTimeMillis()
+        try {
+            runVisionAgentLoop(cleanGoal, token, t0, isResume = true)
+        } finally {
+            speculativePreActionHint = null
+            if (sessionGuard.isCurrent(token)) {
+                running = false
+                if (humanPriorityArbiter.state == app.opensky.core.ArbiterState.AGENT_ACTIVE) {
+                    humanPriorityArbiter.forceIdle()
+                }
+            }
+        }
     }
 
     suspend fun handleInput(rawInput: String, fromVoice: Boolean = false) {
@@ -164,6 +195,7 @@ class AgentOrchestrator(
                         return
                     }
                     sessionState = TaskSessionState(goal = input, maxTurns = 1)
+                    pipeline.resetTaskState()
                     val pills = mutableListOf<StepPillItem>()
                     var allLocalOk = true
                     var lastFailReason = ""
@@ -172,18 +204,21 @@ class AgentOrchestrator(
                             foregroundPkg = svc.currentPackageName(),
                             launchGraceMs = 500L
                         )
-                        val controls = svc.captureControls(maxNodesOverride = 120).take(32)
-                        for (step in route.steps) {
-                            val res = pipeline.executeStep(step, svc, controls, sessionState)
-                            pills.add(StepPillItem(res.summary, if (res.ok) StepBadgeState.DONE else StepBadgeState.ERROR))
-                            if (!res.ok) {
-                                allLocalOk = false
-                                lastFailReason = res.summary
-                                break
+                        try {
+                            val controls = svc.captureControls(maxNodesOverride = 120).take(32)
+                            for (step in route.steps) {
+                                val res = pipeline.executeStep(step, svc, controls, sessionState)
+                                pills.add(StepPillItem(res.summary, if (res.ok) StepBadgeState.DONE else StepBadgeState.ERROR))
+                                if (!res.ok) {
+                                    allLocalOk = false
+                                    lastFailReason = res.summary
+                                    break
+                                }
                             }
-                        }
-                        if (humanPriorityArbiter.state == ArbiterState.AGENT_ACTIVE) {
-                            humanPriorityArbiter.forceIdle()
+                        } finally {
+                            if (humanPriorityArbiter.state == ArbiterState.AGENT_ACTIVE) {
+                                humanPriorityArbiter.forceIdle()
+                            }
                         }
                     } else {
                         for (step in route.steps) {
@@ -199,7 +234,6 @@ class AgentOrchestrator(
                     if (allLocalOk) {
                         finishSuccess("本地直达完成", route.summary, "极速本地直达", t0, pills)
                     } else if (prefs.apiKey.isNotBlank() || prefs.apiBaseUrl.contains("127.0.0.1")) {
-                        // Escalate failed fuzzy local command (e.g. clicking an off-screen control or unknown app) to VLM!
                         runVisionAgentLoop(input, token, t0)
                     } else {
                         finishError("本地直达未完成", lastFailReason.ifBlank { route.summary })
@@ -219,10 +253,11 @@ class AgentOrchestrator(
                 is ProtocolRouteDecision.EscalateToVision -> runVisionAgentLoop(input, token, t0)
             }
         } catch (ce: CancellationException) {
-            throw ce // R-04: NEVER swallow CancellationException
+            throw ce
         } catch (t: Throwable) {
             finishError("执行中断", t.message ?: "未知错误")
         } finally {
+            speculativePreActionHint = null
             running = false
             val st = humanPriorityArbiter.state
             if (st != ArbiterState.HUMAN_YIELDED && st != ArbiterState.PAUSED_BY_USER) {
@@ -256,23 +291,29 @@ class AgentOrchestrator(
                     return
                 }
                 sessionState = TaskSessionState(goal = wf.name, maxTurns = wf.commands.size)
+                pipeline.resetTaskState()
                 humanPriorityArbiter.beginAgentTurn(svc.currentPackageName())
                 val controls = svc.captureControls(maxNodesOverride = 120).take(32)
                 val pills = mutableListOf<StepPillItem>()
-                for (stepText in wf.commands) {
-                    val routed = router.route(stepText) ?: continue
-                    val res = pipeline.executeStep(routed, svc, controls, sessionState)
-                    pills.add(StepPillItem(res.summary, if (res.ok) StepBadgeState.DONE else StepBadgeState.ERROR))
-                    if (!res.ok) break
-                    delay(250L)
+                try {
+                    for (stepText in wf.commands) {
+                        val routed = router.route(stepText) ?: continue
+                        val res = pipeline.executeStep(routed, svc, controls, sessionState)
+                        pills.add(StepPillItem(res.summary, if (res.ok) StepBadgeState.DONE else StepBadgeState.ERROR))
+                        if (!res.ok) break
+                        delay(250L)
+                    }
+                } finally {
+                    if (humanPriorityArbiter.state == ArbiterState.AGENT_ACTIVE) {
+                        humanPriorityArbiter.forceIdle()
+                    }
                 }
-                humanPriorityArbiter.forceIdle()
                 finishSuccess("工作流完成：${wf.name}", "已执行 ${pills.size} 步", "工作流 · 0 Token", t0, pills)
             }
         }
     }
 
-    private suspend fun runVisionAgentLoop(goal: String, token: Long, t0: Long) {
+    private suspend fun runVisionAgentLoop(goal: String, token: Long, t0: Long, isResume: Boolean = false) {
         val svc = OpenskyAccessibilityService.instance ?: run {
             finishError("无障碍未开启", "请先在系统设置中开启 Opensky 无障碍服务。")
             return
@@ -282,16 +323,26 @@ class AgentOrchestrator(
             return
         }
         syncRuntimeBindings(svc)
-        val maxTurns = prefs.maxAgentTurns.coerceIn(4, 24)
-        val taskMemory = TaskMemory()
-        val tierController = AdaptiveTierController()
+        val maxTurns = prefs.maxAgentTurns.coerceIn(5, 100)
         val stepHistory = mutableListOf<String>()
         val pills = mutableListOf<StepPillItem>()
-        sessionState = TaskSessionState(goal = goal, maxTurns = maxTurns)
-        observationManager.reset()
-        actionGuard.reset()
-        prefixCache.reset()
-        prefixCache.setSemiStaticContext(goal = goal, customInstructions = prefs.userPreferences)
+        val canReuseState = isResume && sessionState.goal == goal
+        if (canReuseState) {
+            sessionState.resetRecoverySignals()
+            sessionState.prefixCache.appendInterruptedByUser(sessionState.prefixCache.toConversationTurns().size + 1, "Human takeover pause; resuming on fresh screen.")
+            stepHistory.add("[人工接管恢复] 已保留先前任务记忆与上下文，重新观察屏幕继续执行")
+        } else {
+            sessionState = TaskSessionState(goal = goal, maxTurns = maxTurns)
+            observationManager.reset()
+            pipeline.resetTaskState()
+            sessionState.actionGuard.reset()
+            sessionState.taskMemory.reset()
+            sessionState.prefixCache.reset()
+            sessionState.prefixCache.setSemiStaticContext(goal = goal, customInstructions = prefs.userPreferences)
+        }
+
+        // Hoist installed app list once per task instead of querying PackageManager on every turn
+        val installedApps = svc.listInstalledAppNames(60)
 
         humanPriorityArbiter.beginAgentTurn(
             foregroundPkg = svc.currentPackageName(),
@@ -299,15 +350,21 @@ class AgentOrchestrator(
         )
         callbacks.setExecutionCompactMode(true, "执行中：$goal")
 
-        var outcome: PlanOutcome<AiPlanResult> = PlanOutcome.Failed(IllegalStateException("达到最大步数"))
-        var zoomRegion = null as app.opensky.core.ZoomRegion?
+        var outcome: PlanOutcome<AiPlanResult> = PlanOutcome.Failed(IllegalStateException("已执行 $maxTurns 步仍未完成，可在设置中调高最大步数（最高 100 步）"))
         var turn = 1
+        var internalRetries = 0
+        val maxInternalRetries = maxOf(14, maxTurns / 2)
+        var consecutiveStaleAborts = 0
+        var consecutiveBargeRetries = 0
+        var lastGuardHint: String? = null
 
         try {
-            while (turn <= maxTurns && sessionGuard.isActive(token)) {
+            while (turn <= maxTurns && internalRetries <= maxInternalRetries && sessionGuard.isActive(token)) {
+                activeTurnIndex = turn
                 val pendingBarge = sessionState.consumeBargeInHint()
                 if (pendingBarge != null) {
                     stepHistory.add("[用户插话] $pendingBarge")
+                    sessionState.taskMemory.addNote("user_reply=$pendingBarge")
                     sessionState.resetRecoverySignals()
                 }
                 if (humanPriorityArbiter.state != ArbiterState.AGENT_ACTIVE) {
@@ -316,20 +373,33 @@ class AgentOrchestrator(
                     break
                 }
 
-                val tierDecision = tierController.selectTier(
+                val activeZoomForTurn = sessionState.activeZoom
+                val returnedFromZoomForTurn = sessionState.returnedFromZoom
+                val effectiveGuardHint = listOfNotNull(
+                    lastGuardHint,
+                    sessionState.guardHint,
+                    speculativePreActionHint,
+                    sessionState.recalledFramesHint.takeIf { it.isNotBlank() }
+                ).distinct().joinToString("\n").takeIf { it.isNotBlank() }
+
+                val tierDecision = sessionState.tierController.selectTier(
                     TierSignals(
                         turnIndex = turn,
                         maxTurns = maxTurns,
-                        stagnantStreak = actionGuard.stagnantStreak,
-                        hasGuardHint = !speculativePreActionHint.isNullOrBlank(),
-                        lastStepFailed = sessionState.lastTurnFailed,
-                        isCloseUp = zoomRegion != null
+                        stagnantStreak = sessionState.actionGuard.stagnantStreak,
+                        hasGuardHint = !effectiveGuardHint.isNullOrBlank(),
+                        lastStepFailed = sessionState.lastTurnFailed || sessionState.forceDetailedVerifyNextTurn,
+                        returnedFromZoom = returnedFromZoomForTurn,
+                        isCloseUp = activeZoomForTurn != null,
+                        loopDetected = sessionState.loopDetected,
+                        unexpectedAppExit = sessionState.unexpectedAppExit
                     )
                 )
                 val tier = tierDecision.profile.tier
                 callbacks.onStepProgress(turn, maxTurns, "第 $turn/$maxTurns 步感知中…", tier)
 
-                val obs = observationManager.observe(svc, tier, turn, zoomRegion)
+                sessionState.forceDetailedVerifyNextTurn = false
+                val obs = observationManager.observe(svc, tier, turn, activeZoomForTurn)
                 if (obs.requiresHumanYield) {
                     val reason = obs.takeoverReason
                         ?: humanPriorityArbiter.lastSnapshot?.reason
@@ -337,53 +407,103 @@ class AgentOrchestrator(
                     outcome = PlanOutcome.InterruptedByHumanTakeover(reason)
                     break
                 }
-                zoomRegion = null
+
+                // Clear one-shot zoom/hint flags after observation consumes them
+                sessionState.activeZoom = null
+                sessionState.returnedFromZoom = false
+                sessionState.recalledFramesHint = ""
+                sessionState.guardHint = null
+                lastGuardHint = null
+                speculativePreActionHint = null
 
                 val executedInStream = mutableListOf<ActionStep>()
-                val plan: AiPlanResult = coroutineScope {
-                    val planDeferred = async {
-                        aiClient.planStep(
-                            userGoal = goal,
-                            controls = obs.controls,
-                            screenshotBase64 = obs.screenshotBase64,
-                            stepHistory = stepHistory,
-                            conversationHistory = conversationMemory.history(),
-                            turnIndex = turn,
-                            maxTurns = maxTurns,
-                            foregroundPackage = obs.packageName,
-                            installedApps = svc.listInstalledAppNames(60),
-                            guardHint = speculativePreActionHint,
-                            memoryContext = taskMemory.formatForPrompt(),
-                            visiblePageText = obs.visibleText,
-                            profile = tierDecision.profile,
-                            onStreamText = { partial ->
-                                if (sessionGuard.isActive(token) && partial.isNotBlank()) {
-                                    callbacks.updateStatus(partial.take(28), isWorking = true)
+                val plan: AiPlanResult? = try {
+                    coroutineScope {
+                        val planDeferred = async {
+                            aiClient.planStep(
+                                userGoal = goal,
+                                controls = obs.controls,
+                                screenshotBase64 = obs.screenshotBase64,
+                                stepHistory = stepHistory,
+                                // Keep prefix byte-stable across task turns so cloud KV-cache hits survive
+                                conversationHistory = sessionState.prefixCache.toConversationTurns().ifEmpty {
+                                    conversationMemory.history()
+                                },
+                                turnIndex = turn,
+                                maxTurns = maxTurns,
+                                foregroundPackage = obs.packageName,
+                                installedApps = if (turn == 1 || obs.controls.size <= 3 || sessionState.appNotFoundLastTurn) installedApps else emptyList(),
+                                closeUpMode = activeZoomForTurn != null,
+                                returnedFromZoom = returnedFromZoomForTurn,
+                                guardHint = effectiveGuardHint,
+                                memoryContext = sessionState.taskMemory.formatForPrompt(),
+                                visiblePageText = obs.visibleText,
+                                profile = tierDecision.profile,
+                                onStreamText = { partial ->
+                                    if (sessionGuard.isActive(token) && partial.isNotBlank()) {
+                                        callbacks.updateStatus(partial.take(28), isWorking = true)
+                                    }
+                                },
+                                onStepPreview = { previewStep ->
+                                    if (sessionGuard.isActive(token)) {
+                                        callbacks.updateStatus("⚡ 准备：${StepDescriber.describe(previewStep)}", isWorking = true)
+                                    }
                                 }
-                            },
-                            onStepPreview = { previewStep ->
-                                if (sessionGuard.isActive(token)) {
-                                    callbacks.updateStatus("⚡ 准备：${StepDescriber.describe(previewStep)}", isWorking = true)
-                                }
-                            }
-                        )
+                            )
+                        }
+                        activePlanJob = planDeferred
+                        try {
+                            planDeferred.await()
+                        } finally {
+                            activePlanJob = null
+                        }
                     }
-                    activePlanJob = planDeferred
-                    try {
-                        planDeferred.await()
-                    } finally {
-                        activePlanJob = null
+                } catch (ce: CancellationException) {
+                    if (sessionState.pendingBargeInHint != null && sessionGuard.isActive(token)) {
+                        null
+                    } else {
+                        throw ce
                     }
                 }
-                speculativePreActionHint = null
-                plan.tokenUsage?.let { usage -> prefixCache.recordProviderUsage(usage) }
+                if (plan == null) {
+                    val midBarge = sessionState.consumeBargeInHint()
+                    if (midBarge != null) {
+                        stepHistory.add("[用户插话] $midBarge")
+                        sessionState.taskMemory.addNote("user_reply=$midBarge")
+                        sessionState.resetRecoverySignals()
+                        consecutiveBargeRetries++
+                        if (consecutiveBargeRetries > 2) {
+                            turn++
+                            consecutiveBargeRetries = 0
+                        }
+                        continue
+                    }
+                    break
+                }
+                plan.tokenUsage?.let { usage -> sessionState.prefixCache.recordProviderUsage(usage) }
+
+                // Persist model note & plan status into TaskMemory immediately so cross-app state survives!
+                if (plan.note.isNotBlank()) {
+                    sessionState.taskMemory.addNote(plan.note)
+                }
+                if (plan.planStatus.isNotBlank()) {
+                    sessionState.taskMemory.updatePlanStatus(plan.planStatus)
+                }
 
                 val midBarge = sessionState.consumeBargeInHint()
                 if (midBarge != null) {
                     stepHistory.add("[用户插话] $midBarge")
+                    sessionState.taskMemory.addNote("user_reply=$midBarge")
                     sessionState.resetRecoverySignals()
+                    consecutiveBargeRetries++
+                    if (consecutiveBargeRetries > 2) {
+                        turn++
+                        consecutiveBargeRetries = 0
+                    }
                     continue
                 }
+                consecutiveBargeRetries = 0
+
                 if (humanPriorityArbiter.state != ArbiterState.AGENT_ACTIVE) {
                     val reason = humanPriorityArbiter.lastSnapshot?.reason ?: TakeoverReason.OUTSIDE_PHYSICAL_TOUCH
                     outcome = PlanOutcome.InterruptedByHumanTakeover(reason)
@@ -391,39 +511,190 @@ class AgentOrchestrator(
                 }
 
                 if (plan.steps.isEmpty()) {
-                    if (plan.truncatedToolJson && turn < maxTurns) {
+                    if (plan.truncatedToolJson && internalRetries < maxInternalRetries) {
+                        internalRetries++
                         sessionState.lastTurnFailed = true
-                        turn++
+                        stepHistory.add("上一轮输出因长度超限被截断，请精简 note/plan_status 并只输出 1 步。")
+                        lastGuardHint = "上一轮回复过长被截断，请保持 note 和 plan_status 简短，每次只输出 1 个关键步骤。"
+                        continue
+                    }
+                    // Fix #1: NEVER treat a non-done text-only or empty reply as task completion!
+                    if (!plan.isDone) {
+                        if (sessionState.consecutiveEmptyPlans < 3 && internalRetries < maxInternalRetries) {
+                            sessionState.consecutiveEmptyPlans++
+                            internalRetries++
+                            sessionState.lastTurnFailed = true
+                            lastGuardHint = if (plan.spokenReply.isNotBlank()) {
+                                "上一轮仅回复了文本（未调用 mobile_action），任务尚未完成！严禁只口播不操作，请立即调用 mobile_action 执行下一步；只有当屏幕明确显示目标全部完成时才能调用 done 并填写 evidence。"
+                            } else {
+                                "上一轮未返回有效动作，请基于当前屏幕调用 mobile_action 输出下一步，或确认全部完成后调用 done。"
+                            }
+                            stepHistory.add("[未调用动作] 拦截纯文本/空回复，要求模型继续操作")
+                            continue
+                        }
+                        outcome = PlanOutcome.Failed(IllegalStateException("模型连续未输出有效操作，任务未完成"))
+                        break
+                    }
+                    // Fix #2: Two-stage Completion Verification Gate before accepting `done`
+                    val effectivePlanStatus = plan.planStatus.ifBlank { sessionState.taskMemory.currentPlanStatus }
+                    val compDecision = sessionState.completionGuard.evaluate(
+                        app.opensky.core.CompletionCheckInput(
+                            goal = goal,
+                            executedActionsCount = sessionState.executedActionsCount,
+                            lastActionSummary = sessionState.lastActionSummary,
+                            lastTurnFailed = sessionState.lastTurnFailed,
+                            stagnantStreak = sessionState.actionGuard.stagnantStreak,
+                            unexpectedAppExit = sessionState.unexpectedAppExit,
+                            loopDetected = sessionState.loopDetected,
+                            planStatus = effectivePlanStatus,
+                            spokenReply = plan.spokenReply,
+                            evidence = plan.doneEvidence,
+                            currentPkg = obs.packageName,
+                            currentUiFp = obs.uiFingerprint
+                        )
+                    )
+                    if (compDecision is app.opensky.core.CompletionDecision.RejectAndVerify && internalRetries < maxInternalRetries) {
+                        internalRetries++
+                        sessionState.forceDetailedVerifyNextTurn = true
+                        lastGuardHint = compDecision.verificationPrompt
+                        stepHistory.add("[完成核验] 拦截疑似提前结束（${compDecision.reason.labelZh}），强制核对屏幕")
                         continue
                     }
                     outcome = PlanOutcome.Completed(plan, executedInStream)
                     break
                 }
 
-                for (step in plan.steps) {
+                // Zero-token StaleFrameGuard check before running UI-dependent clicks/taps
+                val staleVerdict = StaleFrameGuard.check(
+                    plannedPkg = obs.packageName,
+                    plannedUiFp = obs.uiFingerprint,
+                    livePkg = svc.currentPackageName(),
+                    liveUiFp = svc.fastUiFingerprint(),
+                    steps = plan.steps
+                )
+                if (staleVerdict.isStale) {
+                    val isUiMutatedOnly = staleVerdict.status == app.opensky.core.StaleFrameStatus.STALE_UI_MUTATED
+                    if (isUiMutatedOnly && consecutiveStaleAborts >= 2) {
+                        consecutiveStaleAborts = 0
+                        internalRetries++
+                        sessionState.lastTurnFailed = true
+                        lastGuardHint = "Dynamic UI mutated repeatedly before execution. Avoid raw coordinates; prefer click_control semantic label or wait."
+                        stepHistory.add("[界面持续变化] 拒绝使用过期坐标盲点，改为重新观察并优先使用语义控件")
+                        continue
+                    } else {
+                        if (isUiMutatedOnly) consecutiveStaleAborts++ else consecutiveStaleAborts = 0
+                        internalRetries++
+                        lastGuardHint = staleVerdict.reason
+                        stepHistory.add("[界面已变化] 跳过旧坐标点击，重新观察当前屏幕")
+                        continue
+                    }
+                } else {
+                    consecutiveStaleAborts = 0
+                }
+
+                val executedSummaries = mutableListOf<String>()
+                var pendingSpecialFlow = false
+                var turnFailed = false
+                var batchAnchorPkg = obs.packageName
+                var batchAnchorFp = obs.uiFingerprint
+                var lastBatchStep: ActionStep? = null
+
+                for ((stepIdx, rawStep) in plan.steps.withIndex()) {
                     if (!sessionGuard.isActive(token)) break
+                    val step = if (activeZoomForTurn != null) {
+                        ZoomMapper.mapStepToFullScreen(rawStep, activeZoomForTurn)
+                    } else {
+                        rawStep
+                    }
+
+                    // Mid-batch safety guard: abort stale tail coordinates if an earlier step mutated screen/app
+                    val prevStep = lastBatchStep
+                    if (stepIdx > 0 && prevStep != null) {
+                        val livePkg = svc.currentPackageName()
+                        val liveFp = svc.fastUiFingerprint()
+                        val midVerdict = StaleFrameGuard.checkMidBatch(
+                            prevPkg = batchAnchorPkg,
+                            prevUiFp = batchAnchorFp,
+                            livePkg = livePkg,
+                            liveUiFp = liveFp,
+                            lastExecuted = prevStep,
+                            nextStep = step
+                        )
+                        if (midVerdict.isStale) {
+                            val remainingCount = plan.steps.size - stepIdx
+                            val skipMsg = "[批处理安全中止] 第${stepIdx}步后界面变化，跳过剩余${remainingCount}步并重新观察"
+                            executedSummaries.add(skipMsg)
+                            stepHistory.add(skipMsg)
+                            lastGuardHint = midVerdict.reason
+                            break
+                        }
+                        batchAnchorPkg = livePkg
+                        batchAnchorFp = liveFp
+                    }
+
                     if (step.action == MobileAction.ASK_USER) {
                         val answer = callbacks.askUserClarification(step.text ?: "请补充说明", step.options)
                         stepHistory.add("[用户补充] ${answer ?: "超时未回复"}")
+                        if (answer != null) {
+                            sessionState.taskMemory.addNote("user_reply=$answer")
+                        }
                         sessionState.resetRecoverySignals()
                         if (answer == null) {
                             outcome = PlanOutcome.Cancelled(executedInStream)
                             break
                         }
-                        continue
-                    }
-                    if (step.action == MobileAction.ZOOM) {
-                        zoomRegion = ZoomMapper.fromStep(step)
-                        continue
-                    }
-                    if (step.action == MobileAction.DONE) {
-                        outcome = PlanOutcome.Completed(plan, executedInStream)
+                        pendingSpecialFlow = true
                         break
                     }
-                    val res = pipeline.executeStep(step, svc, obs.controls, sessionState)
+                    if (step.action == MobileAction.ZOOM) {
+                        val region = ZoomMapper.fromStep(step)
+                        if (region == null) {
+                            lastGuardHint = "ZOOM 区域无效(需 0..1000 且宽高合理)，请直接基于当前画面操作。"
+                        } else if (sessionState.zoomCount < ZoomMapper.MAX_ZOOM_PER_REQUEST) {
+                            sessionState.activeZoom = region
+                            sessionState.zoomCount++
+                            executedSummaries.add("放大查看区域")
+                        } else {
+                            lastGuardHint = "已达到本任务最大放大次数，请直接基于当前画面操作。"
+                        }
+                        pendingSpecialFlow = true
+                        break
+                    }
+                    if (step.action == MobileAction.RECALL_SCREEN) {
+                        val recalled = if (step.number != null) {
+                            listOfNotNull(observationManager.visualMemory.recallByTurn(step.number!!))
+                        } else {
+                            observationManager.visualMemory.recallByQuery(step.text.orEmpty())
+                        }
+                        sessionState.recalledFramesHint = observationManager.visualMemory.formatRecallContext(recalled)
+                        executedSummaries.add("回看历史画面(${recalled.size}条)")
+                        pendingSpecialFlow = true
+                        break
+                    }
+                    if (step.action == MobileAction.DONE) {
+                        if (!turnFailed && executedInStream.isEmpty()) {
+                            outcome = PlanOutcome.Completed(plan, executedInStream)
+                        }
+                        break
+                    }
+
+                    val isLastInBatch = (stepIdx == plan.steps.lastIndex)
+                    val res = pipeline.executeStep(step, svc, obs.controls, sessionState, isLastInBatch = isLastInBatch)
+                    lastBatchStep = step
+                    executedInStream.add(step)
+                    executedSummaries.add(res.summary)
+                    sessionState.executedActionsCount++
+                    sessionState.lastActionSummary = res.summary
+                    sessionState.completionGuard.onActionExecuted()
                     pills.add(StepPillItem(res.summary, if (res.ok) StepBadgeState.DONE else StepBadgeState.ERROR))
                     stepHistory.add(res.summary)
                     sessionState.lastTurnFailed = !res.ok
+                    if (!res.ok) {
+                        turnFailed = true
+                    }
+                    if (step.action == MobileAction.OPEN_APP && !res.ok) {
+                        sessionState.appNotFoundLastTurn = true
+                    }
                     if (res.yieldedToHuman) {
                         val reason = humanPriorityArbiter.lastSnapshot?.reason ?: TakeoverReason.OUTSIDE_PHYSICAL_TOUCH
                         outcome = PlanOutcome.InterruptedByHumanTakeover(reason)
@@ -433,11 +704,87 @@ class AgentOrchestrator(
                         outcome = PlanOutcome.Cancelled(executedInStream)
                         break
                     }
+                    if (!res.ok) {
+                        val remainingCount = plan.steps.size - stepIdx - 1
+                        if (remainingCount > 0) {
+                            val skipMsg = "[批处理中止] 前序步骤失败，已跳过剩余${remainingCount}步"
+                            executedSummaries.add(skipMsg)
+                            stepHistory.add(skipMsg)
+                        }
+                        break
+                    }
                 }
-                if (outcome !is PlanOutcome.InterruptedByHumanTakeover && outcome !is PlanOutcome.Cancelled && plan.isDone) {
+
+                // Set returnedFromZoom only after a zoomed turn actually executed a step
+                if (activeZoomForTurn != null && executedInStream.isNotEmpty() && !pendingSpecialFlow) {
+                    sessionState.returnedFromZoom = true
+                }
+
+                // Record turn summary into TaskMemory & PrefixCacheSession so cross-app tasks keep complete context
+                if (executedSummaries.isNotEmpty()) {
+                    val turnSummary = executedSummaries.joinToString("; ")
+                    sessionState.taskMemory.recordTurn(turn, turnSummary, obs.packageName)
+                    if (sessionState.pendingBargeInHint == null) {
+                        val userProbe = "T$turn pkg=${obs.packageName} controls=${obs.controls.size}"
+                        val estTokens = ((userProbe.length + turnSummary.length) / 2.5).toInt().coerceAtLeast(16)
+                        sessionState.prefixCache.appendCompletedTurn(
+                            turnIndex = turn,
+                            userSummary = userProbe,
+                            assistantSummary = turnSummary,
+                            turnTokens = estTokens,
+                            hadImage = obs.screenshotBase64 != null
+                        )
+                    }
+                }
+
+                // Evaluate ActionGuard for loop, repeat, oscillation, and unexpected app exit protection!
+                if (executedInStream.isNotEmpty() &&
+                    outcome !is PlanOutcome.InterruptedByHumanTakeover &&
+                    outcome !is PlanOutcome.Cancelled &&
+                    outcome !is PlanOutcome.Completed
+                ) {
+                    val afterPkg = svc.currentPackageName()
+                    val afterFp = svc.fastUiFingerprint()
+                    val needVisualHash = obs.controls.size <= 4 || afterFp == 0L || afterFp == obs.uiFingerprint
+                    val afterHash = if (needVisualHash) svc.captureFrameHash() else 0L
+                    val isLauncherAfter = svc.isLauncherPackage(afterPkg)
+                    val verdict = sessionState.actionGuard.evaluate(
+                        steps = executedInStream,
+                        beforeHash = obs.frameHash,
+                        afterHash = afterHash,
+                        beforeUiFp = obs.uiFingerprint,
+                        afterUiFp = afterFp,
+                        beforePkg = obs.packageName,
+                        afterPkg = afterPkg,
+                        isLauncherAfter = isLauncherAfter
+                    )
+                    if (verdict.severity != GuardSeverity.NONE) {
+                        lastGuardHint = listOfNotNull(lastGuardHint, verdict.message).joinToString("\n")
+                        sessionState.loopDetected = verdict.requiresRecovery
+                        sessionState.unexpectedAppExit = (verdict.kind == app.opensky.core.GuardKind.UNEXPECTED_APP_EXIT)
+                        if (verdict.severity == GuardSeverity.CRITICAL) {
+                            stepHistory.add("[防循环提醒] ${verdict.message}")
+                        }
+                    } else {
+                        sessionState.loopDetected = false
+                        sessionState.unexpectedAppExit = false
+                    }
+                }
+
+                if (outcome !is PlanOutcome.InterruptedByHumanTakeover &&
+                    outcome !is PlanOutcome.Cancelled &&
+                    !turnFailed &&
+                    !pendingSpecialFlow &&
+                    !sessionState.unexpectedAppExit &&
+                    !sessionState.loopDetected &&
+                    plan.isDone
+                ) {
                     outcome = PlanOutcome.Completed(plan, executedInStream)
                 }
-                if (outcome is PlanOutcome.Completed || outcome is PlanOutcome.InterruptedByHumanTakeover || outcome is PlanOutcome.Cancelled) break
+                if (outcome is PlanOutcome.Completed ||
+                    outcome is PlanOutcome.InterruptedByHumanTakeover ||
+                    outcome is PlanOutcome.Cancelled
+                ) break
                 turn++
             }
         } finally {
@@ -449,6 +796,8 @@ class AgentOrchestrator(
         when (val out = outcome) {
             is PlanOutcome.Completed -> {
                 val reply = out.plan.spokenReply.ifBlank { "已完成" }
+                conversationMemory.recordUser(goal)
+                conversationMemory.recordAssistant(reply)
                 finishSuccess("任务完成", reply, "混合管线 · ${turn} 步", t0, pills)
             }
             is PlanOutcome.InterruptedByHumanTakeover -> {
@@ -470,6 +819,7 @@ class AgentOrchestrator(
         TakeoverReason.HARDWARE_KEY_STOP -> "已按音量下键暂停"
         TakeoverReason.SECURITY_OR_PRIVACY_BARRIER -> "安全/隐私页 · 已隐藏浮窗交由人工"
         TakeoverReason.MANUAL_PAUSE_BUTTON -> "已暂停 · 点此继续"
+        TakeoverReason.NO_OP_STALL -> "已暂停 · 页面多次点击无响应"
     }
 
     private fun finishSuccess(

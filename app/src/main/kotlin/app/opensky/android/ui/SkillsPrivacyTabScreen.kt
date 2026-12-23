@@ -1,6 +1,7 @@
 package app.opensky.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,7 +23,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,59 +36,58 @@ fun SkillsPrivacyTabScreen(
 ) {
     var wfName by remember { mutableStateOf("") }
     var wfSteps by remember { mutableStateOf("") }
+    var showAddWorkflow by remember { mutableStateOf(false) }
     var denyPkg by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 20.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
-        // 1. Custom Instructions
+        Text(
+            text = "偏好",
+            color = OpenskyTokens.TextPrimary,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.5).sp
+        )
+
+        // Personal Preferences (zero subtitle)
         GlassCard {
-            Text("个性化指令与偏好", color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
-            Text("自动注入任务半静态前缀，即时生效无需手动保存。", color = OpenskyTokens.TextHint, fontSize = 12.sp)
+            Text("个人指令", color = OpenskyTokens.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             OutlinedTextField(
                 value = state.userPreferences,
                 onValueChange = { vm.updateUserPreferences(it) },
-                placeholder = { Text("例如：点外卖默认微辣去香菜、回复简洁不超过两句", fontSize = 13.sp, color = OpenskyTokens.TextHint) },
+                placeholder = { Text("微辣、回复简短", fontSize = 14.sp, color = OpenskyTokens.TextHint) },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2,
                 colors = glassTextFieldColors(),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(12.dp)
             )
         }
 
-        // 2. Human-First Priority & Zero-Screenshot Privacy Shield
-        GlassCard(accentBorder = Color(0x444FE0B0)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("人机优先与隐私盾", color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
-                StatusPillBadge("0ms 隐私清窗", OpenskyTokens.Ok)
-            }
+        // Privacy & Control
+        GlassCard {
+            Text("隐私", color = OpenskyTokens.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             GlassToggleRow(
-                title = "人类操作 <50ms 绝对优先",
-                subtitle = "手指触屏或切出应用时立即交权挂起并锁定截屏",
+                title = "触屏优先让权",
                 checked = state.humanFirstEnabled,
                 onCheckedChange = { vm.updateHumanFirst(it) }
             )
-            Text("隐私零截屏黑名单（进入对应包名立刻撤除全部浮窗）", color = OpenskyTokens.TextHint, fontSize = 12.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = denyPkg,
                     onValueChange = { denyPkg = it },
-                    placeholder = { Text("输入包名，如 com.bank.app", fontSize = 13.sp, color = OpenskyTokens.TextHint) },
+                    placeholder = { Text("排除应用包名", fontSize = 14.sp, color = OpenskyTokens.TextHint) },
                     modifier = Modifier.weight(1f),
                     singleLine = true,
                     colors = glassTextFieldColors(),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 )
                 GlassPillChip(
-                    text = "+ 添加",
+                    text = "添加",
                     selected = denyPkg.isNotBlank(),
                     onClick = {
                         if (denyPkg.isNotBlank()) {
@@ -102,70 +101,104 @@ fun SkillsPrivacyTabScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0x5906122B))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(OpenskyTokens.Well)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(pkg, color = OpenskyTokens.TextSecondary, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    GlassPillChip("移除", selected = false, onClick = { vm.removePrivacyPackage(pkg) }, accentColor = OpenskyTokens.Stop)
+                    Text(pkg, color = OpenskyTokens.TextPrimary, fontSize = 13.5.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = "移除",
+                        color = OpenskyTokens.Stop,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.clickable { vm.removePrivacyPackage(pkg) }.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
                 }
             }
         }
 
-        // 3. Workflows
+        // Shortcuts (collapsible creation form)
         GlassCard {
-            Text("快捷工作流（0 Token 零模型直达）", color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
-            OutlinedTextField(
-                value = wfName,
-                onValueChange = { wfName = it },
-                label = { Text("工作流名称") },
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                colors = glassTextFieldColors(),
-                shape = RoundedCornerShape(14.dp)
-            )
-            OutlinedTextField(
-                value = wfSteps,
-                onValueChange = { wfSteps = it },
-                label = { Text("步骤列表（每行一条指令）") },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 2,
-                colors = glassTextFieldColors(),
-                shape = RoundedCornerShape(14.dp)
-            )
-            AuroraPrimaryButton(
-                text = "+ 添加快捷工作流",
-                enabled = wfName.isNotBlank() && wfSteps.isNotBlank(),
-                onClick = {
-                    vm.saveWorkflow(wfName, wfSteps)
-                    wfName = ""
-                    wfSteps = ""
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("快捷指令", color = OpenskyTokens.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    text = if (showAddWorkflow) "取消" else "+ 新建",
+                    color = OpenskyTokens.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable { showAddWorkflow = !showAddWorkflow }.padding(horizontal = 4.dp, vertical = 2.dp)
+                )
+            }
+
+            if (showAddWorkflow) {
+                OutlinedTextField(
+                    value = wfName,
+                    onValueChange = { wfName = it },
+                    placeholder = { Text("名称", fontSize = 14.sp, color = OpenskyTokens.TextHint) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    colors = glassTextFieldColors(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                OutlinedTextField(
+                    value = wfSteps,
+                    onValueChange = { wfSteps = it },
+                    placeholder = { Text("每行一条步骤", fontSize = 14.sp, color = OpenskyTokens.TextHint) },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                    colors = glassTextFieldColors(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                AuroraPrimaryButton(
+                    text = "保存",
+                    enabled = wfName.isNotBlank() && wfSteps.isNotBlank(),
+                    onClick = {
+                        vm.saveWorkflow(wfName, wfSteps)
+                        wfName = ""
+                        wfSteps = ""
+                        showAddWorkflow = false
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
             state.workflows.forEach { wf ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0x5906122B))
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(OpenskyTokens.Well)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(wf.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text("${wf.commands.size} 步 · ${wf.commands.joinToString(" → ")}", color = OpenskyTokens.TextHint, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(wf.name, color = OpenskyTokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text("${wf.commands.size} 步", color = OpenskyTokens.TextHint, fontSize = 12.sp, maxLines = 1)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        GlassPillChip("▶", selected = true, onClick = { onRunWorkflow(wf.name) }, accentColor = OpenskyTokens.Ok)
-                        GlassPillChip("删", selected = false, onClick = { vm.deleteWorkflow(wf.name) }, accentColor = OpenskyTokens.Stop)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "运行",
+                            color = OpenskyTokens.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.clickable { onRunWorkflow(wf.name) }.padding(4.dp)
+                        )
+                        Text(
+                            text = "删除",
+                            color = OpenskyTokens.TextHint,
+                            fontSize = 13.sp,
+                            modifier = Modifier.clickable { vm.deleteWorkflow(wf.name) }.padding(4.dp)
+                        )
                     }
                 }
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(16.dp))
     }
 }

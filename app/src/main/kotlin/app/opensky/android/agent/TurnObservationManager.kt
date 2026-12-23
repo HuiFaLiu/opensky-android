@@ -29,11 +29,11 @@ data class TurnObservation(
 )
 
 /**
- * Encapsulates per-turn hybrid perception (v3.0 M3):
+ * Encapsulates per-turn hybrid perception (v3.0.3):
  *  1. Event-driven waitForUiQuiet()
  *  2. A11y control tree + TreeHealthScorer
- *  3. RiskDegradationPolicy pre-capture check (password / sensitive / FLAG_SECURE)
- *  4. On-demand screenshot via API 34+ takeScreenshotOfWindow() or API 30-33 alpha-fade
+ *  3. Aligned pre/post RiskDegradationPolicy checks (no wasted captures on sensitive screens)
+ *  4. On-demand screenshot (skips redundant shots on healthy DETAILED trees)
  *  5. VisualMemoryBuffer ring storage
  */
 class TurnObservationManager(
@@ -111,11 +111,12 @@ class TurnObservationManager(
             )
         }
 
-        // 5. On-demand screenshot (include Turn 1 visual context when tree score < 0.72 or forced)
+        // 5. On-demand screenshot (don't blindly capture every DETAILED turn if tree is healthy)
         val needScreenshot = forceScreenshot ||
             zoomRegion != null ||
-            tier != PerceptionTier.FAST ||
+            tier == PerceptionTier.RECOVERY ||
             health.shouldForceScreenshot ||
+            (tier == PerceptionTier.DETAILED && health.score < 0.80f) ||
             (turnIndex == 1 && health.score < 0.72f)
         var shotB64: String? = null
         var frameHash = 0L
@@ -128,21 +129,31 @@ class TurnObservationManager(
                 svc.takeScreenJpeg(
                     somControls = somList,
                     cropRegion = zoomRegion,
-                    profile = profile
-                )
+                    profile = profile,
+                    allowDisplayFallback = false
+                ) ?: callbacks.withOverlayHiddenForCapture {
+                    svc.takeScreenJpeg(
+                        somControls = somList,
+                        cropRegion = zoomRegion,
+                        profile = profile,
+                        allowDisplayFallback = true
+                    )
+                }
             } else {
                 callbacks.withOverlayHiddenForCapture {
                     svc.takeScreenJpeg(
                         somControls = somList,
                         cropRegion = zoomRegion,
-                        profile = profile
+                        profile = profile,
+                        allowDisplayFallback = true
                     )
                 }
             }
             if (shot != null) {
                 val postDecision = RiskDegradationPolicy.evaluate(
                     lowEntropyBlackFrame = shot.isLikelySecureBlack,
-                    sparseSensitiveTree = health.hasSensitiveContent || controls.size <= 2
+                    isPasswordFocused = svc.hasFocusedPasswordField,
+                    sparseSensitiveTree = svc.hasAccessibilitySensitiveNode && controls.size <= 2
                 )
                 if (postDecision is RiskDegradationPolicy.DegradationDecision.YieldToHuman) {
                     arbiter.onSecurityBarrierDetected(postDecision.userMessageZh)

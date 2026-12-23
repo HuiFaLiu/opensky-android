@@ -2,6 +2,7 @@ package app.opensky.android.agent
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,27 +25,41 @@ data class McpToolResult(
 )
 
 /**
- * Pure Kotlin JSON-RPC 2.0 MCP Client (v3.0 M3 Protocol-First fast lane).
- * Connects only to user-configured generic MCP endpoints stored in `PrefsStore.mcpServersJson`.
+ * Lightweight, zero-SDK MCP JSON-RPC 2.0 HTTP client for Protocol-First tool routing.
+ * Supports generic user-configured MCP endpoints without app-specific hardcoding.
  */
 class McpJsonRpcClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 ) {
     private val reqId = AtomicInteger(1)
 
-    fun parseServerConfigs(json: String): List<McpServerConfig> {
-        if (json.isBlank()) return emptyList()
+    companion object {
+        private const val MAX_RESPONSE_BYTES = 256L * 1024L
+    }
+
+    fun parseServerConfigs(rawJson: String): List<McpServerConfig> {
+        if (rawJson.isBlank()) return emptyList()
         return runCatching {
-            val arr = JSONArray(json)
+            val arr = JSONArray(rawJson)
             (0 until arr.length()).mapNotNull { i ->
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
                 val name = o.optString("name", "").trim()
                 val url = o.optString("url", "").trim()
-                if (name.isEmpty() || !url.startsWith("http")) return@mapNotNull null
-                McpServerConfig(name = name, url = url, authToken = o.optString("token", "").trim())
+                val parsedUrl = url.toHttpUrlOrNull()
+                val isLocalHost = parsedUrl?.host in setOf("localhost", "127.0.0.1", "10.0.2.2", "10.0.3.2")
+                if (name.isEmpty() || parsedUrl == null || (!parsedUrl.isHttps && !isLocalHost)) return@mapNotNull null
+                McpServerConfig(
+                    name = name,
+                    url = parsedUrl.toString(),
+                    authToken = o.optString("token", "").trim()
+                )
             }
         }.getOrDefault(emptyList())
     }
@@ -52,30 +67,48 @@ class McpJsonRpcClient(
     suspend fun callTool(
         server: McpServerConfig,
         toolName: String,
-        arguments: JSONObject = JSONObject()
+        arguments: JSONObject
     ): McpToolResult = withContext(Dispatchers.IO) {
+        val expectedId = reqId.getAndIncrement()
         val payload = JSONObject()
             .put("jsonrpc", "2.0")
-            .put("id", reqId.getAndIncrement())
+            .put("id", expectedId)
             .put("method", "tools/call")
             .put("params", JSONObject().put("name", toolName).put("arguments", arguments))
             .toString()
 
-        val reqBuilder = Request.Builder()
-            .url(server.url)
-            .header("Content-Type", "application/json")
-            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-        if (server.authToken.isNotBlank()) {
-            reqBuilder.header("Authorization", "Bearer ${server.authToken}")
-        }
-
         runCatching {
+            val httpUrl = server.url.toHttpUrlOrNull()
+                ?: return@withContext McpToolResult(false, "", "invalid_mcp_url")
+            val isLocalHost = httpUrl.host in setOf("localhost", "127.0.0.1", "10.0.2.2", "10.0.3.2")
+            if (!httpUrl.isHttps && !isLocalHost) {
+                return@withContext McpToolResult(false, "", "insecure_mcp_url")
+            }
+            val reqBuilder = Request.Builder()
+                .url(httpUrl)
+                .header("Content-Type", "application/json")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            if (server.authToken.isNotBlank()) {
+                reqBuilder.header("Authorization", "Bearer ${server.authToken}")
+            }
+
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
+                val src = resp.body?.source()
+                val body = if (src != null) {
+                    src.request(MAX_RESPONSE_BYTES + 1L)
+                    if (src.buffer.size > MAX_RESPONSE_BYTES) {
+                        return@withContext McpToolResult(false, "", "response_too_large")
+                    }
+                    src.buffer.readUtf8()
+                } else ""
                 if (!resp.isSuccessful) {
-                    return@withContext McpToolResult(false, "", "HTTP ${resp.code}: ${body.take(160)}")
+                    return@withContext McpToolResult(false, "", "HTTP ${resp.code}")
                 }
                 val root = JSONObject(body)
+                val respId = root.opt("id")
+                if ((respId !is Int && respId !is Long) || (respId as Number).toLong() != expectedId.toLong()) {
+                    return@withContext McpToolResult(false, "", "jsonrpc_id_mismatch")
+                }
                 val err = root.optJSONObject("error")
                 if (err != null) {
                     return@withContext McpToolResult(false, "", err.optString("message", "mcp_error"))

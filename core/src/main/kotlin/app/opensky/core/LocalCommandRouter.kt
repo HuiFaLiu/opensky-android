@@ -6,7 +6,7 @@ class LocalCommandRouter(private val clockMs: () -> Long = { System.currentTimeM
 
     // Connectors / action verbs that indicate a compound multi-step task (must go to AI Agent, NOT local shortcuts!)
     private val MULTI_STEP_HINTS = Regex(
-        """(然后|并且|再去|并|搜索|搜一下|搜|查找|查一下|找|发送|发个|发给|发消息|买|购买|点一下|点击|开启|打开|关闭|调|看|问|帮我|and |then |search |find |send |click |tap |buy |turn )""",
+        """(然后|并且|再去|，|；|,|;|截屏|截图|总结|放入|保存|粘贴|记下|写进|发到|搜索|搜一下|查找|查一下|找一下|发送|发个|发给|发消息|买个|买点|购买|点一下|点击|开启|打开|关闭|调整|看一下|问一下|帮我|and |then |search |find |send |click |tap |buy |turn )""",
         RegexOption.IGNORE_CASE
     )
 
@@ -132,16 +132,17 @@ class LocalCommandRouter(private val clockMs: () -> Long = { System.currentTimeM
         ) {
             return ActionStep(MobileAction.SYSTEM_ACTION, text = "clipboard_clear")
         }
-        Regex("""^(?:复制|复制到剪贴板|copy(?:\s+to\s+clipboard)?)\s+(.+)$""", RegexOption.IGNORE_CASE)
-            .matchEntire(text)?.let { m ->
-                val payload = m.groupValues[1].trim()
-                if (payload.isNotEmpty()) {
-                    return ActionStep(MobileAction.SYSTEM_ACTION, text = "clipboard_copy:$payload")
-                }
-            }
-
         // 4b. System volume & media controls (run before MULTI_STEP_HINTS since "调"/"turn " appear there)
-        val isCompound = Regex("""(然后|并且|再去|并|and |then )""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val isCompound = Regex("""(然后|并且|再去|，|；|,|;|\band\s+|\bthen\s+)""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        if (!isCompound) {
+            Regex("""^(?:复制|复制到剪贴板|copy(?:\s+to\s+clipboard)?)\s+(.+)$""", RegexOption.IGNORE_CASE)
+                .matchEntire(text)?.let { m ->
+                    val payload = m.groupValues[1].trim()
+                    if (payload.isNotEmpty()) {
+                        return ActionStep(MobileAction.SYSTEM_ACTION, text = "clipboard_copy:$payload")
+                    }
+                }
+        }
         if (!isCompound) {
             if (lower in setOf("unmute", "unmute volume", "restore volume", "turn on sound") ||
                 text in setOf("取消静音", "解除静音", "恢复声音", "打开声音", "恢复音量", "开启声音")
@@ -274,18 +275,20 @@ class LocalCommandRouter(private val clockMs: () -> Long = { System.currentTimeM
             }
         }
 
-        // 5. Literal label / type
-        Regex("""^label\s+(.+)$""", RegexOption.IGNORE_CASE).matchEntire(text)?.let {
-            return ActionStep(MobileAction.LABEL, text = it.groupValues[1].trim())
-        }
-        Regex("""^(?:标注|标记)\s*(.+)$""").matchEntire(text)?.let {
-            return ActionStep(MobileAction.LABEL, text = it.groupValues[1].trim())
-        }
-        Regex("""^type\s+(.+)$""", RegexOption.IGNORE_CASE).matchEntire(text)?.let {
-            return ActionStep(MobileAction.TYPE, text = it.groupValues[1])
-        }
-        Regex("""^(?:输入|打字)\s*(.+)$""").matchEntire(text)?.let {
-            return ActionStep(MobileAction.TYPE, text = it.groupValues[1].trim())
+        // 5. Literal label / type (single-step only)
+        if (!isCompound) {
+            Regex("""^label\s+(.+)$""", RegexOption.IGNORE_CASE).matchEntire(text)?.let {
+                return ActionStep(MobileAction.LABEL, text = it.groupValues[1].trim())
+            }
+            Regex("""^(?:标注|标记)\s*(.+)$""").matchEntire(text)?.let {
+                return ActionStep(MobileAction.LABEL, text = it.groupValues[1].trim())
+            }
+            Regex("""^type\s+(.+)$""", RegexOption.IGNORE_CASE).matchEntire(text)?.let {
+                return ActionStep(MobileAction.TYPE, text = it.groupValues[1])
+            }
+            Regex("""^(?:输入|打字)\s*(.+)$""").matchEntire(text)?.let {
+                return ActionStep(MobileAction.TYPE, text = it.groupValues[1].trim())
+            }
         }
 
         // 6. Pure atomic "open <app>" or "click <control>" ONLY (never swallow multi-step goals!)

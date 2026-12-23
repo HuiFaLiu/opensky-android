@@ -7,6 +7,9 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Shader
+import android.os.Handler
+import java.util.concurrent.atomic.AtomicInteger
+import android.os.Looper
 import android.view.View
 import android.view.animation.LinearInterpolator
 import kotlin.math.PI
@@ -34,7 +37,15 @@ class CompactVoiceWaveView(context: Context) : View(context) {
         targetAmp = amp.coerceIn(0.12f, 1.0f)
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val waveEpoch = AtomicInteger(0)
+
     fun startWave() {
+        val epoch = waveEpoch.get()
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { if (waveEpoch.get() == epoch) startWave() }
+            return
+        }
         if (animator?.isRunning == true) return
         animator = ValueAnimator.ofFloat(0f, (2.0 * PI).toFloat()).apply {
             duration = 1_100L
@@ -50,6 +61,12 @@ class CompactVoiceWaveView(context: Context) : View(context) {
     }
 
     fun stopWave() {
+        waveEpoch.incrementAndGet()
+        mainHandler.removeCallbacksAndMessages(null)
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.postAtFrontOfQueue { stopWave() }
+            return
+        }
         animator?.cancel()
         animator = null
         targetAmp = 0.15f

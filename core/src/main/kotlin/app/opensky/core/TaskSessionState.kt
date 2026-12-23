@@ -12,6 +12,7 @@ class TaskSessionState(
     val prefixCache: PrefixCacheSession = PrefixCacheSession(),
     val visualMemory: VisualMemoryBuffer = VisualMemoryBuffer(maxFrames = 8),
     val actionGuard: ActionGuard = ActionGuard(),
+    val completionGuard: CompletionGuard = CompletionGuard(),
     val tierController: AdaptiveTierController = AdaptiveTierController()
 ) {
     var activeZoom: ZoomRegion? = null
@@ -21,6 +22,9 @@ class TaskSessionState(
     var recalledFramesHint: String = ""
     var consecutiveEmptyPlans: Int = 0
     var consecutiveNoOpTaps: Int = 0
+    var executedActionsCount: Int = 0
+    var lastActionSummary: String = ""
+    var forceDetailedVerifyNextTurn: Boolean = false
     var appNotFoundLastTurn: Boolean = false
     var lastTurnFailed: Boolean = false
     var loopDetected: Boolean = false
@@ -36,6 +40,11 @@ class TaskSessionState(
     /** Resets transient loop/recovery signals after ASK_USER, barge-in, or human-yield resume. */
     fun resetRecoverySignals(keepGuardHint: String? = null) {
         actionGuard.reset()
+        completionGuard.reset()
+        forceDetailedVerifyNextTurn = false
+        activeZoom = null
+        returnedFromZoom = false
+        recalledFramesHint = ""
         loopDetected = false
         unexpectedAppExit = false
         lastTurnFailed = false

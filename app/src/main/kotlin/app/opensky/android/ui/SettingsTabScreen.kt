@@ -1,5 +1,6 @@
 package app.opensky.android.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,9 +17,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -27,32 +31,32 @@ import app.opensky.core.ApprovalMode
 import app.opensky.core.ProviderPreset
 import app.opensky.core.VoiceReplyMode
 
-/**
- * 4-Card Polished Settings Tab (v3.0): instant-apply, scrollable horizontal preset pills
- * for all 7 ProviderPresets, VoiceReplyMode, ApprovalMode, and generic MCP/Shizuku controls.
- */
 @Composable
 fun SettingsTabScreen(
     state: MainUiState,
-    vm: MainSettingsViewModel
+    vm: MainSettingsViewModel,
+    onOpenDiagnostics: () -> Unit = {}
 ) {
+    var showAdvanced by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 20.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
-        // Card 1: Model & Provider (ALL 7 :core/ProviderPresets in clean LazyRow)
-        GlassCard(accentBorder = Color(0x4466D7FF)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("1. 模型与视觉大脑", color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
-                StatusPillBadge("自动同步生效", OpenskyTokens.Ice)
-            }
+        Text(
+            text = "设置",
+            color = OpenskyTokens.TextPrimary,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.5).sp
+        )
+
+        // Model
+        GlassCard {
+            Text("模型", color = OpenskyTokens.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ProviderPreset.entries) { preset ->
                     GlassPillChip(
@@ -65,41 +69,41 @@ fun SettingsTabScreen(
             OutlinedTextField(
                 value = state.apiKey,
                 onValueChange = { vm.updateApiKey(it) },
-                label = { Text("API Key（${state.selectedPreset.keyHint}）") },
+                placeholder = { Text("API Key (${state.selectedPreset.keyHint})", color = OpenskyTokens.TextHint, fontSize = 14.sp) },
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 colors = glassTextFieldColors(),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(12.dp)
             )
             OutlinedTextField(
                 value = state.apiBaseUrl,
                 onValueChange = { vm.updateApiBaseUrl(it) },
-                label = { Text("Base URL") },
+                placeholder = { Text("Base URL", color = OpenskyTokens.TextHint, fontSize = 14.sp) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 colors = glassTextFieldColors(),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(12.dp)
             )
             OutlinedTextField(
                 value = state.modelName,
                 onValueChange = { vm.updateModelName(it) },
-                label = { Text("主规划模型") },
+                placeholder = { Text("模型名称", color = OpenskyTokens.TextHint, fontSize = 14.sp) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 colors = glassTextFieldColors(),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(12.dp)
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AuroraPrimaryButton(
-                    text = if (state.testingConnection) "测试中..." else "测试连通性",
+                    text = if (state.testingConnection) "测试中" else "测试",
                     enabled = !state.testingConnection,
                     onClick = { vm.testConnection() },
-                    modifier = Modifier.weight(0.45f)
+                    modifier = Modifier.weight(0.38f)
                 )
                 if (state.connectionStatus.isNotBlank()) {
                     val ok = state.connectionStatus.contains("成功")
@@ -107,34 +111,25 @@ fun SettingsTabScreen(
                         text = state.connectionStatus,
                         color = if (ok) OpenskyTokens.Ok else OpenskyTokens.Stop,
                         fontSize = 12.5.sp,
-                        modifier = Modifier.weight(0.55f)
+                        modifier = Modifier.weight(0.62f)
                     )
                 }
             }
         }
 
-        // Card 2: Streaming Voice & Reply Mode
+        // Voice
         GlassCard {
-            Text("2. 全双工流式语音与播报", color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+            Text("语音", color = OpenskyTokens.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             GlassToggleRow(
-                title = "免 GMS 流式 WSS 语音识别",
-                subtitle = "优先百炼 fun-asr-realtime / OpenAI Realtime，断网自动回落",
+                title = "云端识别",
                 checked = state.cloudAsrEnabled,
                 onCheckedChange = { vm.updateCloudAsr(it) }
             )
             GlassToggleRow(
-                title = "免提待命唤醒（本地 VAD 零 Token）",
-                subtitle = "仅检测到唤醒词时才触发识别，息屏自动休眠省电",
+                title = "语音唤醒",
                 checked = state.alwaysReadyVoice,
                 onCheckedChange = { vm.updateAlwaysReadyVoice(it) }
             )
-            GlassToggleRow(
-                title = "强制 MEDIA_SAFE 兼容模式",
-                subtitle = "如遇外放回声异常可手动关闭硬件 AEC 改用软件降敏",
-                checked = state.aecFallbackToMediaSafe,
-                onCheckedChange = { vm.updateAecFallback(it) }
-            )
-            Text("语音播报策略", color = OpenskyTokens.TextHint, fontSize = 12.sp)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(VoiceReplyMode.entries) { mode ->
                     GlassPillChip(
@@ -147,32 +142,29 @@ fun SettingsTabScreen(
             OutlinedTextField(
                 value = state.wakeWord,
                 onValueChange = { vm.updateWakeWord(it) },
-                label = { Text("自定义唤醒词") },
+                placeholder = { Text("唤醒词", color = OpenskyTokens.TextHint, fontSize = 14.sp) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 colors = glassTextFieldColors(),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(12.dp)
             )
         }
 
-        // Card 3: Overlay Feel & Island Avoidance
+        // Appearance & Execution Budget
         GlassCard {
-            Text("3. 浮光形态与单手手感", color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+            Text("外观", color = OpenskyTokens.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             GlassToggleRow(
-                title = "旋转极光边缘微光",
-                subtitle = "优先挂载无障碍覆盖层，免触控拦截",
+                title = "边缘微光",
                 checked = state.ambientGlowEnabled,
                 onCheckedChange = { vm.updateAmbientGlow(it) }
             )
             GlassToggleRow(
-                title = "系统实时动态 / 超级岛联动",
-                subtitle = "系统实况窗激活时自动收缩顶部浮岛避免重叠",
+                title = "系统实况联动",
                 checked = state.hyperIslandEnabled,
                 onCheckedChange = { vm.updateHyperIsland(it) }
             )
             GlassToggleRow(
-                title = "SoM 视觉编号叠加",
-                subtitle = "为视觉模型标注精准可点击控件序号",
+                title = "控件编号",
                 checked = state.somVisualEnabled,
                 onCheckedChange = { vm.updateSomVisual(it) }
             )
@@ -181,44 +173,92 @@ fun SettingsTabScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("65% 拇指微柄侧边", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("侧边位置", color = OpenskyTokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassPillChip("左侧", state.thumbHandleSide == "LEFT", { vm.updateThumbSide("LEFT") })
-                    GlassPillChip("右侧", state.thumbHandleSide != "LEFT", { vm.updateThumbSide("RIGHT") })
+                    GlassPillChip("左", state.thumbHandleSide == "LEFT", { vm.updateThumbSide("LEFT") })
+                    GlassPillChip("右", state.thumbHandleSide != "LEFT", { vm.updateThumbSide("RIGHT") })
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("最大步数", color = OpenskyTokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text("${state.maxAgentTurns}", color = OpenskyTokens.TextSecondary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf(25, 40, 60, 80, 100)) { presetTurns ->
+                        GlassPillChip(
+                            text = "$presetTurns",
+                            selected = state.maxAgentTurns == presetTurns,
+                            onClick = { vm.updateMaxAgentTurns(presetTurns) }
+                        )
+                    }
                 }
             }
         }
 
-        // Card 4: Safety, MCP & Optional Shizuku
+        // Safety
         GlassCard {
-            Text("4. 高危风控、MCP 与驱动后端", color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+            Text("安全", color = OpenskyTokens.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ApprovalMode.entries) { mode ->
                     GlassPillChip(
                         text = mode.labelZh,
                         selected = state.approvalMode == mode,
-                        onClick = { vm.updateApprovalMode(mode) },
-                        accentColor = OpenskyTokens.Warn
+                        onClick = { vm.updateApprovalMode(mode) }
                     )
                 }
             }
-            Text(state.approvalMode.descZh, color = OpenskyTokens.TextHint, fontSize = 12.sp)
-            GlassToggleRow(
-                title = "可选 Tier-2 Shizuku 极客后端",
-                subtitle = "零 Root 无线调试增强输入；未安装时自动回落原生无障碍",
-                checked = state.shizukuBackendEnabled,
-                onCheckedChange = { vm.updateShizukuEnabled(it) }
-            )
-            OutlinedTextField(
-                value = state.mcpServersJson,
-                onValueChange = { vm.updateMcpServersJson(it) },
-                label = { Text("用户自配 MCP Server 列表 (JSON)") },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 2,
-                colors = glassTextFieldColors(),
-                shape = RoundedCornerShape(14.dp)
-            )
         }
-        Spacer(Modifier.height(12.dp))
+
+        // Advanced (collapsed by default for first-layer restraint)
+        GlassCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showAdvanced = !showAdvanced },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("高级", color = OpenskyTokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(if (showAdvanced) "收起" else "展开", color = OpenskyTokens.TextHint, fontSize = 13.sp)
+            }
+            if (showAdvanced) {
+                GlassToggleRow(
+                    title = "兼容音频模式",
+                    checked = state.aecFallbackToMediaSafe,
+                    onCheckedChange = { vm.updateAecFallback(it) }
+                )
+                GlassToggleRow(
+                    title = "Shizuku 后端",
+                    checked = state.shizukuBackendEnabled,
+                    onCheckedChange = { vm.updateShizukuEnabled(it) }
+                )
+                OutlinedTextField(
+                    value = state.mcpServersJson,
+                    onValueChange = { vm.updateMcpServersJson(it) },
+                    placeholder = { Text("MCP Servers (JSON)", color = OpenskyTokens.TextHint, fontSize = 13.sp) },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                    colors = glassTextFieldColors(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenDiagnostics)
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("引擎诊断", color = OpenskyTokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text("→", color = OpenskyTokens.TextHint, fontSize = 14.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
     }
 }

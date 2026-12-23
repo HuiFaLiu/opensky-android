@@ -39,14 +39,22 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
         }
 
         while (notes.size > maxNotes) {
-            val evictIdx = notes.indexOfFirst { !isProtectedNote(it) }
-            if (evictIdx >= 0) notes.removeAt(evictIdx) else notes.removeAt(0)
+            val nonProtectedIdx = notes.indexOfFirst { !isProtectedNote(it) }
+            val nonPrefIdx = notes.indexOfFirst { !isProtectedPref(it) }
+            val evictIdx = when {
+                nonProtectedIdx >= 0 -> nonProtectedIdx
+                nonPrefIdx >= 0 -> nonPrefIdx
+                else -> 0
+            }
+            notes.removeAt(evictIdx)
         }
     }
 
+    private fun isProtectedPref(note: String): Boolean =
+        note.startsWith("user_pref=", ignoreCase = true)
+
     private fun isProtectedNote(note: String): Boolean =
-        note.startsWith("user_reply=", ignoreCase = true) ||
-            note.startsWith("user_pref=", ignoreCase = true)
+        note.startsWith("user_reply=", ignoreCase = true) || isProtectedPref(note)
 
     fun updatePlanStatus(status: String?) {
         val clean = status?.trim().orEmpty()
@@ -85,6 +93,6 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
     }
 
     companion object {
-        private val KV_REGEX = Regex("""^([A-Za-z0-9_\u4e00-\u9fa5]{1,24})\s*[=：:]\s*(.+)$""")
+        private val KV_REGEX = Regex("""^([A-Za-z0-9_\u4e00-\u9fa5]{1,24})\s*=\s*(.+)$""")
     }
 }

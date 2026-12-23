@@ -10,7 +10,7 @@ class ShizukuActionBackend(
     private val fallback: ActionBackend
 ) : ActionBackend {
     override val backendName: String
-        get() = if (isShizukuBinderAlive()) "ShizukuActionBackend" else fallback.backendName
+        get() = if (isShizukuBinderAlive()) "${fallback.backendName} (shizuku_detected_fallback)" else fallback.backendName
 
     fun isShizukuBinderAlive(): Boolean {
         if (!enabledProvider()) return false

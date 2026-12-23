@@ -18,13 +18,13 @@ enum class ActionLeaseKind(
     val eventPadMs: Long,
     val usesRawTouch: Boolean
 ) {
-    TAP(touchPadMs = 120L, eventPadMs = 450L, usesRawTouch = true),
-    LONG_PRESS(touchPadMs = 120L, eventPadMs = 450L, usesRawTouch = true),
-    SWIPE(touchPadMs = 180L, eventPadMs = 550L, usesRawTouch = true),
-    NODE_CLICK(touchPadMs = 0L, eventPadMs = 400L, usesRawTouch = false),
-    TYPE_TEXT(touchPadMs = 0L, eventPadMs = 450L, usesRawTouch = false),
-    OPEN_APP(touchPadMs = 0L, eventPadMs = 1_600L, usesRawTouch = false),
-    SYSTEM_ACTION(touchPadMs = 0L, eventPadMs = 600L, usesRawTouch = false)
+    TAP(touchPadMs = 350L, eventPadMs = 2_500L, usesRawTouch = true),
+    LONG_PRESS(touchPadMs = 350L, eventPadMs = 2_500L, usesRawTouch = true),
+    SWIPE(touchPadMs = 420L, eventPadMs = 2_500L, usesRawTouch = true),
+    NODE_CLICK(touchPadMs = 250L, eventPadMs = 2_500L, usesRawTouch = true),
+    TYPE_TEXT(touchPadMs = 200L, eventPadMs = 2_500L, usesRawTouch = true),
+    OPEN_APP(touchPadMs = 250L, eventPadMs = 4_000L, usesRawTouch = true),
+    SYSTEM_ACTION(touchPadMs = 250L, eventPadMs = 2_500L, usesRawTouch = true)
 }
 
 enum class TakeoverReason {
@@ -34,14 +34,16 @@ enum class TakeoverReason {
     FOREGROUND_APP_ESCAPE,       // Signal 4a: User switched to launcher/SystemUI/unrelated/denylisted app
     HARDWARE_KEY_STOP,           // Signal 4b: Scoped Volume-Down onKeyEvent while AGENT_ACTIVE
     SECURITY_OR_PRIVACY_BARRIER, // FLAG_SECURE / accessibilityDataSensitive / isPassword / 2x no-op click
-    MANUAL_PAUSE_BUTTON          // User tapped Pause handle/drawer button
+    MANUAL_PAUSE_BUTTON,         // User tapped Pause handle/drawer button
+    NO_OP_STALL                  // Repeated no-op taps / unresponsive screen
 }
 
 data class AgentActionLease(
     val leaseId: Long,
     val touchLeaseUntilMs: Long,
     val eventLeaseUntilMs: Long,
-    val expectedTargetPkg: String? = null
+    val expectedTargetPkg: String? = null,
+    val allowSystemUi: Boolean = false
 )
 
 data class PreYieldSnapshot(
@@ -84,10 +86,13 @@ class HumanPriorityArbiter(
 ) {
     private val _epochId = AtomicLong(0L)
     private val _leaseSeq = AtomicLong(0L)
+    private val transitionLock = Any()
     private val _state = AtomicReference(ArbiterState.IDLE)
     private val _screenshotAllowed = AtomicBoolean(false)
     private val _activeLease = AtomicReference<AgentActionLease?>(null)
-    private val ownOverlayDownTimesMs = LongArray(4) { -1L }
+    private val ownOverlayDownTimesMs = java.util.concurrent.atomic.AtomicLongArray(4).apply {
+        for (i in 0 until 4) set(i, -1L)
+    }
     private val ownOverlayDownIdx = AtomicInteger(0)
     private val _lastOutsideTouchAtMs = AtomicLong(-1L)
     private val _preYieldSnapshot = AtomicReference<PreYieldSnapshot?>(null)
@@ -108,7 +113,7 @@ class HumanPriorityArbiter(
         treeHash: String = currentTreeHash,
         launchGraceMs: Long = 0L,
         nowMs: Long = System.currentTimeMillis()
-    ): Long {
+    ): Long = synchronized(transitionLock) {
         val next = _epochId.incrementAndGet()
         currentForegroundPkg = if (foregroundPkg == ownPackageName) "" else foregroundPkg
         currentForegroundActivity = activity
@@ -129,49 +134,76 @@ class HumanPriorityArbiter(
         }
         _state.set(ArbiterState.AGENT_ACTIVE)
         _screenshotAllowed.set(true)
-        return next
+        next
     }
 
     fun isEpochCurrent(epochId: Long): Boolean =
         _epochId.get() == epochId && _state.get() == ArbiterState.AGENT_ACTIVE
 
     fun updateObservationContext(pkg: String, activity: String = "", treeHash: String = "") {
-        if (pkg.isNotBlank()) currentForegroundPkg = pkg
-        if (activity.isNotBlank()) currentForegroundActivity = activity
-        if (treeHash.isNotBlank()) currentTreeHash = treeHash
+        synchronized(transitionLock) {
+            if (pkg.isNotBlank()) currentForegroundPkg = pkg
+            if (activity.isNotBlank()) currentForegroundActivity = activity
+            if (treeHash.isNotBlank()) currentTreeHash = treeHash
+        }
     }
 
     fun forceIdle() {
-        _epochId.incrementAndGet()
-        _screenshotAllowed.set(false)
-        _activeLease.set(null)
-        _lastOutsideTouchAtMs.set(-1L)
-        _state.set(ArbiterState.IDLE)
+        synchronized(transitionLock) {
+            _epochId.incrementAndGet()
+            _screenshotAllowed.set(false)
+            _activeLease.set(null)
+            _lastOutsideTouchAtMs.set(-1L)
+            _state.set(ArbiterState.IDLE)
+        }
     }
 
     fun pauseByUser(nowMs: Long = System.currentTimeMillis()): Boolean {
-        while (true) {
-            val cur = _state.get()
-            if (cur != ArbiterState.AGENT_ACTIVE) return false
-            if (_state.compareAndSet(cur, ArbiterState.PAUSED_BY_USER)) {
-                val newEpoch = _epochId.incrementAndGet()
-                _screenshotAllowed.set(false)
-                _activeLease.set(null)
-                val snap = PreYieldSnapshot(
-                    yieldedAtMs = nowMs,
-                    reason = TakeoverReason.MANUAL_PAUSE_BUTTON,
-                    beforePkg = currentForegroundPkg,
-                    beforeActivity = currentForegroundActivity,
-                    beforeTreeHash = currentTreeHash,
-                    activeEpochId = newEpoch,
-                    isSecurityBarrier = false,
-                    detail = "user_manual_pause"
-                )
-                _preYieldSnapshot.set(snap)
-                listener?.onYielded(snap, false)
-                return true
-            }
+        val snap = synchronized(transitionLock) {
+            if (_state.get() != ArbiterState.AGENT_ACTIVE) return false
+            val newEpoch = _epochId.incrementAndGet()
+            _screenshotAllowed.set(false)
+            _activeLease.set(null)
+            val s = PreYieldSnapshot(
+                yieldedAtMs = nowMs,
+                reason = TakeoverReason.MANUAL_PAUSE_BUTTON,
+                beforePkg = currentForegroundPkg,
+                beforeActivity = currentForegroundActivity,
+                beforeTreeHash = currentTreeHash,
+                activeEpochId = newEpoch,
+                isSecurityBarrier = false,
+                detail = "user_manual_pause"
+            )
+            _preYieldSnapshot.set(s)
+            _state.set(ArbiterState.PAUSED_BY_USER)
+            s
         }
+        listener?.onYielded(snap, false)
+        return true
+    }
+
+    fun pauseForNoOpStall(detail: String = "consecutive_no_op_taps", nowMs: Long = System.currentTimeMillis()): Boolean {
+        val snap = synchronized(transitionLock) {
+            if (_state.get() != ArbiterState.AGENT_ACTIVE) return false
+            val newEpoch = _epochId.incrementAndGet()
+            _screenshotAllowed.set(false)
+            _activeLease.set(null)
+            val s = PreYieldSnapshot(
+                yieldedAtMs = nowMs,
+                reason = TakeoverReason.NO_OP_STALL,
+                beforePkg = currentForegroundPkg,
+                beforeActivity = currentForegroundActivity,
+                beforeTreeHash = currentTreeHash,
+                activeEpochId = newEpoch,
+                isSecurityBarrier = false,
+                detail = detail
+            )
+            _preYieldSnapshot.set(s)
+            _state.set(ArbiterState.PAUSED_BY_USER)
+            s
+        }
+        listener?.onYielded(snap, false)
+        return true
     }
 
     fun acquireActionLease(
@@ -184,7 +216,8 @@ class HumanPriorityArbiter(
         val safeDur = durationMs.coerceAtLeast(0L)
         val touchUntil = if (kind.usesRawTouch) nowMs + safeDur + kind.touchPadMs else 0L
         val eventUntil = nowMs + safeDur + kind.eventPadMs
-        val lease = AgentActionLease(id, touchUntil, eventUntil, targetPkg)
+        val allowSystemUi = kind == ActionLeaseKind.OPEN_APP || kind == ActionLeaseKind.SYSTEM_ACTION
+        val lease = AgentActionLease(id, touchUntil, eventUntil, targetPkg, allowSystemUi)
         _activeLease.set(lease)
         return lease
     }
@@ -195,7 +228,10 @@ class HumanPriorityArbiter(
         if (cur.leaseId == leaseId) {
             _activeLease.compareAndSet(
                 cur,
-                cur.copy(touchLeaseUntilMs = minOf(cur.touchLeaseUntilMs, nowMs + 120L))
+                cur.copy(
+                    touchLeaseUntilMs = minOf(cur.touchLeaseUntilMs, nowMs + 300L),
+                    eventLeaseUntilMs = minOf(cur.eventLeaseUntilMs, nowMs + 450L)
+                )
             )
         }
     }
@@ -207,13 +243,13 @@ class HumanPriorityArbiter(
     // --- Signal 1: Single-sentinel ACTION_OUTSIDE + 4-slot self-overlay ring buffer ---
     fun onOwnOverlayTouchDown(downTimeMs: Long) {
         val slot = ownOverlayDownIdx.getAndIncrement() and 3
-        ownOverlayDownTimesMs[slot] = downTimeMs
+        ownOverlayDownTimesMs.set(slot, downTimeMs)
     }
 
     private fun isOwnOverlayDownTime(downTimeMs: Long): Boolean {
         if (downTimeMs < 0L) return false
         for (i in 0 until 4) {
-            if (ownOverlayDownTimesMs[i] == downTimeMs) return true
+            if (ownOverlayDownTimesMs.get(i) == downTimeMs) return true
         }
         return false
     }
@@ -221,6 +257,11 @@ class HumanPriorityArbiter(
     /** Records an outside physical touch timestamp independently of yield state (used by Signal 3 scroll confirmation). */
     fun noteOutsideTouchTimestamp(nowMs: Long = System.currentTimeMillis()) {
         _lastOutsideTouchAtMs.set(nowMs)
+    }
+
+    fun hasRecentOutsideTouch(withinMs: Long = 1_200L, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val t = _lastOutsideTouchAtMs.get()
+        return t >= 0L && (nowMs - t) in 0L..withinMs
     }
 
     fun onOutsideTouchDetected(downTimeMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -285,9 +326,13 @@ class HumanPriorityArbiter(
         }
         val lease = _activeLease.get()
         if (lease != null && nowMs <= lease.eventLeaseUntilMs) {
-            if (lease.expectedTargetPkg == null || lease.expectedTargetPkg == newPkg) {
-                currentForegroundPkg = newPkg
-                if (newActivity.isNotBlank()) currentForegroundActivity = newActivity
+            val allowedByLease = (!isSystemLauncherOrUi || lease.allowSystemUi) &&
+                (lease.expectedTargetPkg == null || lease.expectedTargetPkg == newPkg)
+            if (allowedByLease) {
+                synchronized(transitionLock) {
+                    if (!isSystemLauncherOrUi) currentForegroundPkg = newPkg
+                    if (newActivity.isNotBlank()) currentForegroundActivity = newActivity
+                }
                 return false
             }
         }
@@ -330,8 +375,11 @@ class HumanPriorityArbiter(
         afterTreeHash: String = "",
         userNote: String? = null
     ): String {
-        val snap = _preYieldSnapshot.getAndSet(null)
-        beginAgentTurn(foregroundPkg = afterPkg, activity = afterActivity, treeHash = afterTreeHash)
+        val snap = synchronized(transitionLock) {
+            val s = _preYieldSnapshot.getAndSet(null)
+            beginAgentTurn(foregroundPkg = afterPkg, activity = afterActivity, treeHash = afterTreeHash, launchGraceMs = 500L)
+            s
+        }
         val pkgChanged = snap != null && snap.beforePkg.isNotBlank() && snap.beforePkg != afterPkg
         val treeChanged = snap != null && snap.beforeTreeHash.isNotBlank() && snap.beforeTreeHash != afterTreeHash
         val reasonTag = snap?.reason?.name ?: "MANUAL_RESUME"
@@ -348,16 +396,14 @@ class HumanPriorityArbiter(
         detail: String = ""
     ): Boolean {
         val isSecurity = removeAllOverlays || reason == TakeoverReason.SECURITY_OR_PRIVACY_BARRIER
-        while (true) {
-            val cur = _state.get()
-            when (cur) {
+        val snapAndSec = synchronized(transitionLock) {
+            when (_state.get()) {
                 ArbiterState.IDLE -> return false
                 ArbiterState.AGENT_ACTIVE -> {
-                    if (!_state.compareAndSet(cur, ArbiterState.HUMAN_YIELDED)) continue
                     val newEpoch = _epochId.incrementAndGet()
                     _screenshotAllowed.set(false)
                     _activeLease.set(null)
-                    val snap = PreYieldSnapshot(
+                    val s = PreYieldSnapshot(
                         yieldedAtMs = nowMs,
                         reason = reason,
                         beforePkg = currentForegroundPkg,
@@ -367,32 +413,31 @@ class HumanPriorityArbiter(
                         isSecurityBarrier = isSecurity,
                         detail = detail
                     )
-                    _preYieldSnapshot.set(snap)
-                    listener?.onYielded(snap, isSecurity)
-                    return true
+                    _preYieldSnapshot.set(s)
+                    _state.set(ArbiterState.HUMAN_YIELDED)
+                    s to isSecurity
                 }
                 ArbiterState.HUMAN_YIELDED, ArbiterState.PAUSED_BY_USER -> {
-                    if (isSecurity) {
-                        val newEpoch = _epochId.incrementAndGet()
-                        _screenshotAllowed.set(false)
-                        _activeLease.set(null)
-                        val snap = PreYieldSnapshot(
-                            yieldedAtMs = nowMs,
-                            reason = reason,
-                            beforePkg = currentForegroundPkg,
-                            beforeActivity = currentForegroundActivity,
-                            beforeTreeHash = currentTreeHash,
-                            activeEpochId = newEpoch,
-                            isSecurityBarrier = true,
-                            detail = detail
-                        )
-                        _preYieldSnapshot.set(snap)
-                        listener?.onYielded(snap, true)
-                        return true
-                    }
-                    return false
+                    if (!isSecurity) return false
+                    val newEpoch = _epochId.incrementAndGet()
+                    _screenshotAllowed.set(false)
+                    _activeLease.set(null)
+                    val s = PreYieldSnapshot(
+                        yieldedAtMs = nowMs,
+                        reason = reason,
+                        beforePkg = currentForegroundPkg,
+                        beforeActivity = currentForegroundActivity,
+                        beforeTreeHash = currentTreeHash,
+                        activeEpochId = newEpoch,
+                        isSecurityBarrier = true,
+                        detail = detail
+                    )
+                    _preYieldSnapshot.set(s)
+                    s to true
                 }
             }
         }
+        listener?.onYielded(snapAndSec.first, snapAndSec.second)
+        return true
     }
 }

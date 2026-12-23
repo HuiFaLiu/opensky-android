@@ -62,10 +62,10 @@ enum class RiskEffect(val wire: String, val priority: Int) {
 }
 
 enum class ApprovalMode(val wire: String, val labelZh: String, val descZh: String) {
-    FULL_AUTO("full_auto", "全自动（仅高危拦截）", "自动执行常规操作，仅支付/删除/系统指令需确认"),
-    NEVER("never", "从不询问", "完全免打扰，所有操作直接执行（请谨慎开启）"),
-    BALANCED("balanced", "平衡模式", "发送、提交、支付、删除等敏感操作需确认"),
-    STRICT("strict", "严格模式", "所有交互操作执行前均弹窗确认");
+    FULL_AUTO("full_auto", "仅高危", "仅支付/删除/系统指令需确认"),
+    NEVER("never", "关闭", "所有操作直接执行"),
+    BALANCED("balanced", "平衡", "发送、提交、支付、删除需确认"),
+    STRICT("strict", "严格", "所有交互操作前均确认");
 
     val displayName: String get() = labelZh
 
@@ -76,9 +76,9 @@ enum class ApprovalMode(val wire: String, val labelZh: String, val descZh: Strin
 }
 
 enum class VoiceReplyMode(val wire: String, val labelZh: String, val descZh: String) {
-    OFF("off", "静音（仅文字）", "默认不主动发声，仅在卡片显示文字回复"),
-    VOICE_INPUT_ONLY("voice_only", "仅语音提问时", "只有通过麦克风说话下达指令时才语音播报"),
-    ALWAYS("always", "始终播报", "文字和语音指令均语音播报回复");
+    OFF("off", "静音", "仅文字显示"),
+    VOICE_INPUT_ONLY("voice_only", "仅语音", "语音提问时播报"),
+    ALWAYS("always", "始终", "始终语音播报");
 
     val displayName: String get() = labelZh
 
@@ -174,6 +174,17 @@ enum class ProviderPreset(
 
 data class ZoomRegion(val x: Int, val y: Int, val w: Int, val h: Int)
 
+enum class BatchGuardPolicy(val wire: String) {
+    ABORT_ON_UI_CHANGE("abort_on_ui_change"),
+    ABORT_ON_PKG_CHANGE("abort_on_pkg_change"),
+    CONTINUE("continue");
+
+    companion object {
+        fun fromWire(value: String?): BatchGuardPolicy? =
+            entries.firstOrNull { it.wire.equals(value?.trim(), ignoreCase = true) }
+    }
+}
+
 data class ActionStep(
     val action: MobileAction,
     val x: Int? = null,
@@ -189,7 +200,9 @@ data class ActionStep(
     val submit: Boolean = false,
     val durationMs: Int? = null,
     val effect: RiskEffect = RiskEffect.NONE,
-    val reason: String? = null
+    val reason: String? = null,
+    val evidence: String? = null,
+    val abortPolicy: BatchGuardPolicy? = null
 )
 
 data class RiskAssessment(

@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -219,10 +220,13 @@ class AudioCaptureHub(
     private val sampleRateHz: Int = 16_000,
     private val zeroFrameWatchdogThreshold: Int = 120,
     private val onDemotedToMediaSafePersist: ((Boolean) -> Unit)? = null,
-    initialAecDemoted: Boolean = false
+    initialAecDemoted: Boolean = false,
+    private val ttsSpeakingProvider: (() -> Boolean)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val stateMutex = Mutex()
+    private val destroyed = AtomicBoolean(false)
+    private val vadReleased = AtomicBoolean(false)
     private val _pumpEpoch = AtomicLong(0L)
     private val _consumerEpoch = AtomicLong(0L)
     private val _ttsSpeaking = AtomicBoolean(false)
@@ -327,6 +331,7 @@ class AudioCaptureHub(
         listener: CaptureHubListener? = null
     ): Long {
         return stateMutex.withLock {
+            if (destroyed.get()) return@withLock _consumerEpoch.get()
             val newConsumerEpoch = _consumerEpoch.incrementAndGet()
             currentMode = target
             currentListener = listener
@@ -377,7 +382,14 @@ class AudioCaptureHub(
         }
     }
 
+    private fun releaseVadOnce() {
+        if (vadReleased.compareAndSet(false, true)) {
+            runCatching { vadEngine.release() }
+        }
+    }
+
     fun destroy() {
+        if (!destroyed.compareAndSet(false, true)) return
         _pumpEpoch.incrementAndGet()
         _consumerEpoch.incrementAndGet()
         currentMode = CaptureMode.IDLE_OFF
@@ -388,8 +400,16 @@ class AudioCaptureHub(
         activeRecorder = null
         job?.cancel()
         runCatching { rec?.stop() }
-        runCatching { rec?.stopAndRelease() }
-        vadEngine.release()
+        if (job != null && !job.isCompleted) {
+            job.invokeOnCompletion {
+                runCatching { rec?.stopAndRelease() }
+                releaseVadOnce()
+            }
+        } else {
+            runCatching { rec?.stopAndRelease() }
+            releaseVadOnce()
+        }
+        scope.cancel()
     }
 
     private suspend fun stopPumpLocked() {
@@ -427,6 +447,10 @@ class AudioCaptureHub(
     private fun startPumpLocked(myPumpEpoch: Long, profile: AudioRoutingProfile) {
         val frameSamples = vadEngine.frameSamples
         val rawRec = recorderFactory.open(profile, sampleRateHz, frameSamples) ?: return
+        if (destroyed.get()) {
+            runCatching { rawRec.stopAndRelease() }
+            return
+        }
         val rec = wrapSingleRelease(rawRec)
         activeRecorder = rec
         vadEngine.reset()
@@ -463,8 +487,10 @@ class AudioCaptureHub(
                             zeroStreak = 0
                             currentListener?.onWatchdogReopen(reopenAttempts, "read_error_or_zero_streak")
                             runCatching { currentRec.stopAndRelease() }
-                            val reopened = recorderFactory.open(profile, sampleRateHz, frameSamples)
-                            if (reopened == null || _pumpEpoch.get() != myPumpEpoch) {
+                            val reopened = recorderFactory.open(profile, sampleRateHz, frameSamples)?.let(::wrapSingleRelease)
+                            if (reopened == null) break
+                            if (_pumpEpoch.get() != myPumpEpoch) {
+                                runCatching { reopened.stopAndRelease() }
                                 break
                             }
                             activeRecorder = reopened
@@ -496,8 +522,10 @@ class AudioCaptureHub(
                                 zeroStreak = 0
                                 currentListener?.onWatchdogReopen(reopenAttempts, "120_zero_frames")
                                 runCatching { currentRec.stopAndRelease() }
-                                val reopened = recorderFactory.open(profile, sampleRateHz, frameSamples)
-                                if (reopened == null || _pumpEpoch.get() != myPumpEpoch) {
+                                val reopened = recorderFactory.open(profile, sampleRateHz, frameSamples)?.let(::wrapSingleRelease)
+                                if (reopened == null) break
+                                if (_pumpEpoch.get() != myPumpEpoch) {
+                                    runCatching { reopened.stopAndRelease() }
                                     break
                                 }
                                 activeRecorder = reopened
@@ -513,7 +541,7 @@ class AudioCaptureHub(
                         }
                     }
 
-                    val ttsNow = _ttsSpeaking.get()
+                    val ttsNow = ttsSpeakingProvider?.invoke() ?: _ttsSpeaking.get()
                     val vadDecision = vadEngine.processFrame(
                         pcm16 = buf,
                         sampleCount = read,

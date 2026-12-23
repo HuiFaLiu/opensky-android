@@ -80,6 +80,7 @@ class PrefixCacheSession(
     val currentPrefixTokens: Int
         get() = systemPromptTokens + semiStaticTokens + compactedSummaryTokens + entries.sumOf { it.tokens }
 
+    @Synchronized
     fun reset() {
         entries.clear()
         semiStaticGoal = ""
@@ -99,6 +100,7 @@ class PrefixCacheSession(
     }
 
     /** Segment 2: Semi-static Goal + CustomInstructions. Bumps [prefixEpoch] only if changed. */
+    @Synchronized
     fun setSemiStaticContext(goal: String, customInstructions: String = ""): Boolean {
         val g = goal.trim()
         val c = customInstructions.trim()
@@ -115,6 +117,7 @@ class PrefixCacheSession(
      * Records an outgoing turn request against the current append-only prefix.
      * Enforces [minCacheablePrefixTokens] (1024 tokens) so tiny prompts cannot spoof cache hits.
      */
+    @Synchronized
     fun accountOutgoingTurn(newTurnTokens: Int): PrefixCacheStepStats {
         val meetsFloor = currentPrefixTokens >= minCacheablePrefixTokens
         val cached = if (prefixCacheValid && meetsFloor) currentPrefixTokens else 0
@@ -135,6 +138,7 @@ class PrefixCacheSession(
     }
 
     /** Records real provider usage (`cached_tokens` / `cachedContentTokenCount`) from API responses. */
+    @Synchronized
     fun recordProviderUsage(usage: ProviderTokenUsage) {
         if (usage.promptTokens <= 0) return
         realProviderPromptTokens += usage.promptTokens.toLong()
@@ -146,6 +150,7 @@ class PrefixCacheSession(
      * Builds the full append-only conversation turns plus an ephemeral probe user message
      * (e.g., noop / screenshot-only observation) without mutating the committed prefix until [commitEphemeral].
      */
+    @Synchronized
     fun buildMessagesWithEphemeralUser(ephemeralUserText: String): List<ConversationTurn> {
         pendingEphemeralUser = ephemeralUserText.trim().take(240)
         val out = toConversationTurns().toMutableList()
@@ -156,6 +161,7 @@ class PrefixCacheSession(
     }
 
     /** Commits the pending ephemeral user probe with its assistant response into the append-only prefix. */
+    @Synchronized
     fun commitEphemeral(
         turnIndex: Int,
         assistantSummary: String,
@@ -179,6 +185,7 @@ class PrefixCacheSession(
      * Appends a synthetic `[INTERRUPTED_BY_USER]` assistant turn on mid-think barge-in or human takeover
      * so alternating `user -> assistant` structure stays valid and prefix KV-Cache survives without reset.
      */
+    @Synchronized
     fun appendInterruptedByUser(turnIndex: Int, reason: String, userProbeSummary: String = ""): Boolean {
         val userText = (pendingEphemeralUser ?: userProbeSummary).ifBlank { "Turn $turnIndex observation" }
         pendingEphemeralUser = null
@@ -197,6 +204,7 @@ class PrefixCacheSession(
      * Appends the completed turn into the shared prefix (strictly text-only) and performs idle
      * 85% -> 50% local rule-based compaction (0 extra LLM calls) if the prefix crosses high-water.
      */
+    @Synchronized
     fun appendCompletedTurn(
         turnIndex: Int,
         userSummary: String,
@@ -226,6 +234,7 @@ class PrefixCacheSession(
      * Exports ALL committed append-only conversation turns (ZERO sliding-window truncation!)
      * so cloud providers hit implicit prefix KV-Cache across turns until 85%->50% compaction fires.
      */
+    @Synchronized
     fun toConversationTurns(): List<ConversationTurn> {
         val out = mutableListOf<ConversationTurn>()
         if (semiStaticGoal.isNotBlank() || semiStaticInstructions.isNotBlank()) {

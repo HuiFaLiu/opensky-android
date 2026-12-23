@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -44,7 +45,9 @@ class ControlAnchorLayer(
     private var currentThumbYRatio = 0.65f
     private var pulseAnim: ObjectAnimator? = null
 
-    private val islandDot = View(context)
+    private val islandDotDrawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    private var lastIslandDotColor: Int? = null
+    private val islandDot = View(context).apply { background = islandDotDrawable }
     private val islandText = TextView(context).apply {
         setTextColor(Color.WHITE)
         textSize = 12.5f
@@ -104,20 +107,28 @@ class ControlAnchorLayer(
 
     private val thumbPrimaryBtn = TextView(context).apply {
         text = "🎙"
+        contentDescription = "语音输入"
         setTextColor(Color.WHITE)
         textSize = 15f
         gravity = Gravity.CENTER
-        setOnClickListener { onThumbPrimaryTap() }
+        setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            onThumbPrimaryTap()
+        }
     }
     private val thumbDivider = View(context).apply {
         setBackgroundColor(0x2EFFFFFF)
     }
     private val thumbSecondaryBtn = TextView(context).apply {
         text = "⌨"
+        contentDescription = "文本输入"
         setTextColor(0xFFD3E3FA.toInt())
         textSize = 14f
         gravity = Gravity.CENTER
-        setOnClickListener { onThumbSecondaryTap() }
+        setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            onThumbSecondaryTap()
+        }
     }
 
     private var dragStartRawY = 0f
@@ -198,6 +209,12 @@ class ControlAnchorLayer(
         thumbSide: String = "RIGHT",
         thumbYRatio: Float = 0.65f
     ) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                attachOrUpdate(snapshot, topInsetPx, offsetXPx, offsetYPx, thumbSide, thumbYRatio)
+            }
+            return
+        }
         lastThumbSide = thumbSide
         if (!draggingThumb) currentThumbYRatio = thumbYRatio
 
@@ -208,9 +225,9 @@ class ControlAnchorLayer(
             OverlayMode.HUMAN_YIELDED -> OpenskyTokens.INT_OK to 0x994FE0B0.toInt()
             OverlayMode.IDLE -> OpenskyTokens.INT_SKY to 0x5566D7FF
         }
-        islandDot.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(dotColor)
+        if (lastIslandDotColor != dotColor) {
+            lastIslandDotColor = dotColor
+            islandDotDrawable.setColor(dotColor)
         }
         (islandRoot.background as? GradientDrawable)?.setStroke((1 * dp).toInt().coerceAtLeast(1), strokeColor)
         (thumbRoot.background as? GradientDrawable)?.setStroke((1 * dp).toInt().coerceAtLeast(1), strokeColor)
@@ -314,6 +331,10 @@ class ControlAnchorLayer(
     }
 
     fun removeAll() {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { removeAll() }
+            return
+        }
         pulseAnim?.cancel()
         pulseAnim = null
         host.removeLayer(OverlayWindowHost.Layer.L2A_ISLAND)

@@ -65,6 +65,7 @@ class GeminiLiveClient(
     @Volatile private var videoJob: Job? = null
     @Volatile private var playbackJob: Job? = null
     @Volatile private var toolJob: Job? = null
+    @Volatile private var toolQueue = Channel<Pair<WebSocket, JSONArray>>(Channel.UNLIMITED)
     @Volatile private var reconnectJob: Job? = null
     @Volatile private var audioQueue: Channel<Pair<Long, ByteArray>>? = null
     private val playbackEpoch = AtomicLong(0L)
@@ -75,13 +76,13 @@ class GeminiLiveClient(
     fun isActive(): Boolean = active.get()
 
     fun start(captureFrame: suspend () -> ScreenshotResult?) {
-        if (active.get()) return
+        if (!active.compareAndSet(false, true)) return
         val key = prefs.apiKey.trim()
         if (key.isEmpty()) {
+            active.set(false)
             onStateChange(false, "请先配置 Google Gemini API Key (AIza...)")
             return
         }
-        active.set(true)
         reconnectAttempts = 0
         openSocket(key, captureFrame, isReconnect = false)
     }
@@ -135,6 +136,9 @@ class GeminiLiveClient(
             return
         }
         reconnectAttempts++
+        if (reconnectAttempts > 1) {
+            resumeHandle = null
+        }
         val waitMs = computeReconnectDelayMs(reconnectAttempts)
         onStateChange(true, "连接波动，${waitMs / 1000.0}s 后自动重连（$reconnectAttempts/$maxReconnectAttempts）...")
         reconnectJob?.cancel()
@@ -156,6 +160,10 @@ class GeminiLiveClient(
         videoJob?.cancel()
         playbackJob?.cancel()
         toolJob?.cancel()
+        val oldQueue = toolQueue
+        toolQueue = Channel(Channel.UNLIMITED)
+        while (oldQueue.tryReceive().isSuccess) { /* drop stale calls from dead WebSocket */ }
+        oldQueue.close()
         micJob = null
         videoJob = null
         playbackJob = null
@@ -174,6 +182,7 @@ class GeminiLiveClient(
         if (!active.getAndSet(false)) return
         reconnectJob?.cancel()
         reconnectJob = null
+        resumeHandle = null
         tearDownMediaLoops()
         runCatching { webSocket?.close(1000, "user_stop") }
         webSocket = null
@@ -205,7 +214,9 @@ class GeminiLiveClient(
 
         msg.optJSONObject("sessionResumptionUpdate")?.let { upd ->
             val h = upd.optString("newHandle", "")
-            if (h.isNotEmpty()) resumeHandle = h
+            val resumable = upd.optBoolean("resumable", true)
+            if (h.isNotEmpty() && resumable) resumeHandle = h
+            else if (!resumable) resumeHandle = null
         }
 
         val serverContent = msg.optJSONObject("serverContent")
@@ -242,8 +253,15 @@ class GeminiLiveClient(
         val toolCall = msg.optJSONObject("toolCall")
         if (toolCall != null) {
             val calls = toolCall.optJSONArray("functionCalls") ?: return
-            toolJob?.cancel()
-            toolJob = scope.launch {
+            ensureToolWorkerStarted()
+            toolQueue.trySend(ws to calls)
+        }
+    }
+
+    private fun ensureToolWorkerStarted() {
+        if (toolJob?.isActive == true) return
+        toolJob = scope.launch {
+            for ((ws, calls) in toolQueue) {
                 for (i in 0 until calls.length()) {
                     if (!isActive || !active.get() || ws !== this@GeminiLiveClient.webSocket) break
                     val call = calls.optJSONObject(i) ?: continue
@@ -417,15 +435,18 @@ class GeminiLiveClient(
             return (1200L shl (clamped - 1)).coerceAtMost(8000L)
         }
 
-        fun buildEndpointUrl(@Suppress("UNUSED_PARAMETER") apiKey: String = ""): String =
-            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        fun buildEndpointUrl(apiKey: String = ""): String {
+            val base = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+            val trimmed = apiKey.trim()
+            return if (trimmed.isNotEmpty()) "$base?key=$trimmed" else base
+        }
 
         fun buildSetupJson(model: String, preferences: String = "", resumeHandle: String? = null): JSONObject {
             val systemText = buildString {
                 append("You are Opensky on Android. You receive a live phone screen view. ")
                 append("Wait for a spoken or typed request. Never act on a screen change alone. ")
                 append("Call mobile_action immediately without narration. Wait for its result and the new screen before the next batch. ")
-                append("Coordinates use 0..1000 normalized screen space. Prefer click_control or click_number when visible, open_app to launch apps, type with submit=true for search boxes. ")
+                append("Coordinates use 0..1000 normalized screen space. Prefer click_control or click_number when visible, open_app to launch apps, type with submit=false for search boxes then tap the search/enter button. ")
                 append("After success reply with one short sentence in the user's language.")
                 if (preferences.isNotBlank()) append("\nUser preferences: ").append(preferences)
             }
@@ -521,17 +542,20 @@ class GeminiLiveClient(
                 .put("name", name)
                 .put("response", JSONObject().put("result", summary))
             if (finished) {
+                resp.put("scheduling", "WHEN_IDLE")
+            } else {
                 resp.put("scheduling", "SILENT")
-            } else if (!jpegBase64.isNullOrBlank()) {
-                resp.put(
-                    "parts",
-                    JSONArray().put(
-                        JSONObject().put(
-                            "inlineData",
-                            JSONObject().put("mimeType", "image/jpeg").put("data", jpegBase64)
+                if (!jpegBase64.isNullOrBlank()) {
+                    resp.put(
+                        "parts",
+                        JSONArray().put(
+                            JSONObject().put(
+                                "inlineData",
+                                JSONObject().put("mimeType", "image/jpeg").put("data", jpegBase64)
+                            )
                         )
                     )
-                )
+                }
             }
             return JSONObject().put(
                 "toolResponse",
@@ -539,28 +563,44 @@ class GeminiLiveClient(
             )
         }
 
+        private fun parseIntOrNull(value: Any?): Int? = when (value) {
+            null, JSONObject.NULL, is Boolean -> null
+            is Number -> value.toDouble().takeIf { it.isFinite() }?.toInt()
+            is String -> value.trim().toDoubleOrNull()?.takeIf { it.isFinite() }?.toInt()
+            else -> null
+        }
+
+        private fun JSONObject.optIntOrNull(key: String): Int? =
+            if (has(key) && !isNull(key)) parseIntOrNull(opt(key)) else null
+
+        private fun JSONObject.optCoordOrNull(key: String): Int? =
+            optIntOrNull(key)?.takeIf { it in 0..1000 }
+
+        private fun JSONArray.optCoordOrNull(index: Int): Int? =
+            if (index in 0 until length() && !isNull(index)) parseIntOrNull(opt(index))?.takeIf { it in 0..1000 } else null
+
         fun parseStepsArray(arr: JSONArray?): List<ActionStep> {
             if (arr == null) return emptyList()
             val out = mutableListOf<ActionStep>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val rawAct = obj.optString("action", "").trim().lowercase()
-                val num = if (obj.has("number") && !obj.isNull("number")) obj.optInt("number") else null
+                val num = obj.optIntOrNull("number")
                 val txt = obj.optString("text", "").takeIf { it.isNotEmpty() }
 
                 // Tolerate array coordinates emitted by MiniCPM-V / Qwen-VL (e.g. x: [500, 105] or coordinate: [500, 105])
-                var px: Int? = null
-                var py: Int? = null
+                val px: Int?
+                val py: Int?
                 val coordArr = obj.optJSONArray("x")
                     ?: obj.optJSONArray("coordinate")
                     ?: obj.optJSONArray("coordinates")
                     ?: obj.optJSONArray("point")
                 if (coordArr != null && coordArr.length() >= 2) {
-                    px = coordArr.optInt(0)
-                    py = coordArr.optInt(1)
+                    px = coordArr.optCoordOrNull(0)
+                    py = coordArr.optCoordOrNull(1)
                 } else {
-                    if (obj.has("x") && !obj.isNull("x")) px = obj.optInt("x")
-                    if (obj.has("y") && !obj.isNull("y")) py = obj.optInt("y")
+                    px = obj.optCoordOrNull("x")
+                    py = obj.optCoordOrNull("y")
                 }
 
                 // Resolve action aliases and coerce tap(number=N) -> click_number(number=N) (Qwen4 quirk)
@@ -591,18 +631,20 @@ class GeminiLiveClient(
                         action = action,
                         x = px,
                         y = py,
-                        x2 = if (obj.has("x2") && !obj.isNull("x2")) obj.optInt("x2") else null,
-                        y2 = if (obj.has("y2") && !obj.isNull("y2")) obj.optInt("y2") else null,
-                        w = if (obj.has("w") && !obj.isNull("w")) obj.optInt("w") else null,
-                        h = if (obj.has("h") && !obj.isNull("h")) obj.optInt("h") else null,
-                        dy = if (obj.has("dy") && !obj.isNull("dy")) obj.optInt("dy") else null,
+                        x2 = obj.optIntOrNull("x2")?.takeIf { it in 0..1000 },
+                        y2 = obj.optIntOrNull("y2")?.takeIf { it in 0..1000 },
+                        w = obj.optIntOrNull("w")?.takeIf { it in 0..1000 },
+                        h = obj.optIntOrNull("h")?.takeIf { it in 0..1000 },
+                        dy = obj.optIntOrNull("dy"),
                         text = resolvedText,
                         number = num,
                         submit = obj.optBoolean("submit", false),
-                        durationMs = if (obj.has("durationMs") && !obj.isNull("durationMs")) obj.optInt("durationMs") else null,
+                        durationMs = obj.optIntOrNull("durationMs") ?: obj.optIntOrNull("duration_ms"),
                         effect = RiskEffect.fromWire(obj.optString("effect", "none")),
                         reason = obj.optString("reason", "").takeIf { it.isNotEmpty() },
-                        options = parsedOptions
+                        evidence = obj.optString("evidence", "").trim().takeIf { it.isNotEmpty() },
+                        options = parsedOptions,
+                        abortPolicy = app.opensky.core.BatchGuardPolicy.fromWire(obj.optString("abort_policy", ""))
                     )
                 )
             }

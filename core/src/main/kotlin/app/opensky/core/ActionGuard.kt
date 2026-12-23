@@ -41,6 +41,9 @@ data class StateKey(
         val pkgCompatible = packageName == other.packageName ||
             (packageName.isBlank() && other.packageName.isBlank())
         if (!pkgCompatible) return false
+        if (frameHash != 0L && other.frameHash != 0L && frameHash != other.frameHash) {
+            return false
+        }
         if (uiFingerprint != 0L && other.uiFingerprint != 0L) {
             return uiFingerprint == other.uiFingerprint
         }
@@ -87,7 +90,7 @@ class ActionGuard {
                 MobileAction.CLICK_NUMBER -> "num:${s.number}"
                 MobileAction.CLICK_CONTROL -> "ctrl:${s.text?.lowercase()?.trim()}"
                 MobileAction.OPEN_APP -> "app:${s.text?.lowercase()?.trim()}"
-                MobileAction.TYPE -> "type:${s.text?.take(24)}"
+                MobileAction.TYPE -> "type:${s.text?.trim()?.take(24)}"
                 MobileAction.SCROLL -> "scroll:${if ((s.dy ?: 0) >= 0) "down" else "up"}"
                 MobileAction.SWIPE -> "swipe:${(s.x ?: 0) / 80},${(s.y ?: 0) / 80}->${(s.x2 ?: 0) / 80},${(s.y2 ?: 0) / 80}"
                 else -> "${s.action.wire}:${s.text.orEmpty()}"
@@ -105,10 +108,12 @@ class ActionGuard {
         isLauncherAfter: Boolean = false
     ): GuardVerdict {
         val sig = signatureOf(steps)
-        val hashUnchanged = (beforeHash != 0L && beforeHash == afterHash)
+        val hasBothHashes = beforeHash != 0L && afterHash != 0L
+        val hashUnchanged = hasBothHashes && beforeHash == afterHash
+        val hashChanged = hasBothHashes && beforeHash != afterHash
         val uiUnchanged = (beforeUiFp != 0L && beforeUiFp == afterUiFp)
-        // Check UI fingerprint independently too so blinking cursors/ads don't defeat loop detection!
-        val screenUnchanged = hashUnchanged || uiUnchanged
+        // Let a real visual frame change override a stale container UI fingerprint on WebView/Canvas.
+        val screenUnchanged = hashUnchanged || (uiUnchanged && !hashChanged)
 
         recentSignatures.addLast(sig)
         while (recentSignatures.size > 8) recentSignatures.removeFirst()
@@ -138,7 +143,7 @@ class ActionGuard {
 
         // 1. Unexpected app exit back to launcher (crash or inadvertent Back-out)
         val intentionalHomeOrSwitch = steps.any {
-            (it.action == MobileAction.SYSTEM_ACTION && it.text.orEmpty().lowercase() in setOf("home", "recents")) ||
+            (it.action == MobileAction.SYSTEM_ACTION && it.text.orEmpty().trim().lowercase() in setOf("home", "recents")) ||
                 it.action == MobileAction.OPEN_APP ||
                 it.action == MobileAction.ASK_USER
         }
@@ -202,7 +207,7 @@ class ActionGuard {
                 message = "WARNING: Your previous action ($sig) had NO visible effect on the screen. Do NOT repeat the same action. Try a different control, scroll, zoom, or go back."
             )
             screenUnchanged && steps.any {
-                it.action in setOf(MobileAction.TAP, MobileAction.CLICK_NUMBER, MobileAction.CLICK_CONTROL)
+                it.action in setOf(MobileAction.TAP, MobileAction.CLICK_NUMBER, MobileAction.CLICK_CONTROL, MobileAction.TYPE)
             } -> GuardVerdict(
                 kind = GuardKind.CLICK_NO_EFFECT,
                 severity = GuardSeverity.HINT,
