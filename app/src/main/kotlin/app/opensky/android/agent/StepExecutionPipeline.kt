@@ -46,9 +46,9 @@ class StepExecutionPipeline(
     private var lastScreenshotAtMs: Long = 0L
 
     companion object {
-        internal const val MIN_WAIT_MS = 250L
-        internal const val MAX_WAIT_MS = 1_200L
-        internal const val DEFAULT_WAIT_MS = 600L
+        internal const val MIN_WAIT_MS = 200L
+        internal const val MAX_WAIT_MS = 650L
+        internal const val DEFAULT_WAIT_MS = 350L
 
         internal fun clampWaitDurationMs(durationMs: Int?): Long =
             (durationMs?.toLong() ?: DEFAULT_WAIT_MS).coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)

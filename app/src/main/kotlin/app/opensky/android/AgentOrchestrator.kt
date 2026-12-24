@@ -12,6 +12,7 @@ import app.opensky.android.backend.ShizukuActionBackend
 import app.opensky.android.memory.MemoryStore
 import app.opensky.core.ActionJournal
 import app.opensky.core.ActionStep
+import app.opensky.core.ActionValidator
 import app.opensky.core.ArbiterState
 import app.opensky.core.BargeInController
 import app.opensky.core.ActionLeaseKind
@@ -1524,6 +1525,27 @@ class AgentOrchestrator(
                         break
                     }
 
+                    // v5.5.0: Skip redundant WAIT immediately after SWIPE/SCROLL (StepExecutionPipeline already settled it)
+                    if (ActionValidator.shouldSkipRedundantWait(prevStep?.action, effectiveStep)) {
+                        val skipMsg = "[跳过冗余等待] ${prevStep?.action?.name} 后无需额外 WAIT"
+                        executedSummaries.add(skipMsg)
+                        stepHistory.add(skipMsg)
+                        continue
+                    }
+
+                    // v5.5.0: Guard blank CLICK_NUMBER / SYSTEM_ACTION without poisoning lastTurnFailed
+                    if (effectiveStep.action == MobileAction.CLICK_NUMBER || effectiveStep.action == MobileAction.SYSTEM_ACTION) {
+                        val validationError = ActionValidator.validate(effectiveStep)
+                        if (validationError != null) {
+                            val hint = "INVALID_STEP: 动作参数缺失，请重新指定有效控件编号或动作名。"
+                            lastGuardHint = hint
+                            val skipMsg = "[跳过无效动作] ${effectiveStep.action.name}: $validationError"
+                            executedSummaries.add(skipMsg)
+                            stepHistory.add(skipMsg)
+                            continue
+                        }
+                    }
+
                     val isLastInBatch = (stepIdx == plan.steps.lastIndex)
                     val batchBadge = if (plan.steps.size > 1) stepIdx + 1 else null
                     val activeControlsForStep = if (effectiveStep.action == MobileAction.CLICK_NUMBER) obs.controls else liveControls
@@ -1619,7 +1641,11 @@ class AgentOrchestrator(
                                 append(resolvedControlName)
                             }
                             val matched = when (verb) {
-                                "点赞" -> (haystack.contains("点赞") || haystack.contains("喜欢") || haystack.contains("赞")) &&
+                                "点赞" -> (haystack.contains("点赞") || haystack.contains("喜欢") || haystack.contains("未点赞")) &&
+                                    !haystack.contains("评论") &&
+                                    !haystack.contains("转发") &&
+                                    !haystack.contains("收藏") &&
+                                    !haystack.contains("分享") &&
                                     !haystack.contains("已点赞") &&
                                     !haystack.contains("取消点赞") &&
                                     !haystack.contains("取消赞")

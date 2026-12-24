@@ -206,7 +206,27 @@ class ActionGuard {
             consecutiveFailedEnterTurns = 0
         }
 
-        // 1. Unexpected app exit back to launcher (crash or inadvertent Back-out)
+        // 1. Unexpected app exit back to launcher (crash, inadvertent Back-out, or home press without app switch)
+        val calledHome = steps.any {
+            it.action == MobileAction.SYSTEM_ACTION && it.text.orEmpty().trim().lowercase() == "home"
+        }
+        val hasAppSwitchOrAsk = steps.any {
+            it.action == MobileAction.OPEN_APP || it.action == MobileAction.ASK_USER
+        }
+        if (isLauncherAfter &&
+            beforePkg.isNotBlank() &&
+            afterPkg.isNotBlank() &&
+            beforePkg != afterPkg &&
+            calledHome &&
+            !hasAppSwitchOrAsk &&
+            recentSignatures.size >= 2
+        ) {
+            return GuardVerdict(
+                kind = GuardKind.UNEXPECTED_APP_EXIT,
+                severity = GuardSeverity.WARNING,
+                message = "UNEXPECTED_APP_EXIT: system_action(\"home\") exited $beforePkg to the launcher ($afterPkg). To navigate back or return to the main feed within the same app, use system_action(\"back\") or tap the \"首页\" tab instead of pressing \"home\"."
+            )
+        }
         val intentionalHomeOrSwitch = steps.any {
             (it.action == MobileAction.SYSTEM_ACTION && it.text.orEmpty().trim().lowercase() in setOf("home", "recents")) ||
                 it.action == MobileAction.OPEN_APP ||
@@ -261,7 +281,7 @@ class ActionGuard {
             return GuardVerdict(
                 kind = GuardKind.STAGNANT_LOOP,
                 severity = severity,
-                message = "ENTER/SUBMIT FAILED: system_action(\"enter\") did not submit on this app. Do NOT call system_action(\"enter\") again! Directly TAP or CLICK_NUMBER the visible '搜索'/'发送' button in the top-right or bottom-right."
+                message = "ENTER/SUBMIT FAILED: system_action(\"enter\") did not submit on this app. Do NOT emit blank system_action() or repeat enter. Do NOT call system_action(\"enter\") again! Directly TAP or CLICK_NUMBER the visible '搜索'/'发送' button in the top-right or bottom-right."
             )
         }
 

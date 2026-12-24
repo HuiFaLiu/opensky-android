@@ -248,12 +248,17 @@ object ActionValidator {
                 "Pinch scale must be positive"
             else -> null
         }
+        MobileAction.SYSTEM_ACTION ->
+            if (step.text.isNullOrBlank()) "Missing system action name" else null
         MobileAction.TYPE, MobileAction.OPEN_APP, MobileAction.CLICK_CONTROL, MobileAction.POINT_CONTROL, MobileAction.LABEL, MobileAction.ASK_USER ->
             if (step.text.isNullOrBlank()) "Missing text argument" else null
         MobileAction.CLICK_NUMBER ->
             if (step.number !in 1..ControlNormalizer.MAX_HINTS_CEILING) "Number must be 1..${ControlNormalizer.MAX_HINTS_CEILING}" else null
         else -> null
     }
+
+    fun shouldSkipRedundantWait(prevAction: MobileAction?, step: ActionStep): Boolean =
+        step.action == MobileAction.WAIT && prevAction in setOf(MobileAction.SWIPE, MobileAction.SCROLL)
 }
 
 /**

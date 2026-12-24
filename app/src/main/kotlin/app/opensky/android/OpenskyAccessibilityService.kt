@@ -136,6 +136,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
             val p = pkg?.trim()?.lowercase().orEmpty()
             if (p.isEmpty()) return false
             return p == "com.android.systemui" ||
+                p == "com.miui.screenrecorder" ||
                 p.startsWith("miui.systemui") ||
                 p.startsWith("com.miui.systemui") ||
                 p.startsWith("com.xiaomi.xmsf") ||
@@ -144,6 +145,13 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 p.startsWith("com.iflytek.inputmethod") ||
                 p.startsWith("com.google.android.inputmethod") ||
                 p.startsWith("com.tencent.wetype")
+        }
+
+        internal fun isAppLaunchConfirmDialogText(text: String): Boolean {
+            val t = text.trim()
+            if (t.isEmpty()) return false
+            return (t.contains("想打开") && t.contains("是否允许")) ||
+                t.contains("是否允许打开")
         }
 
     }

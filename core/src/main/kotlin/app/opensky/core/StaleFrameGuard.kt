@@ -33,7 +33,9 @@ object StaleFrameGuard {
 
     private val TRANSIENT_EXACT_PACKAGES = setOf(
         "com.android.systemui",
-        "com.xiaomi.xmsf"
+        "com.xiaomi.xmsf",
+        "com.miui.screenrecorder",
+        "com.miui.securitycenter"
     )
 
     private val TRANSIENT_PREFIX_PACKAGES = listOf(
