@@ -429,6 +429,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         visiblePageText: String = "",
         softKeyboardVisible: Boolean = false,
         profile: PerceptionProfile = PerceptionProfile.FAST,
+        forceActionRecovery: Boolean = false,
         onStreamText: ((String) -> Unit)? = null,
         onStepPreview: ((ActionStep) -> Unit)? = null
     ): AiPlanResult = withContext(Dispatchers.IO) {
@@ -486,10 +487,11 @@ class VisionAiClient(private val prefs: PrefsStore) {
             recalledMemoryTail = recalledMemoryTail,
             visiblePageText = visiblePageText,
             softKeyboardVisible = softKeyboardVisible,
-            hasScreenshot = !screenshotBase64.isNullOrBlank()
+            hasScreenshot = !screenshotBase64.isNullOrBlank(),
+            forceActionRecovery = forceActionRecovery
         )
 
-        val adaptiveThink = profile.enableThinking
+        val adaptiveThink = !forceActionRecovery && profile.enableThinking
         if (isGeminiNative(key, baseUrl)) {
             callGeminiNative(
                 key = key,
@@ -499,6 +501,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 conversationHistory = conversationHistory,
                 adaptiveThink = adaptiveThink,
                 profile = profile,
+                forceActionRecovery = forceActionRecovery,
                 onStreamText = onStreamText,
                 onStepPreview = onStepPreview
             )
@@ -512,6 +515,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 conversationHistory = conversationHistory,
                 adaptiveThink = adaptiveThink,
                 profile = profile,
+                forceActionRecovery = forceActionRecovery,
                 onStreamText = onStreamText,
                 onStepPreview = onStepPreview
             )
@@ -545,7 +549,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         recalledMemoryTail: String = "",
         visiblePageText: String = "",
         softKeyboardVisible: Boolean = false,
-        hasScreenshot: Boolean = true
+        hasScreenshot: Boolean = true,
+        forceActionRecovery: Boolean = false
     ): String = buildString {
         append("Goal: ").append(userGoal).append(" [T").append(turnIndex).append("/").append(maxTurns).append("]\n")
         if (foregroundPackage.isNotBlank()) append("Pkg: ").append(foregroundPackage).append("\n")
@@ -579,6 +584,9 @@ class VisionAiClient(private val prefs: PrefsStore) {
         if (!safeTail.isNullOrBlank()) {
             append("\n").append(safeTail)
         }
+        if (forceActionRecovery) {
+            append("\n[EMPTY_PLAN_RECOVERY: Previous turn returned 0 actions. Emit exactly 1 concrete UI action now (click_number / tap / type / swipe / system_action / done).]")
+        }
     }
 
     internal fun buildOpenAiPayload(
@@ -590,7 +598,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         conversationHistory: List<ConversationTurn>,
         stream: Boolean,
         adaptiveThink: Boolean = false,
-        profile: PerceptionProfile = PerceptionProfile.FAST
+        profile: PerceptionProfile = PerceptionProfile.FAST,
+        forceActionRecovery: Boolean = false
     ): JSONObject {
         val cacheKey = "${baseUrl.trimEnd('/')}|$model"
         val useVendorExt = isDashScopeOrQwen(baseUrl, model) && cacheKey !in strippedParamModels
@@ -626,8 +635,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         }
         messages.put(JSONObject().put("role", "user").put("content", userContent))
 
-        val allowThink = adaptiveThink || profile.enableThinking
-        val thinkingDisabled = !useVendorExt || (prefs.fastNoThinking && !allowThink)
+        val allowThink = !forceActionRecovery && (adaptiveThink || profile.enableThinking)
+        val thinkingDisabled = !useVendorExt || forceActionRecovery || (prefs.fastNoThinking && !allowThink)
         // DashScope Qwen3.x officially supports named object tool_choice ONLY when enable_thinking=false;
         // forcing mobile_action eliminates text-only steps=0 turns (e.g. T3/T5/T6 on qwen3.8-flash).
         val useNamedToolChoice = thinkingDisabled && "$cacheKey|named_tool_choice" !in strippedParamModels
@@ -641,7 +650,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
 
         val payload = JSONObject()
             .put("model", model)
-            .put("temperature", 0.1)
+            .put("temperature", if (forceActionRecovery) 0.25 else 0.1)
             .put("max_tokens", maxTokensCap)
             .put("stream", stream)
             .put("messages", messages)
@@ -652,7 +661,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         }
 
         if (useVendorExt) {
-            if (prefs.fastNoThinking && !allowThink) {
+            if (forceActionRecovery || (prefs.fastNoThinking && !allowThink)) {
                 payload.put("enable_thinking", false)
             }
             payload.put("vl_high_resolution_images", highRes)
@@ -670,6 +679,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         conversationHistory: List<ConversationTurn>,
         adaptiveThink: Boolean = false,
         profile: PerceptionProfile = PerceptionProfile.FAST,
+        forceActionRecovery: Boolean = false,
         onStreamText: ((String) -> Unit)?,
         onStepPreview: ((ActionStep) -> Unit)? = null
     ): AiPlanResult {
@@ -684,7 +694,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
             conversationHistory = conversationHistory,
             stream = true,
             adaptiveThink = adaptiveThink,
-            profile = profile
+            profile = profile,
+            forceActionRecovery = forceActionRecovery
         )
 
         val reqBuilder = Request.Builder()
@@ -817,6 +828,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         conversationHistory: List<ConversationTurn>,
         adaptiveThink: Boolean = false,
         profile: PerceptionProfile = PerceptionProfile.FAST,
+        forceActionRecovery: Boolean = false,
         onStreamText: ((String) -> Unit)? = null,
         onStepPreview: ((ActionStep) -> Unit)? = null
     ): AiPlanResult {
@@ -847,16 +859,16 @@ class VisionAiClient(private val prefs: PrefsStore) {
         }
         contents.put(JSONObject().put("role", "user").put("parts", parts))
 
-        val thinkBudget = if (adaptiveThink) maxOf(512, profile.geminiThinkingBudget) else profile.geminiThinkingBudget
+        val thinkBudget = if (forceActionRecovery) 0 else if (adaptiveThink) maxOf(512, profile.geminiThinkingBudget) else profile.geminiThinkingBudget
         val geminiMaxTokens = when {
             adaptiveThink || profile.tier == PerceptionTier.RECOVERY -> 2048 + thinkBudget
             profile == PerceptionProfile.DETAILED -> 1280
             else -> 1024
         }
         val genCfg = JSONObject()
-            .put("temperature", 0.1)
+            .put("temperature", if (forceActionRecovery) 0.25 else 0.1)
             .put("maxOutputTokens", geminiMaxTokens)
-        if (prefs.fastNoThinking) {
+        if (forceActionRecovery || prefs.fastNoThinking) {
             genCfg.put("thinkingConfig", JSONObject().put("thinkingBudget", thinkBudget))
         }
 
@@ -1232,7 +1244,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                                 val extractor = stepExtractors.getOrPut(slot) { app.opensky.core.StreamingStepExtractor() }
                                 for (stepJson in extractor.feedDelta(frag)) {
                                     val so = runCatching { JSONObject(stepJson) }.getOrNull() ?: continue
-                                    val previewStep = GeminiLiveClient.parseStepsArray(JSONArray().put(so)).firstOrNull() ?: continue
+                                    val previewStep = parseStepsArrayWithAliases(JSONArray().put(so)).firstOrNull() ?: continue
                                     if (resolvedName == null || isMobileActionToolName(resolvedName)) {
                                         streamGuard.onChunk(previewOffset++, previewStep, attemptId)
                                     }
@@ -1306,11 +1318,64 @@ class VisionAiClient(private val prefs: PrefsStore) {
             return norm.isEmpty() || norm == "mobile_action"
         }
 
+        private val SYSTEM_ACTION_TEXT_ALIASES = listOf(
+            "name", "action_name", "command", "key", "target", "text", "action"
+        )
+
+        internal fun normalizeSystemActionName(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            return when (trimmed.lowercase()) {
+                "press_back", "go_back", "back_key", "key_back" -> "back"
+                "press_home", "go_home", "home_key", "key_home" -> "home"
+                "press_enter", "key_enter", "ime_enter", "enter_key" -> "enter"
+                else -> trimmed
+            }
+        }
+
+        private fun extractSystemActionText(obj: JSONObject): String? {
+            for (k in SYSTEM_ACTION_TEXT_ALIASES) {
+                if (!obj.has(k) || obj.isNull(k)) continue
+                val v = obj.optString(k, "").trim()
+                if (v.isEmpty()) continue
+                if (k == "action" && v.equals("system_action", ignoreCase = true)) continue
+                return normalizeSystemActionName(v)
+            }
+            return null
+        }
+
+        internal fun parseStepsArrayWithAliases(arr: JSONArray): List<ActionStep> {
+            val parsed = GeminiLiveClient.parseStepsArray(arr)
+            if (parsed.none { it.action == MobileAction.SYSTEM_ACTION }) return parsed
+            val srcObjects = mutableListOf<JSONObject>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (GeminiLiveClient.parseStepsArray(JSONArray().put(obj)).isNotEmpty()) {
+                    srcObjects.add(obj)
+                }
+            }
+            return parsed.mapIndexed { idx, step ->
+                if (step.action == MobileAction.SYSTEM_ACTION) {
+                    val src = srcObjects.getOrNull(idx)
+                    val aliasText = src?.let { extractSystemActionText(it) }.orEmpty()
+                    val currentNorm = normalizeSystemActionName(step.text.orEmpty())
+                    val resolved = when {
+                        aliasText.isNotEmpty() -> aliasText
+                        currentNorm.isNotEmpty() && !currentNorm.equals("system_action", ignoreCase = true) -> currentNorm
+                        else -> ""
+                    }
+                    step.copy(text = resolved.ifBlank { null })
+                } else {
+                    step
+                }
+            }
+        }
+
         internal fun parseStepsFromArgs(args: JSONObject): List<ActionStep> {
             val arr = args.optJSONArray("steps")
-            if (arr != null) return GeminiLiveClient.parseStepsArray(arr)
+            if (arr != null) return parseStepsArrayWithAliases(arr)
             if (args.has("action")) {
-                return GeminiLiveClient.parseStepsArray(JSONArray().put(args))
+                return parseStepsArrayWithAliases(JSONArray().put(args))
             }
             return emptyList()
         }

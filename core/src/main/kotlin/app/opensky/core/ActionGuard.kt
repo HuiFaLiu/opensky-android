@@ -77,6 +77,8 @@ class ActionGuard {
     private var lastSignature: String = ""
     private var repeatCount: Int = 0
     private var consecutiveStagnantTurns: Int = 0
+    private var lastTypedPkg: String = ""
+    private var lastTypedTextNormalized: String = ""
     private var consecutiveSamePkgTypes: Int = 0
     private val recentSignatures = ArrayDeque<String>()
     private val recentStates = ArrayDeque<StateKey>()
@@ -88,6 +90,8 @@ class ActionGuard {
         lastSignature = ""
         repeatCount = 0
         consecutiveStagnantTurns = 0
+        lastTypedPkg = ""
+        lastTypedTextNormalized = ""
         consecutiveSamePkgTypes = 0
         recentSignatures.clear()
         recentStates.clear()
@@ -151,12 +155,42 @@ class ActionGuard {
             repeatCount = 1
         }
 
-        val hasTypeStep = steps.any { it.action == MobileAction.TYPE }
+        val lastTypeStep = steps.lastOrNull { it.action == MobileAction.TYPE }
         val samePkg = beforePkg.isBlank() || afterPkg.isBlank() || beforePkg == afterPkg
-        if (hasTypeStep && samePkg) {
-            consecutiveSamePkgTypes += 1
-        } else if (!screenUnchanged || !samePkg) {
+        val pkg = afterPkg.ifBlank { beforePkg }
+        if (lastTypeStep == null) {
+            // Non-TYPE turns (e.g. TAP / CLICK_NUMBER / SWIPE) must never trigger INPUT-SUBMIT CHURN.
             consecutiveSamePkgTypes = 0
+            lastTypedTextNormalized = ""
+            lastTypedPkg = ""
+        } else {
+            val typedText = lastTypeStep.text.orEmpty().trim().lowercase()
+            val hasSubmitFollowUp = steps.any { step ->
+                when (step.action) {
+                    MobileAction.CLICK_NUMBER, MobileAction.CLICK_CONTROL ->
+                        step.text.orEmpty().trim().lowercase() in SUBMIT_LABELS
+                    MobileAction.SYSTEM_ACTION ->
+                        step.text.orEmpty().trim().lowercase() in SUBMIT_SYSTEM_ACTIONS
+                    else -> false
+                }
+            }
+            if (hasSubmitFollowUp && !screenUnchanged) {
+                consecutiveSamePkgTypes = 0
+                lastTypedTextNormalized = ""
+                lastTypedPkg = ""
+            } else if (samePkg && pkg == lastTypedPkg &&
+                typedText.isNotEmpty() && lastTypedTextNormalized.isNotEmpty() &&
+                (typedText == lastTypedTextNormalized ||
+                    typedText.startsWith(lastTypedTextNormalized) ||
+                    lastTypedTextNormalized.startsWith(typedText))
+            ) {
+                consecutiveSamePkgTypes += 1
+                lastTypedTextNormalized = typedText
+            } else {
+                lastTypedPkg = pkg
+                lastTypedTextNormalized = typedText
+                consecutiveSamePkgTypes = 1
+            }
         }
 
         // 1. Unexpected app exit back to launcher (crash or inadvertent Back-out)
@@ -302,5 +336,10 @@ class ActionGuard {
             }
         }
         return false
+    }
+
+    companion object {
+        private val SUBMIT_LABELS = setOf("发送", "搜索", "确定", "send", "search")
+        private val SUBMIT_SYSTEM_ACTIONS = setOf("enter", "search", "send")
     }
 }

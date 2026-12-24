@@ -92,6 +92,39 @@ class OpenskyAccessibilityService : AccessibilityService() {
             return best
         }
 
+        internal fun isSystemUiOverlayPackage(pkg: String?): Boolean {
+            val p = pkg?.trim()?.lowercase().orEmpty()
+            if (p.isEmpty()) return false
+            return p == "com.android.systemui" ||
+                p.startsWith("miui.systemui") ||
+                p.startsWith("com.miui.systemui") ||
+                p.startsWith("com.xiaomi.xmsf") ||
+                p.startsWith("com.oplus.systemui") ||
+                p.startsWith("com.coloros.systemui") ||
+                p.startsWith("com.huawei.systemui")
+        }
+
+        internal fun shouldExcludeSystemOverlayNode(
+            pkg: String?,
+            text: String?,
+            contentDesc: String?,
+            ownPkg: String,
+            topPx: Int,
+            statusBarHeightPx: Int
+        ): Boolean {
+            val p = pkg?.trim().orEmpty()
+            if (p.isNotEmpty() && p == ownPkg) return true
+            if (!isSystemUiOverlayPackage(p)) return false
+            if (topPx <= statusBarHeightPx + 32) return true
+            val t = text?.trim().orEmpty()
+            val d = contentDesc?.trim().orEmpty()
+            val combined = "$t $d".trim()
+            return combined.contains("Sora:") ||
+                t.startsWith("Sora ") || t.startsWith("Sora·") ||
+                d.startsWith("Sora ") || d.startsWith("Sora·") ||
+                combined.startsWith("Sora ") || combined.startsWith("Sora·")
+        }
+
     }
 
     @Volatile private var cachedNodes: Map<String, AccessibilityNodeInfo> = emptyMap()
@@ -662,6 +695,12 @@ class OpenskyAccessibilityService : AccessibilityService() {
         return parts.joinToString(" ").take(96)
     }
 
+    private fun statusBarHeightPx(): Int {
+        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (resId > 0) runCatching { resources.getDimensionPixelSize(resId) }.getOrDefault(0)
+        else (24f * resources.displayMetrics.density).toInt()
+    }
+
     fun captureControls(
         namedSearch: Boolean = false,
         maxNodesOverride: Int? = null,
@@ -674,6 +713,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
         val seenKeyIdx = HashMap<String, Int>(128)
         val maxNodes = maxNodesOverride ?: if (namedSearch) 420 else 160
         val ownPkg = packageName
+        val statusBarH = statusBarHeightPx()
         var sawFocusedPassword = false
         var sawA11ySensitive = false
         var sawDominantWebView = false
@@ -683,7 +723,8 @@ class OpenskyAccessibilityService : AccessibilityService() {
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 35 || raw.size >= maxNodes) return
             if (!runCatching { node.isVisibleToUser }.getOrDefault(false)) return
-            if (runCatching { node.packageName?.toString() }.getOrNull() == ownPkg) return
+            val nodePkg = runCatching { node.packageName?.toString() }.getOrNull()
+            if (nodePkg == ownPkg) return
 
             if (runCatching { node.isPassword && (node.isFocused || node.isAccessibilityFocused) }.getOrDefault(false)) {
                 sawFocusedPassword = true
@@ -743,6 +784,25 @@ class OpenskyAccessibilityService : AccessibilityService() {
             if (role.isNotEmpty() && (ownLabel.isNotEmpty() || role == "seekbar" || isCompactClickableIcon) && (isClickable || isEditable || isCheckable || role in setOf("button", "tab", "switch", "checkbox", "radio", "seekbar"))) {
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
+                val rawText = runCatching { node.text?.toString() }.getOrNull()
+                val rawDesc = runCatching { node.contentDescription?.toString() }.getOrNull()
+                if (shouldExcludeSystemOverlayNode(
+                        pkg = nodePkg,
+                        text = if (rawText.isNullOrBlank()) ownLabel else rawText,
+                        contentDesc = rawDesc,
+                        ownPkg = ownPkg,
+                        topPx = rect.top,
+                        statusBarHeightPx = statusBarH
+                    )
+                ) {
+                    val count = runCatching { node.childCount }.getOrDefault(0)
+                    for (i in 0 until count) {
+                        if (raw.size >= maxNodes) break
+                        val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                        runCatching { walk(child, depth + 1) }
+                    }
+                    return
+                }
                 if (isCompactClickableIcon) {
                     val density = resources.displayMetrics.density.coerceAtLeast(1f)
                     val wDp = rect.width() / density
@@ -1186,15 +1246,58 @@ class OpenskyAccessibilityService : AccessibilityService() {
         }.getOrDefault(false)
     }
 
+    private fun clickSubmitFallbackButton(roots: List<AccessibilityNodeInfo>): Boolean {
+        val exactTargets = setOf("搜索", "发送", "search", "send", "确定", "完成")
+        var fallback: AccessibilityNodeInfo? = null
+        fun walk(node: AccessibilityNodeInfo?, depth: Int): Boolean {
+            if (node == null || depth > 28) return false
+            val visible = runCatching { node.isVisibleToUser }.getOrDefault(false)
+            if (!visible) return false
+            val clickable = runCatching { node.isClickable }.getOrDefault(false)
+            val text = runCatching { node.text?.toString()?.trim() }.getOrNull().orEmpty()
+            val desc = runCatching { node.contentDescription?.toString()?.trim() }.getOrNull().orEmpty()
+            val normText = text.lowercase()
+            val normDesc = desc.lowercase()
+            if (clickable && (normText in exactTargets || normDesc in exactTargets)) {
+                return runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+            }
+            if (fallback == null && clickable && exactTargets.any { t ->
+                    normText.startsWith(t) || normDesc.startsWith(t)
+                }
+            ) {
+                val cls = runCatching { node.className?.toString().orEmpty().lowercase() }.getOrDefault("")
+                if (cls.contains("button") || cls.contains("textview") || cls.contains("imageview")) {
+                    fallback = node
+                }
+            }
+            val count = runCatching { node.childCount }.getOrDefault(0)
+            for (i in 0 until minOf(count, 24)) {
+                if (walk(runCatching { node.getChild(i) }.getOrNull(), depth + 1)) return true
+            }
+            return false
+        }
+        for (r in roots.take(3)) {
+            if (walk(r, 0)) return true
+        }
+        return fallback?.let {
+            runCatching { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+        } ?: false
+    }
+
     fun runSystemAction(name: String, number: Int? = null): Boolean {
-        val norm = name.lowercase().trim()
+        val norm = name.trim().lowercase()
         return when {
-            norm == "enter" -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val root = rootInActiveWindow
-                    val target = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findFirstEditable(root)
-                    target?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) ?: false
-                } else false
+            norm in setOf("enter", "search", "submit", "go", "done", "ime_enter", "send") -> {
+                val roots = orderedInteractiveRoots()
+                val editable = selectBestEditable(roots)
+                if (editable != null && triggerImeEnter(editable)) {
+                    true
+                } else {
+                    clickSubmitFallbackButton(roots)
+                }
+            }
+            norm == "hide_keyboard" || norm == "dismiss_keyboard" -> {
+                if (isSoftKeyboardVisible()) performGlobalAction(GLOBAL_ACTION_BACK) else true
             }
             norm == "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
             norm == "home" -> performGlobalAction(GLOBAL_ACTION_HOME)

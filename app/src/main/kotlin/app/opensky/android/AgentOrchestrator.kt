@@ -921,6 +921,7 @@ class AgentOrchestrator(
                                 visiblePageText = obs.visibleText,
                                 softKeyboardVisible = svc.isSoftKeyboardVisible(),
                                 profile = tierDecision.profile,
+                                forceActionRecovery = sessionState.consecutiveEmptyPlans > 0,
                                 onStreamText = { partial ->
                                     if (sessionGuard.isActive(token) && partial.isNotBlank()) {
                                         val clean = app.opensky.core.IslandStatusSanitizer.sanitize(partial, isWorking = true)
@@ -1106,8 +1107,10 @@ class AgentOrchestrator(
                     break
                 }
 
-                if (plan.steps.isNotEmpty()) {
+                if (plan.steps.isNotEmpty() || plan.isDone) {
                     sessionState.consecutiveEmptyPlans = 0
+                }
+                if (plan.steps.isNotEmpty()) {
                     app.opensky.android.agent.AgentTelemetryBus.recordTurnBatching(plan.steps.size)
                 }
                 if (plan.steps.isEmpty()) {
@@ -1137,6 +1140,7 @@ class AgentOrchestrator(
                             sessionState.consecutiveEmptyPlans++
                             internalRetries++
                             forceScreenshotNextTurn = true
+                            callbacks.updateStatus("正在重新规划下一步...", isWorking = true)
                             val imeOpenHint = if (svc.isSoftKeyboardVisible()) {
                                 " 检测到软键盘已展开：如果文字已输入，请直接点击发送/搜索图标，或先调用 system_action(\"back\") 收起键盘，严禁重复输入或空回复。"
                             } else ""
@@ -1465,13 +1469,17 @@ class AgentOrchestrator(
                     val isLastInBatch = (stepIdx == plan.steps.lastIndex)
                     val batchBadge = if (plan.steps.size > 1) stepIdx + 1 else null
                     val activeControlsForStep = if (step.action == MobileAction.CLICK_NUMBER) obs.controls else liveControls
-                    if (plan.steps.size > 1) {
-                        val cleanStep = app.opensky.core.IslandStatusSanitizer.sanitize(
-                            app.opensky.android.agent.StepDescriber.describe(step, activeControlsForStep),
-                            isWorking = true
-                        )
-                        callbacks.updateStatus(cleanStep, isWorking = true)
+                    val stepDesc = app.opensky.android.agent.StepDescriber.describe(step, activeControlsForStep)
+                    val progressText = if (stepDesc.startsWith("正在") || stepDesc.startsWith("等待") || stepDesc.startsWith("跳过")) {
+                        stepDesc
+                    } else {
+                        "正在$stepDesc"
                     }
+                    val cleanStep = app.opensky.core.IslandStatusSanitizer.sanitize(
+                        progressText,
+                        isWorking = true
+                    )
+                    callbacks.updateStatus(cleanStep, isWorking = true)
                     val specMatch = stepIdx == 0 && speculativeResult != null && speculativeStep != null &&
                         speculativeStep!!.action == step.action &&
                         speculativeStep!!.number == step.number &&

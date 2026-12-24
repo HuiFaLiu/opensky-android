@@ -89,8 +89,9 @@ class ControlAnchorLayer(
         }
 
         /**
-         * Zero-collision OEM de-duplication: suppress floating L2A_ISLAND whenever the native
-         * OEM Super Island / Live Updates is active or preferred, or when user swiped it away.
+         * Zero-collision OEM de-duplication: suppress floating L2A_ISLAND only when the native
+         * OEM Super Island / Live Updates is actually promoted, or when user swiped it away
+         * (except for CLARIFY / APPROVAL which must always surface).
          */
         internal fun shouldSuppressL2AIsland(
             systemIslandPromoted: Boolean,
@@ -99,7 +100,6 @@ class ControlAnchorLayer(
             mode: OverlayMode
         ): Boolean {
             if (systemIslandPromoted) return true
-            if (preferNativeIsland) return true
             if (hiddenBySwipe && mode != OverlayMode.CLARIFY && mode != OverlayMode.APPROVAL) return true
             return false
         }
@@ -844,10 +844,19 @@ class ControlAnchorLayer(
         setStroke((0.5f * dp).toInt().coerceAtLeast(1), currentPalette.thumbStroke)
     }
 
-    private val thumbEdgeHandleDrawable = GradientDrawable().apply {
+    private val thumbEdgeHandleDrawable = GradientDrawable(
+        GradientDrawable.Orientation.TOP_BOTTOM,
+        if (currentPalette.isDark) {
+            intArrayOf(0xE64DA3FF.toInt(), 0xE66B7CFF.toInt(), 0xE68A6CFF.toInt())
+        } else {
+            intArrayOf(0xEB3B82F6.toInt(), 0xEB6366F1.toInt(), 0xEB7C3AED.toInt())
+        }
+    ).apply {
         cornerRadius = 999f * dp
-        setColor(0xCC181D29.toInt())
-        setStroke((0.75f * dp).toInt().coerceAtLeast(1), 0x59FFFFFF)
+        setStroke(
+            (0.75f * dp).toInt().coerceAtLeast(1),
+            if (currentPalette.isDark) 0x99FFFFFF.toInt() else 0xCCFFFFFF.toInt()
+        )
     }
 
     private val thumbEdgeHandle = View(context).apply {
@@ -1016,8 +1025,15 @@ class ControlAnchorLayer(
         islandStepPillBg.setColor(p.islandStepBg)
         thumbBgDrawable.colors = intArrayOf(p.thumbBgTop, p.thumbBgBottom)
         thumbBgDrawable.setStroke((0.5f * dp).toInt().coerceAtLeast(1), p.thumbStroke)
-        thumbEdgeHandleDrawable.setColor(if (p.isDark) 0xCC181D29.toInt() else 0xD9D0D7E5.toInt())
-        thumbEdgeHandleDrawable.setStroke((0.5f * dp).toInt().coerceAtLeast(1), p.thumbStroke)
+        thumbEdgeHandleDrawable.colors = if (p.isDark) {
+            intArrayOf(0xE64DA3FF.toInt(), 0xE66B7CFF.toInt(), 0xE68A6CFF.toInt())
+        } else {
+            intArrayOf(0xEB3B82F6.toInt(), 0xEB6366F1.toInt(), 0xEB7C3AED.toInt())
+        }
+        thumbEdgeHandleDrawable.setStroke(
+            (0.75f * dp).toInt().coerceAtLeast(1),
+            if (p.isDark) 0x99FFFFFF.toInt() else 0xCCFFFFFF.toInt()
+        )
         thumbDivider.setBackgroundColor(p.thumbDivider)
     }
 
@@ -1108,7 +1124,7 @@ class ControlAnchorLayer(
         islandUserExpanded -> IslandState.EXPANDED
         snapshot.mode == OverlayMode.IDLE && idleCollapsed ->
             IslandState.MINIMAL
-        snapshot.systemIslandPromoted || snapshot.preferNativeIsland ->
+        snapshot.systemIslandPromoted ->
             IslandState.MINIMAL
         snapshot.mode == OverlayMode.IDLE && (snapshot.statusText.isBlank() || snapshot.statusText == "Sora") ->
             IslandState.MINIMAL

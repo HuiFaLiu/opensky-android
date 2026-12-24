@@ -30,11 +30,23 @@ class V440HyperOs4AndLatencyTest {
         )
         assertTrue("Xiaomi HyperOS 4 AUTO mode must prefer native Super Island", preferNative)
 
+        // v5.1.0 real-device fix: HyperOS does not always promote a third-party app's native
+        // Super Island even when preferNativeIsland=true. Keep floating L2A_ISLAND visible as a
+        // fallback until the system actually confirms promotion (systemIslandPromoted=true).
         for (mode in OverlayMode.values()) {
-            assertTrue(
-                "Floating L2A_ISLAND must be suppressed in $mode when preferNativeIsland=true",
+            assertFalse(
+                "Floating L2A_ISLAND must stay visible in $mode when systemIslandPromoted=false even if preferNativeIsland=true",
                 ControlAnchorLayer.shouldSuppressL2AIsland(
                     systemIslandPromoted = false,
+                    preferNativeIsland = preferNative,
+                    hiddenBySwipe = false,
+                    mode = mode
+                )
+            )
+            assertTrue(
+                "Floating L2A_ISLAND must be suppressed in $mode once systemIslandPromoted=true",
+                ControlAnchorLayer.shouldSuppressL2AIsland(
+                    systemIslandPromoted = true,
                     preferNativeIsland = preferNative,
                     hiddenBySwipe = false,
                     mode = mode
