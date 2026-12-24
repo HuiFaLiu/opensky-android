@@ -9,6 +9,7 @@ import app.opensky.android.agent.TurnObservationManager
 import app.opensky.android.backend.ActionBackend
 import app.opensky.android.backend.NativeA11yBackend
 import app.opensky.android.backend.ShizukuActionBackend
+import app.opensky.android.memory.MemoryStore
 import app.opensky.core.ActionJournal
 import app.opensky.core.ActionStep
 import app.opensky.core.ArbiterState
@@ -19,6 +20,9 @@ import app.opensky.core.GuardSeverity
 import app.opensky.core.HumanPriorityArbiter
 import app.opensky.core.HumanYieldListener
 import app.opensky.core.LocalCommandRouter
+import app.opensky.core.MemoryFormatter
+import app.opensky.core.MemoryRetriever
+import app.opensky.core.MemorySource
 import app.opensky.core.MobileAction
 import app.opensky.core.NormalizedControl
 import app.opensky.core.PerceptionTier
@@ -50,7 +54,8 @@ class AgentOrchestrator(
     private val aiClient: VisionAiClient,
     private val callbacks: OverlayCallbacks,
     private val voiceOutput: VoiceOutputManager? = null,
-    private val backendOverride: ActionBackend? = null
+    private val backendOverride: ActionBackend? = null,
+    private val memoryStore: MemoryStore? = null
 ) {
     val router = LocalCommandRouter()
     private val protocolRouter = ProtocolFirstRouter(router, prefs, McpJsonRpcClient())
@@ -59,6 +64,9 @@ class AgentOrchestrator(
     private val actionJournal = ActionJournal()
     private val fallbackArbiter = HumanPriorityArbiter()
     private val observationManager = TurnObservationManager(prefs, callbacks)
+    private val memoryRetriever = MemoryRetriever()
+    @Volatile private var lazyMemoryStore: MemoryStore? = null
+    @Volatile private var currentStableProfileFactIds: Set<String> = emptySet()
 
     private val activeBackend: ActionBackend by lazy {
         backendOverride ?: ShizukuActionBackend(
@@ -159,6 +167,43 @@ class AgentOrchestrator(
         speculativePreActionHint = hint.takeIf { it.isNotBlank() }
     }
 
+    private fun resolveMemoryStore(context: android.content.Context? = null): MemoryStore? {
+        memoryStore?.let { return it }
+        lazyMemoryStore?.let { return it }
+        val appCtx = context?.applicationContext ?: OpenskyAccessibilityService.instance?.applicationContext ?: return null
+        return synchronized(this) {
+            lazyMemoryStore ?: runCatching { MemoryStore(appCtx) }.getOrNull().also { lazyMemoryStore = it }
+        }
+    }
+
+    private fun ingestUserPreferenceUtterance(utterance: String, context: android.content.Context? = null) {
+        if (utterance.isBlank()) return
+        val store = resolveMemoryStore(context) ?: return
+        runCatching {
+            store.ingestUserUtterance(
+                utterance = utterance,
+                source = MemorySource.USER_EXPLICIT,
+                privacyDenylistPackages = prefs.privacyDenylistPackages
+            )
+        }
+    }
+
+    private fun refreshStableProfile(context: android.content.Context? = null): String {
+        val store = resolveMemoryStore(context)
+        val activeFacts = runCatching { store?.activeFacts().orEmpty() }.getOrDefault(emptyList())
+        return runCatching {
+            val snapshot = MemoryFormatter.buildStableProfile(
+                facts = activeFacts,
+                legacyFreeTextPrefs = prefs.userPreferences
+            )
+            currentStableProfileFactIds = snapshot.includedFactIds.toSet()
+            snapshot.profileText
+        }.getOrElse {
+            currentStableProfileFactIds = emptySet()
+            prefs.userPreferences
+        }
+    }
+
     fun isTaskRunning(): Boolean = running
     fun currentSessionToken(): Long = sessionGuard.currentToken()
     fun currentGoal(): String = sessionState.goal
@@ -227,9 +272,11 @@ class AgentOrchestrator(
                 if (delta.shouldSpeak && delta.shortSpokenEcho.isNotBlank()) {
                     voiceOutput?.speakMilestone(delta.shortSpokenEcho)
                 }
+                ingestUserPreferenceUtterance(rawUtterance.ifBlank { patchText })
+                val stableProfileText = refreshStableProfile()
                 sessionState.prefixCache.setSemiStaticContext(
                     goal = sessionState.effectiveGoal(),
-                    customInstructions = prefs.userPreferences
+                    customInstructions = stableProfileText
                 )
                 sessionState.prefixCache.appendInterruptedByUser(
                     turnIndex = activeTurnIndex,
@@ -513,9 +560,10 @@ class AgentOrchestrator(
         val canReuseState = isResume && sessionState.goal == goal
         if (canReuseState) {
             sessionState.resetRecoverySignals()
+            val stableProfileText = refreshStableProfile(svc.applicationContext)
             sessionState.prefixCache.setSemiStaticContext(
                 goal = sessionState.effectiveGoal(),
-                customInstructions = prefs.userPreferences
+                customInstructions = stableProfileText
             )
             sessionState.prefixCache.appendInterruptedByUser(sessionState.lastTurnIndex + 1, "Human takeover pause; resuming on fresh screen.")
             sessionState.stepHistory.add("[人工接管恢复] 已保留先前任务记忆与上下文，重新观察屏幕继续执行")
@@ -527,7 +575,9 @@ class AgentOrchestrator(
             sessionState.actionGuard.reset()
             sessionState.taskMemory.reset()
             sessionState.prefixCache.reset()
-            sessionState.prefixCache.setSemiStaticContext(goal = goal, customInstructions = prefs.userPreferences)
+            ingestUserPreferenceUtterance(goal, svc.applicationContext)
+            val stableProfileText = refreshStableProfile(svc.applicationContext)
+            sessionState.prefixCache.setSemiStaticContext(goal = goal, customInstructions = stableProfileText)
             app.opensky.android.agent.TaskTraceRecorder.init(svc.applicationContext)
             app.opensky.android.agent.TaskTraceRecorder.startSession(
                 goal = goal,
@@ -777,12 +827,28 @@ class AgentOrchestrator(
                 var speculativeResult: app.opensky.android.agent.StepExecResult? = null
                 val planningEpoch = sessionState.steerEpoch
                 val vlmStartElapsedMs = android.os.SystemClock.elapsedRealtime()
+                val currentGoal = sessionState.effectiveGoal()
+                val recalledMemoryTail = resolveMemoryStore(svc.applicationContext)?.let { store ->
+                    runCatching {
+                        val active = store.activeFacts()
+                        val recalled = memoryRetriever.retrieve(
+                            query = currentGoal,
+                            facts = active,
+                            topK = 5,
+                            excludePinnedInSegment2 = false
+                        )
+                        MemoryFormatter.buildTransientTail(
+                            recalled = recalled.map { it.fact },
+                            excludeFactIds = currentStableProfileFactIds
+                        ).tailText
+                    }.getOrDefault("")
+                }.orEmpty()
                 val plan: AiPlanResult? = try {
                     coroutineScope {
                         var speculativeJob: kotlinx.coroutines.Deferred<app.opensky.android.agent.StepExecResult>? = null
                         val planDeferred = async {
                             aiClient.planStep(
-                                userGoal = sessionState.effectiveGoal(),
+                                userGoal = currentGoal,
                                 controls = obs.controls,
                                 screenshotBase64 = obs.screenshotBase64,
                                 stepHistory = stepHistory,
@@ -796,6 +862,7 @@ class AgentOrchestrator(
                                 returnedFromZoom = returnedFromZoomForTurn,
                                 guardHint = effectiveGuardHint,
                                 memoryContext = sessionState.taskMemory.formatForPrompt(),
+                                recalledMemoryTail = recalledMemoryTail,
                                 visiblePageText = obs.visibleText,
                                 softKeyboardVisible = svc.isSoftKeyboardVisible(),
                                 profile = tierDecision.profile,

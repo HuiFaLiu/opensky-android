@@ -5,7 +5,9 @@ import android.content.Intent
 import app.opensky.android.OverlayService
 import app.opensky.android.PrefsStore
 import app.opensky.android.VisionAiClient
+import app.opensky.android.memory.MemoryStore
 import app.opensky.core.ApprovalMode
+import app.opensky.core.MemoryFact
 import app.opensky.core.ProviderPreset
 import app.opensky.core.SavedWorkflow
 import app.opensky.core.VoiceReplyMode
@@ -49,6 +51,9 @@ data class MainUiState(
     val aecFallbackToMediaSafe: Boolean = false,
     val workflows: List<SavedWorkflow> = emptyList(),
     val commandHistory: List<String> = emptyList(),
+    val memoryFacts: List<MemoryFact> = emptyList(),
+    val exportedMemoryTitle: String? = null,
+    val exportedMemoryPreview: String? = null,
     val connectionStatus: String = "",
     val testingConnection: Boolean = false
 ) {
@@ -65,6 +70,7 @@ data class MainUiState(
 @OptIn(FlowPreview::class)
 class MainSettingsViewModel(private val appContext: Context) {
     val prefs = PrefsStore(appContext)
+    private val memoryStore = MemoryStore(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val syncEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
 
@@ -109,7 +115,8 @@ class MainSettingsViewModel(private val appContext: Context) {
         shizukuBackendEnabled = prefs.shizukuBackendEnabled,
         aecFallbackToMediaSafe = prefs.aecFallbackToMediaSafe,
         workflows = prefs.getWorkflows(),
-        commandHistory = prefs.getCommandHistory()
+        commandHistory = prefs.getCommandHistory(),
+        memoryFacts = runCatching { memoryStore.activeFacts() }.getOrDefault(emptyList())
     )
 
     fun selectPreset(preset: ProviderPreset) {
@@ -179,6 +186,58 @@ class MainSettingsViewModel(private val appContext: Context) {
     fun deleteWorkflow(name: String) {
         prefs.deleteWorkflow(name)
         _uiState.update { it.copy(workflows = prefs.getWorkflows()) }
+    }
+
+    fun refreshMemoryFacts() {
+        val facts = runCatching { memoryStore.activeFacts() }.getOrDefault(emptyList())
+        _uiState.update { it.copy(memoryFacts = facts) }
+    }
+
+    fun forgetMemoryFact(factId: String) {
+        runCatching { memoryStore.forgetFact(factId) }
+        refreshMemoryFacts()
+    }
+
+    fun togglePinMemoryFact(factId: String) {
+        val current = _uiState.value.memoryFacts.firstOrNull { it.id == factId } ?: return
+        runCatching { memoryStore.setPinned(factId, !current.pinned) }
+        refreshMemoryFacts()
+    }
+
+    fun clearAllMemoryFacts() {
+        runCatching { memoryStore.clearAll() }
+        refreshMemoryFacts()
+    }
+
+    fun exportMemoryMarkdown(): String {
+        val md = runCatching { memoryStore.exportMarkdown() }.getOrDefault("")
+        _uiState.update {
+            it.copy(
+                exportedMemoryTitle = "个人记忆导出 (Markdown)",
+                exportedMemoryPreview = md
+            )
+        }
+        return md
+    }
+
+    fun exportMemoryJson(): String {
+        val json = runCatching { memoryStore.exportRedactedJson() }.getOrDefault("[]")
+        _uiState.update {
+            it.copy(
+                exportedMemoryTitle = "个人记忆导出 (脱敏 JSON)",
+                exportedMemoryPreview = json
+            )
+        }
+        return json
+    }
+
+    fun dismissExportedMemoryPreview() {
+        _uiState.update {
+            it.copy(
+                exportedMemoryTitle = null,
+                exportedMemoryPreview = null
+            )
+        }
     }
 
     fun testConnection() {

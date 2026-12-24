@@ -425,6 +425,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         returnedFromZoom: Boolean = false,
         guardHint: String? = null,
         memoryContext: String = "",
+        recalledMemoryTail: String = "",
         visiblePageText: String = "",
         softKeyboardVisible: Boolean = false,
         profile: PerceptionProfile = PerceptionProfile.FAST,
@@ -482,6 +483,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
             returnedFromZoom = returnedFromZoom,
             guardHint = guardHint,
             memoryContext = memoryContext,
+            recalledMemoryTail = recalledMemoryTail,
             visiblePageText = visiblePageText,
             softKeyboardVisible = softKeyboardVisible,
             hasScreenshot = !screenshotBase64.isNullOrBlank()
@@ -544,6 +546,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         returnedFromZoom: Boolean,
         guardHint: String?,
         memoryContext: String = "",
+        recalledMemoryTail: String = "",
         visiblePageText: String = "",
         softKeyboardVisible: Boolean = false,
         hasScreenshot: Boolean = true
@@ -575,6 +578,10 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     else "(none; screenshot unavailable — use open_app, back, or ask_user)"
                 } else controlSummary
             )
+        }
+        val safeTail = recalledMemoryTail.trim().takeIf { it.isNotEmpty() }?.let { PiiScrubber.redactForLog(it) }
+        if (!safeTail.isNullOrBlank()) {
+            append("\n").append(safeTail)
         }
     }
 
