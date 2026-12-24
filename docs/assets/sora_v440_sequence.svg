@@ -1,0 +1,257 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="1326" viewBox="0 0 1480 1326" role="img" aria-labelledby="seq-title seq-desc">
+<title id="seq-title">Sora v4.4.0 End-to-End UML 2.5.1 Sequence Diagram</title>
+<desc id="seq-desc">UML 2.5.1 compliant sequence diagram with activation bars, sync/async/return arrows, and combined fragments (opt, loop, par, alt) verified directly against Sora v4.4.0 source code.</desc>
+<defs>
+  <marker id="uml-sync" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#0f172a"/></marker>
+  <marker id="uml-async" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="#1d4ed8" stroke-width="1.6" stroke-linejoin="round"/></marker>
+  <marker id="uml-reply" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="#475569" stroke-width="1.4" stroke-linejoin="round"/></marker>
+  <marker id="uml-guard" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="#b91c1c" stroke-width="1.6" stroke-linejoin="round"/></marker>
+</defs>
+<rect width="1480" height="1326" fill="#ffffff"/>
+<text x="32" y="36" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="700" fill="#0f172a">Sora v4.4.0 — 端到端任务执行 UML 2.5.1 时序图</text>
+<text x="32" y="58" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569">含真实方法签名、激活条 (Execution Spec)、同步/异步/返回箭头及 Combined Fragments (opt / loop / par / alt)  ·  全方法已与源码核对</text>
+<line x1="32" y1="70" x2="1448" y2="70" stroke="#cbd5e1" stroke-width="1.2"/>
+<rect x="280.0" y="260.0" width="1140.0" height="146.0" rx="2" fill="#f0f9ff" fill-opacity="0.55" stroke="#0284c7" stroke-width="1.2"/>
+<rect x="48.0" y="422.0" width="1392.0" height="620.0" rx="2" fill="#f8fafc" fill-opacity="0.55" stroke="#334155" stroke-width="1.2"/>
+<rect x="686.0" y="514.0" width="728.0" height="72.0" rx="2" fill="#fffbeb" fill-opacity="0.55" stroke="#d97706" stroke-width="1.2"/>
+<rect x="494.0" y="606.0" width="920.0" height="128.0" rx="2" fill="#f0fdfa" fill-opacity="0.55" stroke="#0d9488" stroke-width="1.2"/>
+<rect x="494.0" y="750.0" width="704.0" height="100.0" rx="2" fill="#f0fdf4" fill-opacity="0.55" stroke="#16a34a" stroke-width="1.2"/>
+<rect x="280.0" y="868.0" width="918.0" height="62.0" rx="2" fill="#fef2f2" fill-opacity="0.55" stroke="#dc2626" stroke-width="1.2"/>
+<rect x="64.0" y="986.0" width="1344.0" height="50.0" rx="2" fill="#fef2f2" fill-opacity="0.55" stroke="#b91c1c" stroke-width="1.2"/>
+<line x1="494" y1="670" x2="1414" y2="670" stroke="#0d9488" stroke-width="1" stroke-dasharray="5 4"/>
+<line x1="494" y1="806" x2="1198" y2="806" stroke="#16a34a" stroke-width="1" stroke-dasharray="5 4"/>
+<line x1="120" y1="144" x2="120" y2="1202" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="5 5"/>
+<line x1="326" y1="144" x2="326" y2="1202" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="5 5"/>
+<line x1="532" y1="144" x2="532" y2="1202" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="5 5"/>
+<line x1="738" y1="144" x2="738" y2="1202" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="5 5"/>
+<line x1="944" y1="144" x2="944" y2="1202" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="5 5"/>
+<line x1="1150" y1="144" x2="1150" y2="1202" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="5 5"/>
+<line x1="1356" y1="144" x2="1356" y2="1202" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="5 5"/>
+<rect x="114.0" y="174.0" width="12" height="40.0" rx="1.5" fill="#dbeafe" stroke="#2563eb" stroke-width="1"/>
+<rect x="320.0" y="174.0" width="12" height="72.0" rx="1.5" fill="#ffedd5" stroke="#ea580c" stroke-width="1"/>
+<rect x="320.0" y="314.0" width="12" height="30.0" rx="1.5" fill="#ffedd5" stroke="#ea580c" stroke-width="1"/>
+<rect x="320.0" y="1090.0" width="12" height="72.0" rx="1.5" fill="#ffedd5" stroke="#ea580c" stroke-width="1"/>
+<rect x="526.0" y="232.0" width="12" height="940.0" rx="1.5" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1"/>
+<rect x="732.0" y="456.0" width="12" height="138.0" rx="1.5" fill="#ede9fe" stroke="#7c3aed" stroke-width="1"/>
+<rect x="938.0" y="636.0" width="12" height="92.0" rx="1.5" fill="#ccfbf1" stroke="#0d9488" stroke-width="1"/>
+<rect x="1144.0" y="356.0" width="12" height="40.0" rx="1.5" fill="#e2e8f0" stroke="#475569" stroke-width="1"/>
+<rect x="1144.0" y="694.0" width="12" height="30.0" rx="1.5" fill="#ccfbf1" stroke="#0d9488" stroke-width="1"/>
+<rect x="1144.0" y="782.0" width="12" height="196.0" rx="1.5" fill="#e2e8f0" stroke="#475569" stroke-width="1"/>
+<rect x="1350.0" y="368.0" width="12" height="24.0" rx="1.5" fill="#f1f5f9" stroke="#475569" stroke-width="1"/>
+<rect x="1350.0" y="474.0" width="12" height="104.0" rx="1.5" fill="#f1f5f9" stroke="#475569" stroke-width="1"/>
+<rect x="1350.0" y="944.0" width="12" height="28.0" rx="1.5" fill="#f1f5f9" stroke="#475569" stroke-width="1"/>
+<line x1="126.0" y1="184.0" x2="320.0" y2="184.0" stroke="#1d4ed8" stroke-width="1.45" marker-end="url(#uml-async)"/>
+<rect x="130.0" y="166.5" width="186.0" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="223.0" y="174.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#1d4ed8">1. onStartCommand(VOICE / CMD)</text>
+<line x1="320.0" y1="210.0" x2="126.0" y2="210.0" stroke="#0f172a" stroke-width="1.45" marker-end="url(#uml-sync)"/>
+<rect x="130.0" y="192.5" width="186.0" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="223.0" y="200.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#0f172a">2. promoteToMicFgs() + start()</text>
+<line x1="332.0" y1="238.0" x2="526.0" y2="238.0" stroke="#1d4ed8" stroke-width="1.45" marker-end="url(#uml-async)"/>
+<rect x="336.0" y="220.5" width="186.0" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="429.0" y="228.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#1d4ed8">3. launch { handleInput(cmd) }</text>
+<path d="M 538.0 290.0 L 570.0 290.0 L 570.0 308.0 L 540.0 308.0" fill="none" stroke="#0f172a" stroke-width="1.35" marker-end="url(#uml-sync)"/>
+<rect x="574.0" y="291.0" width="312.1" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="579.0" y="298.5" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.3" fill="#0f172a">4. protocolRouter.route() + extractLeadingAppLaunch()</text>
+<line x1="526.0" y1="326.0" x2="332.0" y2="326.0" stroke="#0f172a" stroke-width="1.45" marker-end="url(#uml-sync)"/>
+<rect x="284.2" y="308.5" width="289.6" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="429.0" y="316.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#0f172a">5. showExecuting() → HyperOS 4 超级岛 (抑制 L2A)</text>
+<line x1="538.0" y1="360.0" x2="1144.0" y2="360.0" stroke="#0f172a" stroke-width="1.45" marker-end="url(#uml-sync)"/>
+<rect x="727.7" y="342.5" width="226.6" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="841.0" y="350.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#0f172a">6. executeStep(OPEN_APP, isLast=true)</text>
+<line x1="1156.0" y1="378.0" x2="1350.0" y2="378.0" stroke="#0f172a" stroke-width="1.45" marker-end="url(#uml-sync)"/>
+<rect x="1110.7" y="360.5" width="284.6" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="1253.0" y="368.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#0f172a">7. openAppByName() + waitForPackageForeground()</text>
+<line x1="1350.0" y1="396.0" x2="1156.0" y2="396.0" stroke="#475569" stroke-width="1.45" stroke-dasharray="5 3" marker-end="url(#uml-reply)"/>
+<rect x="1154.2" y="378.5" width="197.6" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="1253.0" y="386.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#334155">8. switched=true + afterControls</text>
+<line x1="538.0" y1="464.0" x2="732.0" y2="464.0" stroke="#0f172a" stroke-width="1.45" marker-end="url(#uml-sync)"/>
+<rect x="498.5" y="446.5" width="273.0" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="635.0" y="454.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#0f172a">9. observe(svc, tier, lastSettled*, goalHint)</text>
+<line x1="744.0" y1="488.0" x2="1350.0" y2="488.0" stroke="#0f172a" stroke-width="1.45" marker-end="url(#uml-sync)"/>
+<rect x="907.6" y="470.5" width="278.8" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="1047.0" y="478.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#0f172a">10. captureControls() + takeScreenJpeg() + SoM</text>
+<line x1="744.0" y1="548.0" x2="1350.0" y2="548.0" stroke="#0f172a" stroke-width="1.45" marker-end="url(#uml-sync)"/>
+<rect x="922.1" y="530.5" width="249.8" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="1047.0" y="538.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#0f172a">11. waitForUiQuiet(260ms) + retry capture</text>
+<line x1="1350.0" y1="572.0" x2="744.0" y2="572.0" stroke="#475569" stroke-width="1.45" stroke-dasharray="5 3" marker-end="url(#uml-reply)"/>
+<rect x="927.9" y="554.5" width="238.2" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="1047.0" y="562.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#334155">12. non-blank JPEG + refreshed controls</text>
+<line x1="732.0" y1="594.0" x2="538.0" y2="594.0" stroke="#475569" stroke-width="1.45" stroke-dasharray="5 3" marker-end="url(#uml-reply)"/>
+<rect x="504.3" y="576.5" width="261.4" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="635.0" y="584.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#334155">13. TurnObservation(pkg, controls, b64, fp)</text>
+<line x1="538.0" y1="646.0" x2="938.0" y2="646.0" stroke="#1d4ed8" stroke-width="1.45" marker-end="url(#uml-async)"/>
+<rect x="604.4" y="628.5" width="267.2" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="738.0" y="636.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#1d4ed8">14. async planStep() [SSE text/event-stream]</text>
+<line x1="938.0" y1="662.0" x2="538.0" y2="662.0" stroke="#1d4ed8" stroke-width="1.45" marker-end="url(#uml-async)"/>
+<rect x="607.3" y="644.5" width="261.4" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="738.0" y="652.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#1d4ed8">15. onStepPreview(step0) [StreamingStepExt]</text>
+<line x1="538.0" y1="704.0" x2="1144.0" y2="704.0" stroke="#1d4ed8" stroke-width="1.45" marker-end="url(#uml-async)"/>
+<rect x="713.2" y="686.5" width="255.6" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="841.0" y="694.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#1d4ed8">16. async executeStep(step0, isLast=false)</text>
+<line x1="938.0" y1="728.0" x2="538.0" y2="728.0" stroke="#475569" stroke-width="1.45" stroke-dasharray="5 3" marker-end="url(#uml-reply)"/>
+<rect x="607.3" y="710.5" width="261.4" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="738.0" y="718.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#334155">17. AiPlanResult(steps, isDone, tokenUsage)</text>
+<line x1="538.0" y1="792.0" x2="1144.0" y2="792.0" stroke="#0f172a" stroke-width="1.45" marker-end="url(#uml-sync)"/>
+<rect x="725.3" y="774.5" width="231.3" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="841.0" y="782.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#0f172a">18. StaleFrameGuard.check() → proceed</text>
+<line x1="538.0" y1="842.0" x2="1144.0" y2="842.0" stroke="#b91c1c" stroke-width="1.45" marker-end="url(#uml-guard)"/>
+<rect x="724.8" y="824.5" width="232.4" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="841.0" y="832.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#b91c1c">19. abort &amp; continue loop (re-observe)</text>
+<line x1="1144.0" y1="902.0" x2="332.0" y2="902.0" stroke="#0f172a" stroke-width="1.45" marker-end="url(#uml-sync)"/>
+<rect x="630.4" y="884.5" width="215.3" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="738.0" y="892.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#0f172a">20. requestApproval() → L3 审批弹窗</text>
+<line x1="332.0" y1="924.0" x2="1144.0" y2="924.0" stroke="#475569" stroke-width="1.45" stroke-dasharray="5 3" marker-end="url(#uml-reply)"/>
+<rect x="682.7" y="906.5" width="110.6" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="738.0" y="914.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#334155">approved: Boolean</text>
+<line x1="1156.0" y1="952.0" x2="1350.0" y2="952.0" stroke="#0f172a" stroke-width="1.45" marker-end="url(#uml-sync)"/>
+<rect x="1125.2" y="934.5" width="255.6" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="1253.0" y="942.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#0f172a">21. dispatchGesture / clickNode / typeText</text>
+<line x1="1350.0" y1="972.0" x2="1156.0" y2="972.0" stroke="#475569" stroke-width="1.45" stroke-dasharray="5 3" marker-end="url(#uml-reply)"/>
+<rect x="1088.0" y="954.5" width="329.9" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="1253.0" y="962.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#334155">22. finalizeSpeculativeLastStep() → cache lastSettled*</text>
+<line x1="1350.0" y1="1024.0" x2="332.0" y2="1024.0" stroke="#b91c1c" stroke-width="1.45" marker-end="url(#uml-guard)"/>
+<rect x="702.1" y="1006.5" width="277.7" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="841.0" y="1014.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#b91c1c">23. yieldListener.onYielded() → abort &amp; pause</text>
+<path d="M 538.0 1058.0 L 570.0 1058.0 L 570.0 1076.0 L 540.0 1076.0" fill="none" stroke="#0f172a" stroke-width="1.35" marker-end="url(#uml-sync)"/>
+<rect x="574.0" y="1059.0" width="238.0" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="579.0" y="1066.5" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.3" fill="#0f172a">24. CompletionGuard.evaluate() == Accept</text>
+<line x1="526.0" y1="1100.0" x2="332.0" y2="1100.0" stroke="#0f172a" stroke-width="1.45" marker-end="url(#uml-sync)"/>
+<rect x="301.2" y="1082.5" width="255.6" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="429.0" y="1090.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#0f172a">25. showCompleted(suppressFloat=true) [8s]</text>
+<path d="M 538.0 1122.0 L 570.0 1122.0 L 570.0 1140.0 L 540.0 1140.0" fill="none" stroke="#0f172a" stroke-width="1.35" marker-end="url(#uml-sync)"/>
+<rect x="574.0" y="1123.0" width="272.2" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="579.0" y="1130.5" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.3" fill="#0f172a">26. TaskTraceRecorder.finishSession(COMPLETED)</text>
+<line x1="320.0" y1="1156.0" x2="126.0" y2="1156.0" stroke="#1d4ed8" stroke-width="1.45" marker-end="url(#uml-async)"/>
+<rect x="86.5" y="1138.5" width="273.0" height="15" rx="3" fill="#ffffff" fill-opacity="0.96"/>
+<text x="223.0" y="1146.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#1d4ed8">27. CompletionToast + TTS voiceOutput.speak()</text>
+<path d="M 280.0 260.0 L 327.0 260.0 L 327.0 274.0 L 321.0 280.0 L 280.0 280.0 Z" fill="#bae6fd" stroke="#0284c7" stroke-width="1.2"/>
+<text x="302.5" y="270.5" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#0c4a6e">opt</text>
+<rect x="332.0" y="262.0" width="312.0" height="16" rx="3" fill="#f0f9ff" fill-opacity="0.96"/>
+<text x="338.0" y="270.5" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#0c4a6e">[T0 Local Prelaunch / ProtocolFirst (0 VLM calls)]</text>
+<path d="M 48.0 422.0 L 104.0 422.0 L 104.0 436.0 L 98.0 442.0 L 48.0 442.0 Z" fill="#e2e8f0" stroke="#334155" stroke-width="1.2"/>
+<text x="75.0" y="432.5" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#0f172a">loop</text>
+<rect x="109.0" y="424.0" width="474.0" height="16" rx="3" fill="#f8fafc" fill-opacity="0.96"/>
+<text x="115.0" y="432.5" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#0f172a">[turn &lt;= maxTurns &amp;&amp; !CompletionGuard.Accept &amp;&amp; sessionGuard.isActive(token)]</text>
+<path d="M 686.0 514.0 L 733.0 514.0 L 733.0 528.0 L 727.0 534.0 L 686.0 534.0 Z" fill="#fde68a" stroke="#d97706" stroke-width="1.2"/>
+<text x="708.5" y="524.5" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#78350f">opt</text>
+<rect x="738.0" y="516.0" width="378.0" height="16" rx="3" fill="#fffbeb" fill-opacity="0.96"/>
+<text x="744.0" y="524.5" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#78350f">[isLikelyBlankTransitionalFrame: jpegBytes in 1 until 14_336]</text>
+<path d="M 494.0 606.0 L 541.0 606.0 L 541.0 620.0 L 535.0 626.0 L 494.0 626.0 Z" fill="#99f6e4" stroke="#0d9488" stroke-width="1.2"/>
+<text x="516.5" y="616.5" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#134e4a">par</text>
+<rect x="546.0" y="608.0" width="252.0" height="16" rx="3" fill="#f0fdfa" fill-opacity="0.96"/>
+<text x="552.0" y="616.5" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#134e4a">[Streaming VLM SSE + Speculative Step-0]</text>
+<path d="M 494.0 750.0 L 541.0 750.0 L 541.0 764.0 L 535.0 770.0 L 494.0 770.0 Z" fill="#bbf7d0" stroke="#16a34a" stroke-width="1.2"/>
+<text x="516.5" y="760.5" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#14532d">alt</text>
+<rect x="546.0" y="752.0" width="412.0" height="16" rx="3" fill="#f0fdf4" fill-opacity="0.96"/>
+<text x="552.0" y="760.5" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#14532d">[StaleFrameGuard: FRESH or (STALE_UI_MUTATED &amp; target stable ±24)]</text>
+<path d="M 280.0 868.0 L 327.0 868.0 L 327.0 882.0 L 321.0 888.0 L 280.0 888.0 Z" fill="#fecaca" stroke="#dc2626" stroke-width="1.2"/>
+<text x="302.5" y="878.5" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#7f1d1d">opt</text>
+<rect x="332.0" y="870.0" width="264.0" height="16" rx="3" fill="#fef2f2" fill-opacity="0.96"/>
+<text x="338.0" y="878.5" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#7f1d1d">[RiskClassifier.assess().requiresApproval]</text>
+<path d="M 64.0 986.0 L 111.0 986.0 L 111.0 1000.0 L 105.0 1006.0 L 64.0 1006.0 Z" fill="#fecaca" stroke="#b91c1c" stroke-width="1.2"/>
+<text x="86.5" y="996.5" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#7f1d1d">opt</text>
+<rect x="116.0" y="988.0" width="456.0" height="16" rx="3" fill="#fef2f2" fill-opacity="0.96"/>
+<text x="122.0" y="996.5" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#7f1d1d">[HumanPriorityArbiter outside touch / security barrier (preempts anytime)]</text>
+<rect x="500.0" y="673.0" width="257.3" height="15" rx="3" fill="#f0fdfa" fill-opacity="0.96"/>
+<text x="505.0" y="680.5" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.3" font-weight="600" fill="#0f766e">[Branch 2: onStepPreview → early dispatch]</text>
+<rect x="500.0" y="809.0" width="242.0" height="15" rx="3" fill="#f0fdf4" fill-opacity="0.96"/>
+<text x="505.0" y="816.5" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.3" font-weight="600" fill="#b91c1c">[else: STALE_PACKAGE_CHANGED or drifted]</text>
+<g>
+<rect x="41.0" y="88.0" width="158.0" height="56.0" rx="6" fill="#f8fafc" stroke="#334155" stroke-width="1.4"/>
+<text x="120" y="101.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9" fill="#64748b">«actor»</text>
+<text x="120" y="117.0" text-anchor="middle" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">User / Voice</text>
+<text x="120" y="132.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="8.8" fill="#475569">AudioCaptureHub · ASR</text>
+</g>
+<g>
+<rect x="41.0" y="1202.0" width="158.0" height="56.0" rx="6" fill="#f8fafc" stroke="#334155" stroke-width="1.4"/>
+<text x="120" y="1215.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9" fill="#64748b">«actor»</text>
+<text x="120" y="1231.0" text-anchor="middle" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">User / Voice</text>
+<text x="120" y="1246.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="8.8" fill="#475569">AudioCaptureHub · ASR</text>
+</g>
+<g>
+<rect x="247.0" y="88.0" width="158.0" height="56.0" rx="6" fill="#f8fafc" stroke="#334155" stroke-width="1.4"/>
+<text x="326" y="101.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9" fill="#64748b">«boundary»</text>
+<text x="326" y="117.0" text-anchor="middle" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Overlay &amp; Island</text>
+<text x="326" y="132.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="8.8" fill="#475569">OverlayService · HyperIsland</text>
+</g>
+<g>
+<rect x="247.0" y="1202.0" width="158.0" height="56.0" rx="6" fill="#f8fafc" stroke="#334155" stroke-width="1.4"/>
+<text x="326" y="1215.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9" fill="#64748b">«boundary»</text>
+<text x="326" y="1231.0" text-anchor="middle" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Overlay &amp; Island</text>
+<text x="326" y="1246.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="8.8" fill="#475569">OverlayService · HyperIsland</text>
+</g>
+<g>
+<rect x="453.0" y="88.0" width="158.0" height="56.0" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.4"/>
+<text x="532" y="101.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9" fill="#64748b">«control»</text>
+<text x="532" y="117.0" text-anchor="middle" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">AgentOrchestrator</text>
+<text x="532" y="132.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="8.8" fill="#475569">Router · TraceRecorder</text>
+</g>
+<g>
+<rect x="453.0" y="1202.0" width="158.0" height="56.0" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.4"/>
+<text x="532" y="1215.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9" fill="#64748b">«control»</text>
+<text x="532" y="1231.0" text-anchor="middle" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">AgentOrchestrator</text>
+<text x="532" y="1246.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="8.8" fill="#475569">Router · TraceRecorder</text>
+</g>
+<g>
+<rect x="659.0" y="88.0" width="158.0" height="56.0" rx="6" fill="#f8fafc" stroke="#334155" stroke-width="1.4"/>
+<text x="738" y="101.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9" fill="#64748b">«control»</text>
+<text x="738" y="117.0" text-anchor="middle" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">TurnObservationMgr</text>
+<text x="738" y="132.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="8.8" fill="#475569">SoMRenderer · PreCapture</text>
+</g>
+<g>
+<rect x="659.0" y="1202.0" width="158.0" height="56.0" rx="6" fill="#f8fafc" stroke="#334155" stroke-width="1.4"/>
+<text x="738" y="1215.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9" fill="#64748b">«control»</text>
+<text x="738" y="1231.0" text-anchor="middle" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">TurnObservationMgr</text>
+<text x="738" y="1246.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="8.8" fill="#475569">SoMRenderer · PreCapture</text>
+</g>
+<g>
+<rect x="865.0" y="88.0" width="158.0" height="56.0" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.4"/>
+<text x="944" y="101.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9" fill="#64748b">«boundary»</text>
+<text x="944" y="117.0" text-anchor="middle" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">VisionAiClient</text>
+<text x="944" y="132.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="8.8" fill="#475569">SSE · StreamingStepExt</text>
+</g>
+<g>
+<rect x="865.0" y="1202.0" width="158.0" height="56.0" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.4"/>
+<text x="944" y="1215.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9" fill="#64748b">«boundary»</text>
+<text x="944" y="1231.0" text-anchor="middle" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">VisionAiClient</text>
+<text x="944" y="1246.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="8.8" fill="#475569">SSE · StreamingStepExt</text>
+</g>
+<g>
+<rect x="1071.0" y="88.0" width="158.0" height="56.0" rx="6" fill="#f8fafc" stroke="#334155" stroke-width="1.4"/>
+<text x="1150" y="101.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9" fill="#64748b">«control»</text>
+<text x="1150" y="117.0" text-anchor="middle" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Guards &amp; Pipeline</text>
+<text x="1150" y="132.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="8.8" fill="#475569">Stale · Risk · StepPipeline</text>
+</g>
+<g>
+<rect x="1071.0" y="1202.0" width="158.0" height="56.0" rx="6" fill="#f8fafc" stroke="#334155" stroke-width="1.4"/>
+<text x="1150" y="1215.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9" fill="#64748b">«control»</text>
+<text x="1150" y="1231.0" text-anchor="middle" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Guards &amp; Pipeline</text>
+<text x="1150" y="1246.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="8.8" fill="#475569">Stale · Risk · StepPipeline</text>
+</g>
+<g>
+<rect x="1277.0" y="88.0" width="158.0" height="56.0" rx="6" fill="#f8fafc" stroke="#334155" stroke-width="1.4"/>
+<text x="1356" y="101.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9" fill="#64748b">«entity / OS»</text>
+<text x="1356" y="117.0" text-anchor="middle" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">A11y / Shizuku</text>
+<text x="1356" y="132.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="8.8" fill="#475569">AccessibilityService</text>
+</g>
+<g>
+<rect x="1277.0" y="1202.0" width="158.0" height="56.0" rx="6" fill="#f8fafc" stroke="#334155" stroke-width="1.4"/>
+<text x="1356" y="1215.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9" fill="#64748b">«entity / OS»</text>
+<text x="1356" y="1231.0" text-anchor="middle" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">A11y / Shizuku</text>
+<text x="1356" y="1246.0" text-anchor="middle" dominant-baseline="central" font-family="'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="8.8" fill="#475569">AccessibilityService</text>
+</g>
+<rect x="32" y="1272" width="1416" height="40" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+<text x="52" y="1292" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#334155">UML 2.5.1 符号：</text>
+<line x1="170" y1="1292" x2="202" y2="1292" stroke="#0f172a" stroke-width="1.6" marker-end="url(#uml-sync)"/>
+<text x="210" y="1292" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#334155">同步调用 (synchCall)</text>
+<line x1="360" y1="1292" x2="392" y2="1292" stroke="#1d4ed8" stroke-width="1.6" marker-end="url(#uml-async)"/>
+<text x="400" y="1292" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#334155">异步消息/事件 (asynchCall)</text>
+<line x1="580" y1="1292" x2="612" y2="1292" stroke="#475569" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#uml-reply)"/>
+<text x="620" y="1292" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#334155">虚线返回 (reply)</text>
+<line x1="745" y1="1292" x2="777" y2="1292" stroke="#b91c1c" stroke-width="1.6" marker-end="url(#uml-guard)"/>
+<text x="785" y="1292" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#334155">抢占/中止 (interrupt)</text>
+<rect x="940" y="1283" width="12" height="18" rx="1.5" fill="#e2e8f0" stroke="#475569" stroke-width="1"/>
+<text x="960" y="1292" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#334155">激活条 (Execution Spec)</text>
+<rect x="1150" y="1283" width="32" height="18" rx="2" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.2"/>
+<text x="1190" y="1292" dominant-baseline="central" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#334155">组合片段 (opt / loop / par / alt)</text>
+</svg>
