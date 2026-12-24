@@ -8,13 +8,13 @@
 
 **原生安卓多模态 GUI 智能体 · 纯 Kotlin 单 APK · 免电脑 · 免 Root · 免 GMS**
 
-[![Release](https://img.shields.io/badge/Release-v5.0.1-0A84FF?style=for-the-badge)](https://github.com/HuiFaLiu/opensky-android/releases/tag/v5.0.1)
+[![Release](https://img.shields.io/badge/Release-v5.4.0-0A84FF?style=for-the-badge)](https://github.com/HuiFaLiu/opensky-android/releases/tag/v5.4.0)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-30D158?style=for-the-badge&logo=android&logoColor=white)](#安装与使用)
 [![Kotlin](https://img.shields.io/badge/Kotlin-100%25-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](#本地构建与测试)
 [![Zero GMS](https://img.shields.io/badge/ROM-Zero--GMS-5E5CE6?style=for-the-badge)](#国产系统权限说明)
-[![Tests](https://img.shields.io/badge/Tests-367%20Passed-248A3D?style=for-the-badge)](#运行测试)
+[![Tests](https://img.shields.io/badge/Tests-425%20Passed-248A3D?style=for-the-badge)](#运行测试)
 
-[下载 APK](https://github.com/HuiFaLiu/opensky-android/releases/tag/v5.0.1) · [核心能力](#核心能力) · [安装与使用](#安装与使用) · [系统架构](#系统架构) · [本地构建](#本地构建与测试)
+[下载 APK](https://github.com/HuiFaLiu/opensky-android/releases/tag/v5.4.0) · [核心能力](#核心能力) · [安装与使用](#安装与使用) · [系统架构](#系统架构) · [本地构建](#本地构建与测试)
 
 </div>
 
@@ -42,11 +42,11 @@
 
 ## 核心能力
 
-- **跨应用视觉理解与多模型支持**：内置通义百炼（Qwen）、Gemini、OpenAI、DeepSeek 及自定义 OpenAI 兼容接口配置；本地快捷指令、工作流与 MCP 工具优先零模型直达，复杂多步任务通过流式视觉规划完成。
+- **跨应用视觉理解与多步手势执行**：内置通义百炼（Qwen）、Gemini、OpenAI、DeepSeek 及自定义 OpenAI 兼容接口配置；本地快捷指令、工作流与 MCP 工具优先零模型直达，复杂任务支持单轮多步语义连招、双指多点触控缩放（`PINCH`）与计数类任务进度追踪。
 - **人工优先，随时接管**：执行过程中只要手指触碰屏幕，即刻让权暂停并停止截屏；进入密码输入框、支付页或隐私黑名单应用时立即隐藏全部浮窗；手动处理完后点击恢复或说“继续”即可从断点续跑。
 - **全双工语音与执行期改口**：支持实时双色流式字幕、硬件回声消除与插话打断；支持句内口误纠偏和任务执行中增量修改目标，可逆操作自动补偿，涉及支付/删除/发送等高危或不可逆操作需人工确认。
 - **端侧加密个人记忆**：自动记住用户的显式偏好与约束，通过 Android Keystore + AES-256-GCM 仅保存在本机，写入前过滤敏感隐私与屏幕注入内容；可在「偏好」页随时查看、置顶、一键遗忘或脱敏导出。
-- **国产系统与灵动岛适配**：适配多厂商居中/侧边挖孔屏状态栏单行灵动岛及小米 HyperOS 4.0 原生超级岛；默认零 Root 无障碍执行，亦可选切换 Shizuku 后端。
+- **国产系统与灵动岛适配**：适配多厂商居中/侧边挖孔屏状态栏单行灵动岛及小米 HyperOS 4.0 原生超级岛实时动作进展播报；默认零 Root 无障碍执行，亦可选切换 Shizuku 后端。
 
 ---
 
@@ -54,7 +54,7 @@
 
 ### 1. 下载安装
 
-前往 **[Releases](https://github.com/HuiFaLiu/opensky-android/releases/tag/v5.0.1)** 下载最新 APK（`Sora-v5.0.1-fullNeuralVad-debug.apk`），支持 Android 8.0（API 26）及以上设备。
+前往 **[Releases](https://github.com/HuiFaLiu/opensky-android/releases/tag/v5.4.0)** 下载最新 APK（`Sora-v5.4.0-fullNeuralVad-debug.apk`），支持 Android 8.0（API 26）及以上设备。
 
 > 应用保持 `app.opensky.android` 包名不变，老版本直接覆盖安装不会丢失已授予的系统权限。
 
@@ -135,9 +135,9 @@ Sora 采用 `:core`（纯 JVM 领域引擎，无 Android SDK 依赖）与 `:app`
 
 ```text
 opensky-android/
-├── core/                                   # 纯 JVM 核心模块（47 个 Kotlin 文件，零 Android 依赖）
-│   ├── src/main/kotlin/app/opensky/core/   # 状态机、风控/陈旧/完成守卫、全双工断句与回滚、个人记忆与检索
-│   └── src/test/kotlin/app/opensky/core/   # 256 项核心单测、PII Fuzz、双语召回基准与双工/闭环仿真
+├── core/                                   # 纯 JVM 核心模块（48 个 Kotlin 文件，零 Android 依赖）
+│   ├── src/main/kotlin/app/opensky/core/   # 状态机、风控/陈旧/完成守卫、多点触控几何、全双工断句与回滚、个人记忆与检索
+│   └── src/test/kotlin/app/opensky/core/   # 280 项核心单测、PII Fuzz、双语召回基准与双工/闭环仿真
 ├── app/                                    # Android 运行时与 UI（52 个 Kotlin 文件）
 │   ├── src/main/kotlin/app/opensky/android/
 │   │   ├── agent/                          # 路由、MCP、观察/执行管线、SoraLog、任务轨迹录制与 ZIP 导出
@@ -148,7 +148,7 @@ opensky-android/
 │   │   └── voice/                          # AudioCaptureHub、StreamingAsrClient、VAD 与焦点路由
 │   ├── src/fullNeuralVad/                  # 默认风味：支持端侧 ONNX VAD（无模型时自动回退能量门限）
 │   ├── src/cloudOnly/                      # 轻量风味：纯云端流式识别 + 本地能量门限
-│   └── src/test/kotlin/app/opensky/android/# 111 项 Robolectric + MockWebServer 端到端单测
+│   └── src/test/kotlin/app/opensky/android/# 145 项 Robolectric + MockWebServer 端到端单测
 └── docs/assets/                            # README 视觉资源与架构图
 ```
 
@@ -167,7 +167,7 @@ opensky-android/
 
 ### 运行测试
 
-所有 367 项测试均可离线运行，不依赖真机或外部 API：
+所有 425 项测试均可离线运行，不依赖真机或外部 API：
 
 ```bash
 ./gradlew :core:test :app:testFullNeuralVadDebugUnitTest
