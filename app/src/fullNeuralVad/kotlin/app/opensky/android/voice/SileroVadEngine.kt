@@ -21,14 +21,18 @@ import kotlin.math.sqrt
 class SileroVadEngine(
     private val context: Context?,
     private val onsetFrames: Int = 3,
-    private val endpointFrames: Int = 19,
+    private val endpointFrames: Int = 30,
     private val steadyNoiseMaxFrames: Int = 468
 ) : VadEngine {
     override val frameSamples: Int = 512
 
-    private val fallback = AdaptiveEnergyZcrVad()
+    private val fallback = AdaptiveEnergyZcrVad(endpointFrames = endpointFrames)
     private val released = AtomicBoolean(false)
     private val nativeReady: Boolean
+    @Volatile private var dynamicEndpointFrames: Int = endpointFrames.coerceIn(
+        AdaptiveEnergyZcrVad.MIN_DYNAMIC_ENDPOINT_FRAMES,
+        AdaptiveEnergyZcrVad.MAX_DYNAMIC_ENDPOINT_FRAMES
+    )
     private var inSpeech = false
     private var consecutiveVoiced = 0
     private var consecutiveSilent = 0
@@ -42,7 +46,20 @@ class SileroVadEngine(
     override val name: String
         get() = if (nativeReady) "silero_vad_onnx_v1" else "silero_vad_fallback_energy_zcr"
 
+    override fun setDynamicEndpointFrames(frames: Int) {
+        val clamped = frames.coerceIn(
+            AdaptiveEnergyZcrVad.MIN_DYNAMIC_ENDPOINT_FRAMES,
+            AdaptiveEnergyZcrVad.MAX_DYNAMIC_ENDPOINT_FRAMES
+        )
+        dynamicEndpointFrames = clamped
+        fallback.setDynamicEndpointFrames(clamped)
+    }
+
     override fun reset() {
+        dynamicEndpointFrames = endpointFrames.coerceIn(
+            AdaptiveEnergyZcrVad.MIN_DYNAMIC_ENDPOINT_FRAMES,
+            AdaptiveEnergyZcrVad.MAX_DYNAMIC_ENDPOINT_FRAMES
+        )
         inSpeech = false
         consecutiveVoiced = 0
         consecutiveSilent = 0
@@ -109,7 +126,7 @@ class SileroVadEngine(
             steadyNoiseFrames = 0
             if (inSpeech) {
                 consecutiveSilent++
-                if (consecutiveSilent >= endpointFrames) {
+                if (consecutiveSilent >= dynamicEndpointFrames) {
                     inSpeech = false
                     endpoint = true
                     consecutiveSilent = 0

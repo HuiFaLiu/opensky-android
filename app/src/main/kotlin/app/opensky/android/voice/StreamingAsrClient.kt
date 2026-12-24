@@ -72,6 +72,12 @@ class StreamingAsrClient(
             .pingInterval(20, TimeUnit.SECONDS)
             .build()
 
+        const val DASHSCOPE_MAX_SENTENCE_SILENCE_MS = 1300
+        const val OPENAI_VAD_TYPE = "server_vad"
+        const val OPENAI_VAD_THRESHOLD = 0.55
+        const val OPENAI_VAD_PREFIX_PADDING_MS = 400
+        const val OPENAI_VAD_SILENCE_DURATION_MS = 1100
+
         fun detectTransport(baseUrl: String): TransportKind {
             val lower = baseUrl.lowercase()
             return when {
@@ -80,6 +86,52 @@ class StreamingAsrClient(
                 else -> TransportKind.UNSUPPORTED
             }
         }
+
+        internal fun buildDashScopeRunTaskJson(
+            tid: String,
+            hotwords: List<String> = emptyList(),
+            maxSentenceSilenceMs: Int = DASHSCOPE_MAX_SENTENCE_SILENCE_MS
+        ): String {
+            val params = JSONObject()
+                .put("format", "pcm")
+                .put("sample_rate", 16000)
+                .put("semantic_punctuation_enabled", true)
+                .put("disfluency_removal_enabled", true)
+                .put("max_sentence_silence", maxSentenceSilenceMs)
+            if (hotwords.isNotEmpty()) {
+                params.put("vocabulary_hints", JSONArray(hotwords.take(20)))
+            }
+            return JSONObject()
+                .put("header", JSONObject()
+                    .put("action", "run-task")
+                    .put("task_id", tid)
+                    .put("streaming", "duplex"))
+                .put("payload", JSONObject()
+                    .put("task_group", "audio")
+                    .put("task", "asr")
+                    .put("function", "recognition")
+                    .put("model", "fun-asr-realtime")
+                    .put("parameters", params)
+                    .put("input", JSONObject()))
+                .toString()
+        }
+
+        internal fun buildOpenAiSessionUpdateJson(
+            threshold: Double = OPENAI_VAD_THRESHOLD,
+            prefixPaddingMs: Int = OPENAI_VAD_PREFIX_PADDING_MS,
+            silenceDurationMs: Int = OPENAI_VAD_SILENCE_DURATION_MS
+        ): String =
+            JSONObject()
+                .put("type", "transcription_session.update")
+                .put("session", JSONObject()
+                    .put("input_audio_format", "pcm16")
+                    .put("input_audio_transcription", JSONObject().put("model", "gpt-4o-mini-transcribe"))
+                    .put("turn_detection", JSONObject()
+                        .put("type", OPENAI_VAD_TYPE)
+                        .put("threshold", threshold)
+                        .put("prefix_padding_ms", prefixPaddingMs)
+                        .put("silence_duration_ms", silenceDurationMs)))
+                .toString()
     }
 
     private val transport: TransportKind = detectTransport(baseUrl)
@@ -409,30 +461,6 @@ class StreamingAsrClient(
         }
     }
 
-    private fun buildDashScopeRunTaskJson(tid: String, hotwords: List<String>): String {
-        val params = JSONObject()
-            .put("format", "pcm")
-            .put("sample_rate", 16000)
-            .put("semantic_punctuation_enabled", true)
-            .put("disfluency_removal_enabled", true)
-        if (hotwords.isNotEmpty()) {
-            params.put("vocabulary_hints", JSONArray(hotwords.take(20)))
-        }
-        return JSONObject()
-            .put("header", JSONObject()
-                .put("action", "run-task")
-                .put("task_id", tid)
-                .put("streaming", "duplex"))
-            .put("payload", JSONObject()
-                .put("task_group", "audio")
-                .put("task", "asr")
-                .put("function", "recognition")
-                .put("model", "fun-asr-realtime")
-                .put("parameters", params)
-                .put("input", JSONObject()))
-            .toString()
-    }
-
     private fun buildDashScopeFinishTaskJson(tid: String): String =
         JSONObject()
             .put("header", JSONObject()
@@ -440,13 +468,5 @@ class StreamingAsrClient(
                 .put("task_id", tid)
                 .put("streaming", "duplex"))
             .put("payload", JSONObject().put("input", JSONObject()))
-            .toString()
-
-    private fun buildOpenAiSessionUpdateJson(): String =
-        JSONObject()
-            .put("type", "transcription_session.update")
-            .put("session", JSONObject()
-                .put("input_audio_format", "pcm16")
-                .put("input_audio_transcription", JSONObject().put("model", "gpt-4o-mini-transcribe")))
             .toString()
 }

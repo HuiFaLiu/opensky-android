@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Real-time Gemini Live WebSocket client ported directly from opensky/app/gemini-wire.js:
  * - Bidirectional BidiGenerateContent WebSocket
- * - 16kHz PCM16 mono AudioRecord uplink + automaticActivityDetection (silenceDurationMs: 260)
+ * - 16kHz PCM16 mono AudioRecord uplink + automaticActivityDetection (silenceDurationMs: 1100, prefixPaddingMs: 400, END_SENSITIVITY_LOW)
  * - 24kHz PCM16 mono AudioTrack downlink with instant barge-in flush on `interrupted`
  * - Live JPEG screen frame streaming + NON_BLOCKING `mobile_action` tool calling
  * - Session resumption handle support
@@ -449,6 +449,19 @@ class GeminiLiveClient(
         internal fun redactSecrets(raw: String): String =
             SECRET_REGEX.replace(raw, "[REDACTED]").take(180)
 
+        const val DEFAULT_SILENCE_DURATION_MS = 1100
+        const val DEFAULT_PREFIX_PADDING_MS = 400
+        const val DEFAULT_END_OF_SPEECH_SENSITIVITY = "END_SENSITIVITY_LOW"
+
+        internal fun buildAutomaticActivityDetectionConfig(
+            silenceDurationMs: Int = DEFAULT_SILENCE_DURATION_MS,
+            prefixPaddingMs: Int = DEFAULT_PREFIX_PADDING_MS,
+            endOfSpeechSensitivity: String = DEFAULT_END_OF_SPEECH_SENSITIVITY
+        ): JSONObject = JSONObject()
+            .put("silenceDurationMs", silenceDurationMs)
+            .put("prefixPaddingMs", prefixPaddingMs)
+            .put("endOfSpeechSensitivity", endOfSpeechSensitivity)
+
         private const val MAX_WS_QUEUE_BYTES = 512_000L
         private const val FRAME_HEARTBEAT_MS = 10_000L
         fun computeReconnectDelayMs(attempt: Int): Long {
@@ -462,7 +475,14 @@ class GeminiLiveClient(
             return if (trimmed.isNotEmpty()) "$base?key=$trimmed" else base
         }
 
-        fun buildSetupJson(model: String, preferences: String = "", resumeHandle: String? = null): JSONObject {
+        fun buildSetupJson(
+            model: String,
+            preferences: String = "",
+            resumeHandle: String? = null,
+            silenceDurationMs: Int = DEFAULT_SILENCE_DURATION_MS,
+            prefixPaddingMs: Int = DEFAULT_PREFIX_PADDING_MS,
+            endOfSpeechSensitivity: String = DEFAULT_END_OF_SPEECH_SENSITIVITY
+        ): JSONObject {
             val systemText = buildString {
                 append("You are Opensky on Android. You receive a live phone screen view. ")
                 append("Wait for a spoken or typed request. Never act on a screen change alone. ")
@@ -484,7 +504,11 @@ class GeminiLiveClient(
                     "realtimeInputConfig",
                     JSONObject().put(
                         "automaticActivityDetection",
-                        JSONObject().put("silenceDurationMs", 260)
+                        buildAutomaticActivityDetectionConfig(
+                            silenceDurationMs = silenceDurationMs,
+                            prefixPaddingMs = prefixPaddingMs,
+                            endOfSpeechSensitivity = endOfSpeechSensitivity
+                        )
                     )
                 )
                 .put("contextWindowCompression", JSONObject().put("slidingWindow", JSONObject()))

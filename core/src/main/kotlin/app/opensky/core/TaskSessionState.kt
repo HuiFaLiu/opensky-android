@@ -1,5 +1,15 @@
 package app.opensky.core
 
+import java.util.concurrent.CopyOnWriteArrayList
+
+data class GoalPatch(
+    val epoch: Long,
+    val kind: GoalPatchKind,
+    val rawText: String,
+    val cleanedText: String,
+    val timestampMs: Long
+)
+
 /**
  * Consolidates all mutable per-task execution state previously scattered across AgentOrchestrator,
  * ensuring ASK_USER, barge-in steering, and human-yield resume reset recovery counters cleanly
@@ -15,6 +25,11 @@ class TaskSessionState(
     val completionGuard: CompletionGuard = CompletionGuard(),
     val tierController: AdaptiveTierController = AdaptiveTierController()
 ) {
+    val originalGoal: String = goal
+    @Volatile var steerEpoch: Long = 0L
+    private val goalPatches = CopyOnWriteArrayList<GoalPatch>()
+    private val steerLock = Any()
+
     var activeZoom: ZoomRegion? = null
     var returnedFromZoom: Boolean = false
     var zoomCount: Int = 0
@@ -46,6 +61,58 @@ class TaskSessionState(
     var lastTurnIndex: Int = 0
     val stepHistory: MutableList<String> = mutableListOf()
     val executedInCurrentStream: MutableList<ActionStep> = mutableListOf()
+
+    /**
+     * Atomically advances [steerEpoch] and appends an incremental [GoalPatch].
+     * Returns the new monotonic [steerEpoch].
+     */
+    fun applyGoalPatch(
+        kind: GoalPatchKind,
+        rawText: String,
+        cleanedText: String = rawText,
+        timestampMs: Long = System.currentTimeMillis()
+    ): Long = synchronized(steerLock) {
+        val nextEpoch = steerEpoch + 1L
+        steerEpoch = nextEpoch
+        val normalizedClean = cleanedText.trim().ifBlank { rawText.trim() }
+        goalPatches.add(
+            GoalPatch(
+                epoch = nextEpoch,
+                kind = kind,
+                rawText = rawText,
+                cleanedText = normalizedClean,
+                timestampMs = timestampMs
+            )
+        )
+        nextEpoch
+    }
+
+    /** Composes [originalGoal] with ordered incremental goal patches without dropping prior constraints. */
+    fun effectiveGoal(): String {
+        val active = goalPatches.filter { it.kind != GoalPatchKind.NONE && it.cleanedText.isNotBlank() }
+        if (active.isEmpty()) return originalGoal
+        return buildString {
+            if (originalGoal.isNotBlank()) {
+                append(originalGoal)
+            }
+            for (patch in active) {
+                if (isNotEmpty()) append("；")
+                val tag = when (patch.kind) {
+                    GoalPatchKind.ADD_CONSTRAINT -> "补充"
+                    GoalPatchKind.MODIFY_PARAM -> "修改"
+                    GoalPatchKind.REPLACE_TARGET -> "替换"
+                    GoalPatchKind.CANCEL -> "取消"
+                    GoalPatchKind.PAUSE -> "暂停"
+                    GoalPatchKind.NONE -> continue
+                }
+                append("[").append(tag).append("]").append(patch.cleanedText)
+            }
+        }
+    }
+
+    fun currentPatches(): List<GoalPatch> = goalPatches.toList()
+
+    fun isEpochCurrent(epoch: Long): Boolean = steerEpoch == epoch
 
     /** Resets transient loop/recovery signals after ASK_USER, barge-in, or human-yield resume. */
     fun resetRecoverySignals(keepGuardHint: String? = null) {

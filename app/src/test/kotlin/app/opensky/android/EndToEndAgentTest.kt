@@ -90,7 +90,7 @@ class EndToEndAgentTest {
         val setup = GeminiLiveClient.buildSetupJson("gemini-2.5-flash-native-audio-preview-09-2025", "偏好中文", "handle_123")
         val inner = setup.getJSONObject("setup")
         assertEquals("models/gemini-2.5-flash-native-audio-preview-09-2025", inner.getString("model"))
-        assertEquals(260, inner.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection").getInt("silenceDurationMs"))
+        assertEquals(GeminiLiveClient.DEFAULT_SILENCE_DURATION_MS, inner.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection").getInt("silenceDurationMs"))
         assertEquals("handle_123", inner.getJSONObject("sessionResumption").getString("handle"))
         val decl = inner.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations").getJSONObject(0)
         assertEquals("mobile_action", decl.getString("name"))

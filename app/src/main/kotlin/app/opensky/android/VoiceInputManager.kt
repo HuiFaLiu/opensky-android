@@ -63,9 +63,11 @@ class VoiceInputManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private val vadEngine = VadEngineFactory.create(context.applicationContext)
+
     val captureHub: AudioCaptureHub = AudioCaptureHub(
         context = context.applicationContext,
-        vadEngine = VadEngineFactory.create(context.applicationContext),
+        vadEngine = vadEngine,
         onDemotedToMediaSafePersist = { demoted -> prefs?.aecFallbackToMediaSafe = demoted },
         initialAecDemoted = prefs?.aecFallbackToMediaSafe == true,
         ttsSpeakingProvider = isTtsSpeaking
@@ -96,8 +98,10 @@ class VoiceInputManager(
     @Volatile private var latestWssText: String = ""
     @Volatile private var lastAmpPostMs: Long = 0L
     @Volatile private var lastPostedAmp: Float = -1f
+    @Volatile private var bargeInConsecutiveFrames: Int = 0
+    @Volatile private var bargeInTriggeredForUtterance: Boolean = false
 
-    // Bounded 280ms pre-speech ring + 18s fallback PCM buffer (single-shot HTTP fallback on WSS error)
+    // Bounded 480ms pre-speech ring + 18s fallback PCM buffer (single-shot HTTP fallback on WSS error)
     private val pcmLock = Any()
     private val preSpeechRing = ArrayDeque<ByteArray>()
     private var preSpeechBytes = 0
@@ -105,9 +109,17 @@ class VoiceInputManager(
     @Volatile private var speechStarted = false
 
     companion object {
-        private const val PRE_SPEECH_MAX_BYTES = 9_216     // ~288ms @ 16kHz PCM16
+        private const val PRE_SPEECH_MAX_BYTES = 15_360    // 480ms @ 16kHz PCM16 (> 320ms onsetFrames + 160ms margin)
         private const val FALLBACK_PCM_MAX_BYTES = 576_000 // 18s @ 16kHz PCM16
         private const val MIN_UTTERANCE_BYTES = 6_400      // 200ms
+        private const val DEFAULT_ENDPOINT_FRAMES = 30     // 960ms @ 32ms/frame
+        private const val EXTENDED_ENDPOINT_FRAMES = 46    // 1472ms @ 32ms/frame for incomplete/repair tails
+        private const val TTS_BARGE_IN_HYSTERESIS_FRAMES = 6 // ~192ms @ 32ms/frame consecutive frames
+
+        private val INCOMPLETE_MANDARIN_TAIL_CUES = listOf(
+            "的", "把", "给", "在", "然后", "还有", "顺便",
+            "帮我", "打开", "查一下", "点一杯", "不对", "不是", "换成", "改成"
+        )
 
         fun encodePcm16ToWav(pcm: ByteArray, sampleRate: Int = 16_000, channels: Int = 1): ByteArray {
             val byteRate = sampleRate * channels * 2
@@ -269,6 +281,7 @@ class VoiceInputManager(
 
     private fun startHubCapture(mode: CaptureMode) {
         clearUtteranceBuffers()
+        vadEngine.setDynamicEndpointFrames(DEFAULT_ENDPOINT_FRAMES)
         wssFailedForUtterance.set(false)
         latestWssText = ""
         val isDictation = (mode == CaptureMode.ACTIVE_DICTATION)
@@ -320,6 +333,36 @@ class VoiceInputManager(
         if (!ok) wssFailedForUtterance.set(true)
     }
 
+    private fun maybeTriggerTtsBargeIn(frame: CaptureFrame) {
+        if (frame.mode != CaptureMode.TASK_BARGE_IN || bargeInTriggeredForUtterance) return
+        val ttsNow = isTtsSpeaking()
+        val mediaNow = captureHub.isExternalMediaPlaying()
+        val requiredOnsetSnrDb = when {
+            ttsNow && mediaNow -> 20f
+            ttsNow -> 18f
+            mediaNow -> 16f
+            else -> 12f
+        }
+        val vad = frame.vad
+        // Require consecutive qualified frames during TTS playback so brief coughs/spikes
+        // do not prematurely mute TTS; WSS utterance still opens for full transcript evaluation.
+        if (vad.snrDb >= requiredOnsetSnrDb && vad.speechProb >= 0.65f) {
+            bargeInConsecutiveFrames++
+            if (!ttsNow || bargeInConsecutiveFrames >= TTS_BARGE_IN_HYSTERESIS_FRAMES) {
+                bargeInTriggeredForUtterance = true
+                onSpeechOnsetBargeIn?.invoke()
+            }
+        } else {
+            bargeInConsecutiveFrames = 0
+        }
+    }
+
+    private fun hasIncompleteMandarinTail(text: String): Boolean {
+        val cleaned = text.trim().trimEnd('，', ',', '、', '。', '…', '.', ' ', '　')
+        if (cleaned.isEmpty()) return false
+        return INCOMPLETE_MANDARIN_TAIL_CUES.any { cleaned.endsWith(it) }
+    }
+
     private fun handleCaptureFrame(frame: CaptureFrame) {
         // Normalize RMS dBFS (-60..0) -> 0..1 amplitude for CompactVoiceWaveView
         val normAmp = ((frame.rmsDbfs + 60f) / 45f).coerceIn(0.04f, 1f)
@@ -346,20 +389,10 @@ class VoiceInputManager(
             if (vad.isSpeechOnset) {
                 speechStarted = true
                 utteranceStartMs = frame.capturedAtMs
+                bargeInConsecutiveFrames = 0
+                bargeInTriggeredForUtterance = false
                 if (frame.mode == CaptureMode.TASK_BARGE_IN) {
-                    val ttsNow = isTtsSpeaking()
-                    val mediaNow = captureHub.isExternalMediaPlaying()
-                    val requiredOnsetSnrDb = when {
-                        ttsNow && mediaNow -> 20f
-                        ttsNow -> 18f
-                        mediaNow -> 16f
-                        else -> 12f
-                    }
-                    // Guard against brief coughs / media spikes muting TTS prematurely;
-                    // WSS utterance still opens so real speech is evaluated on final transcript.
-                    if (vad.snrDb >= requiredOnsetSnrDb && vad.speechProb >= 0.65f) {
-                        onSpeechOnsetBargeIn?.invoke()
-                    }
+                    maybeTriggerTtsBargeIn(frame)
                     val curUtt = activeUtteranceId.get()
                     if (finishedForUtterance.get() >= curUtt) {
                         val nextUtt = utteranceSeq.incrementAndGet()
@@ -382,6 +415,10 @@ class VoiceInputManager(
             return
         }
 
+        if (frame.mode == CaptureMode.TASK_BARGE_IN) {
+            maybeTriggerTtsBargeIn(frame)
+        }
+
         synchronized(pcmLock) {
             if (utterancePcm.size() + pcmBytes.size <= FALLBACK_PCM_MAX_BYTES) {
                 utterancePcm.write(pcmBytes)
@@ -391,7 +428,9 @@ class VoiceInputManager(
             asrClient?.pushPcm16(pcmBytes)
         }
 
-        if (vad.isEndpoint || vad.shouldInvalidateEarly) {
+        if (vad.shouldInvalidateEarly && latestWssText.trim().isEmpty()) {
+            discardInvalidatedUtterance(frame.mode, activeUtteranceId.get())
+        } else if (vad.isEndpoint || vad.shouldInvalidateEarly) {
             finishActiveUtterance(frame.mode, activeUtteranceId.get())
         }
     }
@@ -417,12 +456,36 @@ class VoiceInputManager(
                 onDualColorPartial?.invoke(ev.stableText, ev.tentativeText, ev.ttftMs)
             }
             if (!ev.isFinal && combined.isNotEmpty()) {
+                val targetFrames = if (hasIncompleteMandarinTail(combined)) {
+                    EXTENDED_ENDPOINT_FRAMES
+                } else {
+                    DEFAULT_ENDPOINT_FRAMES
+                }
+                vadEngine.setDynamicEndpointFrames(targetFrames)
                 val elapsed = (System.currentTimeMillis() - utteranceStartMs).coerceAtLeast(0L)
                 mainHandler.post { onSpeculativePartial?.invoke(combined, elapsed) }
             }
         }
         if (ev.isFinal) {
             dispatchFinalTranscriptOnce(mode, uttId, combined)
+        }
+    }
+
+    private fun discardInvalidatedUtterance(mode: CaptureMode, uttId: Long) {
+        while (true) {
+            val prev = finishedForUtterance.get()
+            if (uttId <= prev) return
+            if (finishedForUtterance.compareAndSet(prev, uttId)) break
+        }
+        wssFallbackJob?.cancel()
+        latestWssText = ""
+        vadEngine.setDynamicEndpointFrames(DEFAULT_ENDPOINT_FRAMES)
+        clearUtteranceBuffers()
+        asrClient?.abortSession()
+        if (mode == CaptureMode.ACTIVE_DICTATION) {
+            listening.set(false)
+            ioScope.launch { captureHub.switchMode(CaptureMode.IDLE_OFF, null) }
+            mainHandler.post { onStatus("未检测到有效语音") }
         }
     }
 
@@ -438,8 +501,11 @@ class VoiceInputManager(
             preSpeechRing.clear()
             preSpeechBytes = 0
             speechStarted = false
+            bargeInConsecutiveFrames = 0
+            bargeInTriggeredForUtterance = false
             bytes
         }
+        vadEngine.setDynamicEndpointFrames(DEFAULT_ENDPOINT_FRAMES)
         if (mode == CaptureMode.ACTIVE_DICTATION) {
             listening.set(false)
             ioScope.launch { captureHub.switchMode(CaptureMode.IDLE_OFF, null) }
@@ -537,6 +603,8 @@ class VoiceInputManager(
             preSpeechBytes = 0
             utterancePcm.reset()
             speechStarted = false
+            bargeInConsecutiveFrames = 0
+            bargeInTriggeredForUtterance = false
         }
     }
 

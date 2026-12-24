@@ -40,6 +40,7 @@ object StreamingIntentGate {
 
     private val negationCues = listOf(
         "别", "不要", "不用", "先别", "别帮我", "暂停", "取消", "算了", "停止",
+        "不对", "不是", "换成", "改成", "重说", "错了", "还是",
         "don't", "dont", "do not", "not ", "never ", "stop "
     )
 
@@ -77,6 +78,11 @@ object StreamingIntentGate {
         val matchedNegation = negationCues.firstOrNull { lower.contains(it) }
         if (matchedNegation != null) {
             return Decision.Blocked("negation_cue:$matchedNegation")
+        }
+
+        // Suppress speculative pre-launch while the clause ends with a dangling connector/verb
+        if (AdaptiveEndpointPolicy.findDanglingTail(text) != null) {
+            return Decision.WaitMore
         }
 
         // 1. Safe speculative OPEN_APP when user clearly named an app

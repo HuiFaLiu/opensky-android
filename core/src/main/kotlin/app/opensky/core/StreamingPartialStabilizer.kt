@@ -6,13 +6,28 @@ package app.opensky.core
  * v3.0 R-03 hardening: enforces `openAppOnly = true` so speculative live dictation ONLY pre-launches
  * OPEN_APP (with an Undo chip), never issuing irreversible SCROLL/BACK/RECALL_SCREEN mid-sentence.
  */
-class StreamingPartialStabilizer {
+class StreamingPartialStabilizer(
+    private val minHoldSpeechMs: Long = 350L,
+    private val requireConsecutiveHits: Int = 2,
+    private val suppressIncompleteClauses: Boolean = true
+) {
     private var lastCandidateKey: String? = null
     private var consecutiveHits: Int = 0
     private val dispatchedKeys = mutableSetOf<String>()
     private val dispatchedSteps = mutableListOf<ActionStep>()
 
-    fun onPartial(partialText: String, speechDurationMs: Long): StreamingIntentGate.Decision {
+    @JvmOverloads
+    fun onPartial(
+        partialText: String,
+        speechDurationMs: Long,
+        silenceDurationMs: Long = 0L
+    ): StreamingIntentGate.Decision {
+        if (suppressIncompleteClauses && AdaptiveEndpointPolicy.findDanglingTail(partialText) != null) {
+            lastCandidateKey = null
+            consecutiveHits = 0
+            return StreamingIntentGate.Decision.WaitMore
+        }
+
         val raw = StreamingIntentGate.evaluatePartial(
             partialText = partialText,
             speechDurationMs = speechDurationMs,
@@ -45,7 +60,9 @@ class StreamingPartialStabilizer {
                     }
                     else -> partialText.trim().length >= 5
                 }
-                if (consecutiveHits >= 2 || (speechDurationMs >= 350L && hasContinuationClause)) {
+                val meetsHold = speechDurationMs >= minHoldSpeechMs &&
+                    (hasContinuationClause || silenceDurationMs >= AdaptiveEndpointPolicy.DEFAULT_HOLD_MS)
+                if (consecutiveHits >= requireConsecutiveHits || meetsHold) {
                     dispatchedKeys.add(raw.dedupKey)
                     dispatchedSteps.add(raw.step)
                     raw
@@ -65,5 +82,14 @@ class StreamingPartialStabilizer {
         consecutiveHits = 0
         dispatchedKeys.clear()
         dispatchedSteps.clear()
+    }
+
+    companion object {
+        /** Safer v4.6.0 preset that avoids speculative launches at ~300ms during unfinished clauses. */
+        fun conservative(): StreamingPartialStabilizer = StreamingPartialStabilizer(
+            minHoldSpeechMs = AdaptiveEndpointPolicy.DEFAULT_HOLD_MS,
+            requireConsecutiveHits = 3,
+            suppressIncompleteClauses = true
+        )
     }
 }
