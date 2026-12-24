@@ -8,13 +8,13 @@
 
 **原生安卓全双工多模态 GUI 智能体 · 纯 Kotlin 单 APK · 免电脑 · 免 Root · 免 GMS**
 
-[![Release](https://img.shields.io/badge/Release-v5.0.0-0A84FF?style=for-the-badge)](https://github.com/HuiFaLiu/opensky-android/releases/tag/v5.0.0)
+[![Release](https://img.shields.io/badge/Release-v5.0.1-0A84FF?style=for-the-badge)](https://github.com/HuiFaLiu/opensky-android/releases/tag/v5.0.1)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--34%2B)-30D158?style=for-the-badge&logo=android&logoColor=white)](#快速上手普通用户)
 [![Kotlin](https://img.shields.io/badge/Kotlin-100%25%20Pure-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](#开发者指南)
 [![Zero GMS](https://img.shields.io/badge/Chinese%20ROM-Zero--GMS%20Ready-5E5CE6?style=for-the-badge)](#国产系统权限说明)
-[![Tests](https://img.shields.io/badge/Offline%20Tests-357%2F357%20Pass-248A3D?style=for-the-badge)](#运行测试与闭环评测)
+[![Tests](https://img.shields.io/badge/Offline%20Tests-367%2F367%20Pass-248A3D?style=for-the-badge)](#运行测试与闭环评测)
 
-[立即下载 APK](https://github.com/HuiFaLiu/opensky-android/releases/tag/v5.0.0) · [v5.0.0 更新要点](#v500-个人记忆与全双工核心迭代) · [快速上手](#快速上手普通用户) · [核心特性](#核心特性) · [系统架构](#系统架构与工作原理) · [开发者构建](#开发者指南)
+[立即下载 APK](https://github.com/HuiFaLiu/opensky-android/releases/tag/v5.0.1) · [v5.0.1 更新要点](#v501-个人记忆与全双工核心迭代) · [快速上手](#快速上手普通用户) · [核心特性](#核心特性) · [系统架构](#系统架构与工作原理) · [开发者构建](#开发者指南)
 
 </div>
 
@@ -34,7 +34,7 @@
   <img src="docs/assets/sora-v37-ux-showcase.jpg" alt="Sora v3.7.0 Apple Liquid Glass Dual-Theme UI Showcase" width="100%" />
 </div>
 
-Sora v5.0.0 采用 **Apple Liquid Glass 磨砂玻璃视觉语言**，自动跟随系统浅色 / 深色主题，并构建了适配 **HyperOS 4.0 原生超级岛及多 OEM 挖孔屏** 的状态栏单行灵动岛与三层原子悬浮窗体系（含 120fps GPU 过渡、敏感设置页适配、空闲自动收拢与主界面智能避让）：
+Sora v5.0.1 采用 **Apple Liquid Glass 磨砂玻璃视觉语言**，自动跟随系统浅色 / 深色主题，并构建了适配 **HyperOS 4.0 原生超级岛及多 OEM 挖孔屏** 的状态栏单行灵动岛与三层原子悬浮窗体系（含 120fps GPU 过渡、敏感设置页适配、空闲自动收拢与主界面智能避让）：
 
 <div align="center">
   <img src="docs/assets/sora-overlay-layers.svg" alt="Sora v3.7.0 Three-Layer Atomic Overlay Anatomy" width="100%" />
@@ -56,15 +56,15 @@ Sora v5.0.0 采用 **Apple Liquid Glass 磨砂玻璃视觉语言**，自动跟�
 
 ---
 
-## v5.0.0 个人记忆与全双工核心迭代
+## v5.0.1 个人记忆与全双工核心迭代
 
-`v4.4.0 → v5.0.0` 连续完成全双工语音可控性与 **Personal Agent 长期记忆安全闭环** 六轮演进（主源码扩展至 **99 个 Kotlin 文件**，离线测试跃升至 **357 项**）：
+`v4.4.0 → v5.0.1` 连续完成全双工语音可控性与 **Personal Agent 长期记忆安全闭环** 多轮演进（主源码扩展至 **99 个 Kotlin 文件**，离线测试跃升至 **367 项**）：
 
 | 版本 | 核心演进内容 |
 | --- | --- |
 | **`v4.5.0–v4.8.0`** | **全双工语音与可逆执行**：端侧意图门控与真实 SNR 估测、自适应端点断句与口误自修复缓冲、执行期增量目标修订与原子 Epoch 围栏、`ActionJournal` 可逆动作日志与 `DeltaFeedbackFormatter` 增量微反馈 |
 | **`v4.9.0`** | **个人记忆地基与防投毒防线**：新增 `PiiScrubber`（全角归一化 + 7 类高危隐私硬拦截）、`MemoryGraph`（双时间线图谱 + 信任分层防降级覆盖 + 级联遗忘）、`MemoryWriteGate`（四重防屏幕提示词注入闸门）、`PreferenceExtractor` 及 `MemoryStore`（AndroidKeystore + AES-256-GCM 端侧加密落盘） |
-| **`v5.0.0`** | **混合召回、KV 缓存安全注入与 Memory Inspector UI**：新增零 NDK `MemoryRetriever`（CJK Bigram + BM25 + RRF 语义融合 SPI）、`MemoryFormatter`（Segment 2 确定性稳定画像 + Segment 4 `≤250 tokens` 动态召回尾），并在「偏好」页上线**个人记忆库管理面板**（置顶、一键级联遗忘、清空确认、脱敏 Markdown/JSON 导出） |
+| **`v5.0.0–v5.0.1`** | **混合召回、KV 缓存安全注入、全链路接线与 Memory Inspector UI**：零 NDK `MemoryRetriever`（CJK Bigram + BM25 + RRF SPI）、`MemoryFormatter`（Segment 2 确定性稳定画像 + Segment 4 无截断 `redactForPrompt` 动态尾）、进程级 `MemoryStore.shared` 单例与 `StateFlow` 实时同步、隐私黑名单实时前台包名传递、`VoiceInputManager` 全双工端点与口误自修复接线及「偏好」页**个人记忆库管理面板** |
 - **多模型自由切换 + 零盲点低延迟流式管线**：
   - 内置 **通义百炼（Qwen）/ Gemini / OpenAI / DeepSeek / 任意 OpenAI 兼容接口** 预设，填入自己的 API Key 即可使用；
   - 结合 **T0 零 Token 应用预启**、**四级协议优先路由**（断点续接 → 快捷指令宏 → MCP 工具 → 本地指令 → 视觉闭环）、**`<14KB` 空白过渡帧自动重抓**、**三级自适应感知**与 **SSE Step-0 投机早发**，兼顾速度、准确率与 Token 成本。
@@ -79,7 +79,7 @@ Sora v5.0.0 采用 **Apple Liquid Glass 磨砂玻璃视觉语言**，自动跟�
 
 ### 1. 下载与安装
 
-前往 **[GitHub Releases (v5.0.0)](https://github.com/HuiFaLiu/opensky-android/releases/tag/v5.0.0)** 下载 `Sora-v5.0.0-fullNeuralVad-debug.apk` 并安装到安卓手机（Android 8.0 及以上）。
+前往 **[GitHub Releases (v5.0.1)](https://github.com/HuiFaLiu/opensky-android/releases/tag/v5.0.1)** 下载 `Sora-v5.0.1-fullNeuralVad-debug.apk` 并安装到安卓手机（Android 8.0 及以上）。
 
 > **平滑升级提示**：应用保留 `app.opensky.android` 包名，从早期版本直接覆盖安装不会丢失已授予的无障碍、悬浮窗与麦克风权限。
 
@@ -172,7 +172,7 @@ opensky-android/
 │   │                                       # PiiScrubber, MemoryGraph, MemoryWriteGate, PreferenceExtractor,
 │   │                                       # MemoryRetriever, MemoryFormatter, ActionJournal, SemanticTurnDetector,
 │   │                                       # SystemDialogDetector, IslandStatusSanitizer, TaskSessionState
-│   └── src/test/kotlin/app/opensky/core/   # 255 项核心单测 + PII Fuzz + 双语召回基准 + 闭环/双工对抗仿真
+│   └── src/test/kotlin/app/opensky/core/   # 256 项核心单测 + PII Fuzz + 双语召回基准 + 闭环/双工对抗仿真
 ├── app/                                    # Android 运行时与 UI（52 个 Kotlin 文件 + 12 矢量图标）
 │   ├── src/main/kotlin/app/opensky/android/
 │   │   ├── agent/                          # ProtocolFirstRouter, McpJsonRpcClient, TurnObservationManager,
@@ -189,7 +189,7 @@ opensky-android/
 │   │                                       # OverlayService, CutoutDetector, HyperIslandNotifier, PrefsStore
 │   ├── src/fullNeuralVad/                  # 默认风味：支持端侧 ONNX 神经 VAD + 能量回退
 │   ├── src/cloudOnly/                      # 轻量风味：云端识别 + 本地能量门限
-│   └── src/test/kotlin/app/opensky/android/# 102 项 Robolectric + MockWebServer 端到端与记忆/全双工集成单测
+│   └── src/test/kotlin/app/opensky/android/# 111 项 Robolectric + MockWebServer 端到端与记忆/全双工集成单测
 └── docs/assets/                            # README 视觉横幅、C4 架构蓝图与 UML 2.5.1 时序图
 ```
 
@@ -214,7 +214,7 @@ Release 构建默认开启 R8 代码压缩、资源裁剪与 `arm64-v8a` ABI 精
 
 ### 运行测试与闭环评测
 
-全部 357 项测试（`:core:test` 255 项 + `:app:testFullNeuralVadDebugUnitTest` 102 项）均可在本地离线毫秒/秒级运行，无需连接真机或外网模型：
+全部 367 项测试（`:core:test` 256 项 + `:app:testFullNeuralVadDebugUnitTest` 111 项）均可在本地离线毫秒/秒级运行，无需连接真机或外网模型：
 
 ```bash
 # 运行全部核心单测、22 场景闭环对抗仿真、SSE 模糊测试与 App 端到端单测
