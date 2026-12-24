@@ -133,6 +133,8 @@ class VoiceInputManager(
 
     fun isListening(): Boolean = listening.get()
     fun isStandbyActive(): Boolean = standbyActive.get()
+    fun getLastSpeechSnrDb(): Float = captureHub.getLastSpeechSnrDb()
+    fun isExternalMediaPlaying(): Boolean = captureHub.isExternalMediaPlaying()
 
     fun openPostTaskFollowUpWindow(durationMs: Long = 10_000L) {
         followUpUntilMs = System.currentTimeMillis() + durationMs
@@ -345,8 +347,19 @@ class VoiceInputManager(
                 speechStarted = true
                 utteranceStartMs = frame.capturedAtMs
                 if (frame.mode == CaptureMode.TASK_BARGE_IN) {
-                    // Instant <5ms TTS narration cut-off without tearing down AgentOrchestrator task state
-                    onSpeechOnsetBargeIn?.invoke()
+                    val ttsNow = isTtsSpeaking()
+                    val mediaNow = captureHub.isExternalMediaPlaying()
+                    val requiredOnsetSnrDb = when {
+                        ttsNow && mediaNow -> 20f
+                        ttsNow -> 18f
+                        mediaNow -> 16f
+                        else -> 12f
+                    }
+                    // Guard against brief coughs / media spikes muting TTS prematurely;
+                    // WSS utterance still opens so real speech is evaluated on final transcript.
+                    if (vad.snrDb >= requiredOnsetSnrDb && vad.speechProb >= 0.65f) {
+                        onSpeechOnsetBargeIn?.invoke()
+                    }
                     val curUtt = activeUtteranceId.get()
                     if (finishedForUtterance.get() >= curUtt) {
                         val nextUtt = utteranceSeq.incrementAndGet()

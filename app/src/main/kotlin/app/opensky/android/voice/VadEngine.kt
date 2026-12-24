@@ -105,7 +105,12 @@ class AdaptiveEnergyZcrVad(
         }
 
         val snrDb = rmsDbfs - noiseFloorDbfs
-        val onsetSnrThreshold = if (ttsSpeaking) 18f else 12f
+        val onsetSnrThreshold = when {
+            ttsSpeaking && musicActive -> 20f
+            ttsSpeaking -> 18f
+            musicActive -> 16f
+            else -> 12f
+        }
         val minFloorDbfs = when {
             musicActive -> -30f
             ttsSpeaking -> -32f

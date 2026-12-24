@@ -1,7 +1,11 @@
 package app.opensky.android.voice
 
 import app.opensky.core.BargeInController
+import app.opensky.core.IntentGateClass
+import app.opensky.core.IntentGateContext
+import app.opensky.core.IntentGatePolicy
 import app.opensky.core.RiskEffect
+import app.opensky.core.SessionMode
 import app.opensky.core.StreamingIntentGate
 
 /**
@@ -35,6 +39,7 @@ sealed interface RoutedVoiceOutcome {
     data class ApprovalBlockedHighRisk(val reason: String) : RoutedVoiceOutcome
     object ResumeTask : RoutedVoiceOutcome
     object CancelTask : RoutedVoiceOutcome
+    data class SilentDrop(val reason: String) : RoutedVoiceOutcome
     object Ignored : RoutedVoiceOutcome
 }
 
@@ -84,7 +89,10 @@ object VoiceFocusRouter {
         approvalRisk: RiskEffect = RiskEffect.NONE,
         requireManualTap: Boolean = false,
         speechDurationMs: Long = 0L,
-        dispatchedEarlyKeys: Set<String> = emptySet()
+        dispatchedEarlyKeys: Set<String> = emptySet(),
+        musicActive: Boolean = false,
+        isAgentRunning: Boolean = false,
+        foregroundPackage: String? = null
     ): RoutedVoiceOutcome {
         val cleaned = utterance.trim().trim('，', '。', '！', '？', ',', '.', '!', '?').trim()
         if (cleaned.isEmpty()) return RoutedVoiceOutcome.Ignored
@@ -105,7 +113,23 @@ object VoiceFocusRouter {
                         RoutedVoiceOutcome.Ignored
                     }
                 } else {
-                    RoutedVoiceOutcome.NewCommand(cleaned)
+                    val gate = IntentGatePolicy.evaluate(
+                        rawText = cleaned,
+                        ctx = IntentGateContext(
+                            mode = SessionMode.ARMED,
+                            foregroundPackage = foregroundPackage,
+                            isAgentRunning = isAgentRunning,
+                            musicPlaybackActive = musicActive,
+                            snrDb = snrDb,
+                            isFinal = true,
+                            speechDurationMs = speechDurationMs
+                        )
+                    )
+                    when (gate.intent) {
+                        IntentGateClass.AMBIENT_IGNORE,
+                        IntentGateClass.WAIT_MORE -> RoutedVoiceOutcome.SilentDrop(gate.reason)
+                        else -> RoutedVoiceOutcome.NewCommand(cleaned)
+                    }
                 }
             }
 
@@ -115,7 +139,8 @@ object VoiceFocusRouter {
                     utterance = cleaned,
                     activeGoal = activeGoal,
                     snrDb = snrDb,
-                    wakePrefix = wakePrefix
+                    wakePrefix = wakePrefix,
+                    minControlSnrDb = if (musicActive) 14f else 10f
                 )
                 if (dec.action == BargeInController.Action.IGNORE) {
                     RoutedVoiceOutcome.Ignored
@@ -159,7 +184,8 @@ object VoiceFocusRouter {
                     utterance = cleaned,
                     activeGoal = activeGoal,
                     snrDb = snrDb,
-                    wakePrefix = wakePrefix
+                    wakePrefix = wakePrefix,
+                    minControlSnrDb = if (musicActive) 14f else 10f
                 )
                 if (dec.action == BargeInController.Action.STEER_IN_PLACE) {
                     RoutedVoiceOutcome.BargeIn(dec)

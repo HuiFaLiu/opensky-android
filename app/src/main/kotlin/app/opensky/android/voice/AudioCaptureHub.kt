@@ -2,14 +2,18 @@ package app.opensky.android.voice
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -232,10 +236,15 @@ class AudioCaptureHub(
     private val _consumerEpoch = AtomicLong(0L)
     private val _ttsSpeaking = AtomicBoolean(false)
     private val _musicActive = AtomicBoolean(false)
+    private val _externalMediaPlaying = AtomicBoolean(false)
+    private val playbackCallbackRegistered = AtomicBoolean(false)
     private val _isSilenced = AtomicBoolean(false)
     private val _consecutiveEchoLeaks = AtomicInteger(0)
     private val _aecDemoted = AtomicBoolean(initialAecDemoted)
     private val echoTracker = TtsEchoLeakTracker()
+    @Volatile private var utterancePeakSnrDb: Float = 0f
+    @Volatile private var lastSpeechSnrDb: Float = 0f
+    @Volatile private var inSpeechSnrTracking: Boolean = false
 
     private val _routingProfile = MutableStateFlow(
         if (!initialAecDemoted && recorderFactory.isHardwareAecAvailable()) {
@@ -336,13 +345,50 @@ class AudioCaptureHub(
         _musicActive.set(active)
     }
 
+    private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+            val active = configs.orEmpty().any { cfg ->
+                val usage = cfg.audioAttributes.usage
+                usage == AudioAttributes.USAGE_MEDIA || usage == AudioAttributes.USAGE_GAME
+            }
+            _externalMediaPlaying.set(active)
+        }
+    }
+
+    private fun registerPlaybackCallbackIfNeeded() {
+        val am = audioManager ?: return
+        if (!playbackCallbackRegistered.compareAndSet(false, true)) return
+        runCatching {
+            val hasMedia = am.activePlaybackConfigurations.any { cfg ->
+                val usage = cfg.audioAttributes.usage
+                usage == AudioAttributes.USAGE_MEDIA || usage == AudioAttributes.USAGE_GAME
+            }
+            _externalMediaPlaying.set(hasMedia)
+            am.registerAudioPlaybackCallback(playbackCallback, Handler(Looper.getMainLooper()))
+        }.onFailure {
+            playbackCallbackRegistered.set(false)
+        }
+    }
+
+    private fun unregisterPlaybackCallbackIfNeeded() {
+        if (!playbackCallbackRegistered.compareAndSet(true, false)) return
+        val am = audioManager ?: return
+        runCatching { am.unregisterAudioPlaybackCallback(playbackCallback) }
+        _externalMediaPlaying.set(false)
+    }
+
     fun isScreenInteractive(): Boolean =
         powerManager?.isInteractive ?: true
 
+    fun isExternalMediaPlaying(): Boolean =
+        _externalMediaPlaying.get() || isMusicPlayingNow()
+
     fun isMusicPlayingNow(): Boolean {
-        if (_musicActive.get()) return true
+        if (_musicActive.get() || _externalMediaPlaying.get()) return true
         return runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
     }
+
+    fun getLastSpeechSnrDb(): Float = lastSpeechSnrDb
 
     fun computePreferredProfile(): AudioRoutingProfile {
         if (_aecDemoted.get() || !recorderFactory.isHardwareAecAvailable()) {
@@ -465,6 +511,7 @@ class AudioCaptureHub(
         activeRecorder = null
         job?.cancel()
         runCatching { rec?.stop() }
+        unregisterPlaybackCallbackIfNeeded()
         restoreCommunicationModeIfNeeded()
         if (job != null && !job.isCompleted) {
             job.invokeOnCompletion {
@@ -491,7 +538,9 @@ class AudioCaptureHub(
             withTimeoutOrNull(1_200L) { job.join() }
         }
         runCatching { rec?.stopAndRelease() }
+        unregisterPlaybackCallbackIfNeeded()
         restoreCommunicationModeIfNeeded()
+        inSpeechSnrTracking = false
         echoTracker.reset()
         vadEngine.reset()
     }
@@ -513,6 +562,7 @@ class AudioCaptureHub(
 
     private fun startPumpLocked(myPumpEpoch: Long, profile: AudioRoutingProfile) {
         if (destroyed.get()) return
+        registerPlaybackCallbackIfNeeded()
         enterCommunicationModeIfNeeded(profile)
         val frameSamples = vadEngine.frameSamples
         val rawRec = recorderFactory.open(profile, sampleRateHz, frameSamples)
@@ -619,8 +669,24 @@ class AudioCaptureHub(
                         pcm16 = buf,
                         sampleCount = read,
                         ttsSpeaking = ttsNow,
-                        musicActive = isMusicPlayingNow()
+                        musicActive = isExternalMediaPlaying()
                     )
+                    when {
+                        vadDecision.isSpeechOnset -> {
+                            inSpeechSnrTracking = true
+                            utterancePeakSnrDb = vadDecision.snrDb
+                            lastSpeechSnrDb = vadDecision.snrDb
+                        }
+                        inSpeechSnrTracking -> {
+                            if (vadDecision.snrDb > utterancePeakSnrDb) {
+                                utterancePeakSnrDb = vadDecision.snrDb
+                                lastSpeechSnrDb = utterancePeakSnrDb
+                            }
+                            if (vadDecision.isEndpoint || vadDecision.shouldInvalidateEarly) {
+                                inSpeechSnrTracking = false
+                            }
+                        }
+                    }
 
                     if (profile == AudioRoutingProfile.DUPLEX_AEC) {
                         when (echoTracker.observe(ttsNow, vadDecision.rmsDbfs, vadDecision.speechProb)) {

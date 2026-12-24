@@ -544,10 +544,14 @@ class OverlayService : Service(), OverlayCallbacks {
             utterance = text,
             isFinal = true,
             activeGoal = orchestrator.currentGoal(),
+            snrDb = voiceManager.getLastSpeechSnrDb(),
             wakePrefix = prefs.wakeWord,
             clarifyOptions = activeClarifyOptions,
             approvalRisk = activeApprovalRisk,
-            requireManualTap = activeApprovalRequireManualTap
+            requireManualTap = activeApprovalRequireManualTap,
+            musicActive = voiceManager.isExternalMediaPlaying(),
+            isAgentRunning = uiState.value.toVoiceOverlayState() == app.opensky.android.voice.VoiceOverlayState.EXECUTING_COMPACT,
+            foregroundPackage = OpenskyAccessibilityService.instance?.currentPackageName()
         )
         when (routed) {
             is RoutedVoiceOutcome.NewCommand -> launchCommand(routed.text, fromVoice = true)
@@ -566,6 +570,9 @@ class OverlayService : Service(), OverlayCallbacks {
             is RoutedVoiceOutcome.ApprovalBlockedHighRisk -> uiState.update { it.copy(statusText = "高危操作禁止语音放行，请手动点击") }
             is RoutedVoiceOutcome.ResumeTask -> handleIslandTap()
             is RoutedVoiceOutcome.CancelTask -> orchestrator.cancelActiveTask()
+            is RoutedVoiceOutcome.SilentDrop -> {
+                app.opensky.android.agent.SoraLog.info("VOICE_SILENT_DROP", "reason=${routed.reason}")
+            }
             is RoutedVoiceOutcome.Ignored -> Unit
         }
     }

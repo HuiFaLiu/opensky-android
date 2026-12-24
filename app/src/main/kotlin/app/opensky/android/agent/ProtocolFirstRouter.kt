@@ -2,8 +2,12 @@ package app.opensky.android.agent
 
 import app.opensky.android.PrefsStore
 import app.opensky.core.ActionStep
+import app.opensky.core.IntentGateClass
+import app.opensky.core.IntentGateContext
+import app.opensky.core.IntentGatePolicy
 import app.opensky.core.LocalCommandRouter
 import app.opensky.core.SavedWorkflow
+import app.opensky.core.SessionMode
 import app.opensky.core.WorkflowCommand
 import app.opensky.core.WorkflowEngine
 
@@ -12,6 +16,12 @@ sealed interface ProtocolRouteDecision {
     data class McpHandled(val serverName: String, val toolName: String, val output: String) : ProtocolRouteDecision
     data class LocalAction(val steps: List<ActionStep>, val summary: String) : ProtocolRouteDecision
     data class PureChat(val prompt: String) : ProtocolRouteDecision
+    data class SilentDrop(val reason: String) : ProtocolRouteDecision
+    data class ConfirmImplicit(
+        val originalText: String,
+        val suggestedPrompt: String,
+        val reason: String
+    ) : ProtocolRouteDecision
     object EscalateToVision : ProtocolRouteDecision
 }
 
@@ -39,9 +49,17 @@ class ProtocolFirstRouter(
         RegexOption.IGNORE_CASE
     )
 
-    suspend fun route(rawInput: String): ProtocolRouteDecision {
+    suspend fun route(
+        rawInput: String,
+        fromVoice: Boolean = false,
+        sessionMode: SessionMode = SessionMode.IDLE,
+        foregroundPackage: String? = null,
+        musicActive: Boolean = false,
+        snrDb: Float = 15f,
+        hasWakeWord: Boolean = false
+    ): ProtocolRouteDecision {
         val trimmed = rawInput.trim()
-        if (trimmed.isEmpty()) return ProtocolRouteDecision.PureChat("")
+        if (trimmed.isEmpty()) return ProtocolRouteDecision.SilentDrop("empty_input")
 
         val stripped = localRouter.stripGreeting(trimmed)
 
@@ -99,6 +117,41 @@ class ProtocolFirstRouter(
         // 4. Pure conversational query (no device/UI intent)
         if (pureChatCue.containsMatchIn(stripped) && !deviceActionCue.containsMatchIn(stripped)) {
             return ProtocolRouteDecision.PureChat(trimmed)
+        }
+
+        // 4.5. IntentGatePolicy (ambient ignore / bystander / Douyin traps / implicit confirm / QA)
+        val effectiveMode = if (!fromVoice && sessionMode == SessionMode.IDLE) SessionMode.ARMED else sessionMode
+        val gate = IntentGatePolicy.evaluate(
+            rawText = stripped,
+            ctx = IntentGateContext(
+                mode = effectiveMode,
+                foregroundPackage = foregroundPackage,
+                isAgentRunning = false,
+                musicPlaybackActive = musicActive,
+                ttsSpeaking = false,
+                snrDb = snrDb,
+                isFinal = true,
+                hasWakeWord = hasWakeWord
+            )
+        )
+        when (gate.intent) {
+            IntentGateClass.AMBIENT_IGNORE,
+            IntentGateClass.WAIT_MORE -> {
+                return ProtocolRouteDecision.SilentDrop(gate.reason)
+            }
+            IntentGateClass.CHITCHAT_QA -> {
+                return ProtocolRouteDecision.PureChat(trimmed)
+            }
+            IntentGateClass.CONFIRM_IMPLICIT_TASK -> {
+                return ProtocolRouteDecision.ConfirmImplicit(
+                    originalText = trimmed,
+                    suggestedPrompt = gate.suggestedPrompt?.takeIf { it.isNotBlank() }
+                        ?: "你是想让我「$trimmed」吗？",
+                    reason = gate.reason
+                )
+            }
+            IntentGateClass.GUI_TASK,
+            IntentGateClass.BARGE_IN_CONTROL -> Unit
         }
 
         // 5. Hybrid A11y + Vision loop

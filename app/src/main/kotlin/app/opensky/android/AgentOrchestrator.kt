@@ -202,11 +202,17 @@ class AgentOrchestrator(
         }
     }
 
-    fun handleBargeInInterrupt(utterance: String): BargeInController.Decision {
+    fun handleBargeInInterrupt(
+        utterance: String,
+        snrDb: Float = 15f,
+        musicActive: Boolean = false
+    ): BargeInController.Decision {
         val decision = BargeInController.classifyInterrupt(
             utterance = utterance,
             activeGoal = sessionState.goal,
-            wakePrefix = prefs.wakeWord
+            snrDb = snrDb,
+            wakePrefix = prefs.wakeWord,
+            minControlSnrDb = if (musicActive) 14f else 10f
         )
         applyBargeInDecision(decision)
         return decision
@@ -275,7 +281,15 @@ class AgentOrchestrator(
         syncRuntimeBindings(OpenskyAccessibilityService.instance)
         val t0 = System.currentTimeMillis()
         try {
-            when (val route = protocolRouter.route(input)) {
+            val fgPkg = OpenskyAccessibilityService.instance?.currentPackageName()
+            when (
+                val route = protocolRouter.route(
+                    rawInput = input,
+                    fromVoice = fromVoice,
+                    sessionMode = app.opensky.core.SessionMode.ARMED,
+                    foregroundPackage = fgPkg
+                )
+            ) {
                 is ProtocolRouteDecision.WorkflowAction -> handleWorkflowAction(route, t0)
                 is ProtocolRouteDecision.McpHandled -> {
                     finishSuccess("MCP · ${route.serverName}/${route.toolName}", route.output, "MCP 协议直达", t0)
@@ -334,7 +348,35 @@ class AgentOrchestrator(
                         finishError("本地直达未完成", lastFailReason.ifBlank { route.summary })
                     }
                 }
+                is ProtocolRouteDecision.SilentDrop -> {
+                    app.opensky.android.agent.SoraLog.info(
+                        "INTENT_GATE_DROP",
+                        "reason=${route.reason} voice=$fromVoice len=${input.length}"
+                    )
+                    callbacks.setExecutionCompactMode(false)
+                    callbacks.updateStatus("", isWorking = false)
+                }
+                is ProtocolRouteDecision.ConfirmImplicit -> {
+                    app.opensky.android.agent.SoraLog.info(
+                        "INTENT_GATE_CONFIRM",
+                        "reason=${route.reason} voice=$fromVoice"
+                    )
+                    callbacks.showResponseCard(
+                        ResponseCardState(
+                            title = "需要确认意图",
+                            body = route.suggestedPrompt,
+                            routeBadge = "轻量确认",
+                            latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+                            isCompletion = false
+                        )
+                    )
+                    callbacks.updateStatus("确认后再执行", isWorking = false)
+                }
                 is ProtocolRouteDecision.PureChat -> {
+                    app.opensky.android.agent.SoraLog.info(
+                        "INTENT_GATE_CHAT",
+                        "voice=$fromVoice noScreenshot=true"
+                    )
                     if (prefs.apiKey.isBlank() && !prefs.apiBaseUrl.contains("127.0.0.1") && !prefs.apiBaseUrl.contains("localhost")) {
                         finishError("尚未配置 API Key", "请前往「设置」页填写模型 API Key（或配置本地 Ollama 地址）后再使用 AI 对话与规划。")
                         return
