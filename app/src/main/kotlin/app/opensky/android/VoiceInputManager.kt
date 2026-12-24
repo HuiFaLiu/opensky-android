@@ -18,7 +18,15 @@ import app.opensky.android.voice.CaptureHubListener
 import app.opensky.android.voice.CaptureMode
 import app.opensky.android.voice.StreamingAsrClient
 import app.opensky.android.voice.VadEngineFactory
+import app.opensky.core.AdaptiveEndpointPolicy
+import app.opensky.core.ConfidenceGatedTurnDetector
 import app.opensky.core.LocalCommandRouter
+import app.opensky.core.RuleSemanticTurnDetector
+import app.opensky.core.SelfRepairBuffer
+import app.opensky.core.SemanticTurnDetector
+import app.opensky.core.TurnDetectorInput
+import app.opensky.core.TurnDetectorOutput
+import app.opensky.core.TurnState
 import app.opensky.core.WakeWordMatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +53,103 @@ import java.util.concurrent.atomic.AtomicLong
  *    HTTP WAV fallback on `onFailure(reason)` or non-WSS providers (Gemini/DeepSeek).
  *  - Offline fallback (no API key): Android [SpeechRecognizer].
  */
+internal data class DuplexEndpointEvaluation(
+    val turnOutput: TurnDetectorOutput,
+    val policyDecision: AdaptiveEndpointPolicy.EndpointDecision,
+    val adaptiveSilenceTimeoutMs: Long,
+    val targetEndpointFrames: Int,
+    val shouldCommit: Boolean
+)
+
+/**
+ * Pure, Android-free helper encapsulating the exact full-duplex endpointing and self-repair
+ * pipeline wired into [VoiceInputManager] so JVM unit tests exercise production logic directly.
+ */
+internal object VoiceDuplexPipelineHelper {
+    const val FRAME_DURATION_MS = 32L
+    private const val MIN_ENDPOINT_FRAMES = 20 // 640ms
+    private const val MAX_ENDPOINT_FRAMES = 66 // 2112ms
+    private const val BARGE_IN_HOLD_REDUCTION_MS = 150L
+    private const val LOW_SNR_GRACE_MS = 150L
+    private const val LOW_SNR_THRESHOLD_DB = 8f
+
+    fun evaluateEndpoint(
+        partialText: String,
+        silenceDurationMs: Long,
+        speechDurationMs: Long,
+        snrDb: Float = 15f,
+        isBargeIn: Boolean = false,
+        isFinalFromServer: Boolean = false,
+        endpointPolicy: AdaptiveEndpointPolicy = AdaptiveEndpointPolicy,
+        turnDetector: SemanticTurnDetector = ConfidenceGatedTurnDetector(RuleSemanticTurnDetector())
+    ): DuplexEndpointEvaluation {
+        val safeSilenceMs = silenceDurationMs.coerceAtLeast(0L)
+        val safeSpeechMs = speechDurationMs.coerceAtLeast(0L)
+        val turnOutput = turnDetector.predict(
+            TurnDetectorInput(
+                partialText = partialText,
+                silenceDurationMs = safeSilenceMs,
+                speechDurationMs = safeSpeechMs,
+                isFinalFromServer = isFinalFromServer
+            )
+        )
+        val policyDecision = endpointPolicy.evaluate(
+            partialText = partialText,
+            silenceDurationMs = safeSilenceMs,
+            speechDurationMs = safeSpeechMs,
+            isFinalFromServer = isFinalFromServer
+        )
+        val baseTimeoutMs = maxOf(policyDecision.requiredSilenceMs, turnOutput.recommendedHoldMs)
+        val adjustedTimeoutMs = when {
+            isFinalFromServer -> 0L
+            turnOutput.state == TurnState.WAIT_REPAIR -> baseTimeoutMs
+            turnOutput.state == TurnState.UNFINISHED -> baseTimeoutMs
+            isBargeIn -> (baseTimeoutMs - BARGE_IN_HOLD_REDUCTION_MS).coerceAtLeast(640L)
+            snrDb < LOW_SNR_THRESHOLD_DB -> (baseTimeoutMs + LOW_SNR_GRACE_MS).coerceAtMost(AdaptiveEndpointPolicy.HARD_CEILING_MS)
+            else -> baseTimeoutMs
+        }.coerceIn(0L, AdaptiveEndpointPolicy.HARD_CEILING_MS)
+
+        val hasText = partialText.trim().isNotEmpty()
+        val shouldCommit = isFinalFromServer || (
+            hasText && (
+                safeSilenceMs >= AdaptiveEndpointPolicy.HARD_CEILING_MS ||
+                    ((turnOutput.shouldCommit || turnOutput.state == TurnState.FINISHED) && safeSilenceMs >= adjustedTimeoutMs)
+                )
+            )
+
+        val targetFrames = if (isFinalFromServer) {
+            MIN_ENDPOINT_FRAMES
+        } else {
+            ((adjustedTimeoutMs + FRAME_DURATION_MS - 1) / FRAME_DURATION_MS)
+                .toInt()
+                .coerceIn(MIN_ENDPOINT_FRAMES, MAX_ENDPOINT_FRAMES)
+        }
+
+        return DuplexEndpointEvaluation(
+            turnOutput = turnOutput,
+            policyDecision = policyDecision,
+            adaptiveSilenceTimeoutMs = adjustedTimeoutMs,
+            targetEndpointFrames = targetFrames,
+            shouldCommit = shouldCommit
+        )
+    }
+
+    fun feedAndResolveRepair(
+        buffer: SelfRepairBuffer,
+        transcript: String
+    ): SelfRepairBuffer.RepairResult {
+        val cleaned = transcript.trim()
+        if (cleaned.isNotEmpty()) {
+            buffer.update(cleaned)
+        }
+        return buffer.resolve()
+    }
+
+    fun resetBuffer(buffer: SelfRepairBuffer) {
+        buffer.clear()
+    }
+}
+
 class VoiceInputManager(
     private val context: Context,
     private val router: LocalCommandRouter,
@@ -64,6 +169,10 @@ class VoiceInputManager(
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val vadEngine = VadEngineFactory.create(context.applicationContext)
+    private val endpointPolicy = AdaptiveEndpointPolicy
+    private val selfRepairLock = Any()
+    private val selfRepairBuffer = SelfRepairBuffer()
+    private val turnDetector: SemanticTurnDetector = ConfidenceGatedTurnDetector(RuleSemanticTurnDetector())
 
     val captureHub: AudioCaptureHub = AudioCaptureHub(
         context = context.applicationContext,
@@ -98,6 +207,7 @@ class VoiceInputManager(
     @Volatile private var followUpUntilMs: Long = 0L
     @Volatile private var nativeBrokenInSession = false
     @Volatile private var utteranceStartMs: Long = 0L
+    @Volatile private var lastVoicedAtMs: Long = 0L
     @Volatile private var latestWssText: String = ""
     @Volatile private var lastAmpPostMs: Long = 0L
     @Volatile private var lastPostedAmp: Float = -1f
@@ -424,6 +534,7 @@ class VoiceInputManager(
             if (vad.isSpeechOnset) {
                 speechStarted = true
                 utteranceStartMs = frame.capturedAtMs
+                lastVoicedAtMs = frame.capturedAtMs
                 bargeInConsecutiveFrames = 0
                 bargeInTriggeredForUtterance = false
                 if (frame.mode == CaptureMode.TASK_BARGE_IN) {
@@ -454,6 +565,10 @@ class VoiceInputManager(
             maybeTriggerTtsBargeIn(frame)
         }
 
+        if (vad.speechProb >= 0.45f) {
+            lastVoicedAtMs = frame.capturedAtMs
+        }
+
         synchronized(pcmLock) {
             if (utterancePcm.size() + pcmBytes.size <= FALLBACK_PCM_MAX_BYTES) {
                 utterancePcm.write(pcmBytes)
@@ -463,9 +578,30 @@ class VoiceInputManager(
             asrClient?.pushPcm16(pcmBytes)
         }
 
-        if (vad.shouldInvalidateEarly && latestWssText.trim().isEmpty()) {
+        val partialSnapshot = latestWssText.trim()
+        val speechDurationMs = (frame.capturedAtMs - utteranceStartMs).coerceAtLeast(0L)
+        val silenceDurationMs = if (lastVoicedAtMs > 0L) {
+            (frame.capturedAtMs - lastVoicedAtMs).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        val duplexEval = VoiceDuplexPipelineHelper.evaluateEndpoint(
+            partialText = partialSnapshot,
+            silenceDurationMs = silenceDurationMs,
+            speechDurationMs = speechDurationMs,
+            snrDb = vad.snrDb,
+            isBargeIn = frame.mode == CaptureMode.TASK_BARGE_IN,
+            isFinalFromServer = false,
+            endpointPolicy = endpointPolicy,
+            turnDetector = turnDetector
+        )
+        if (partialSnapshot.isNotEmpty()) {
+            vadEngine.setDynamicEndpointFrames(duplexEval.targetEndpointFrames)
+        }
+
+        if (vad.shouldInvalidateEarly && partialSnapshot.isEmpty()) {
             discardInvalidatedUtterance(frame.mode, activeUtteranceId.get())
-        } else if (vad.isEndpoint || vad.shouldInvalidateEarly) {
+        } else if (vad.shouldInvalidateEarly || duplexEval.shouldCommit || (vad.isEndpoint && partialSnapshot.isEmpty())) {
             finishActiveUtterance(frame.mode, activeUtteranceId.get())
         }
     }
@@ -484,6 +620,9 @@ class VoiceInputManager(
         val combined = ev.combinedText.trim()
         if (combined.isNotEmpty()) {
             latestWssText = combined
+            synchronized(selfRepairLock) {
+                selfRepairBuffer.update(combined)
+            }
         }
         if (mode == CaptureMode.ACTIVE_DICTATION) {
             mainHandler.post {
@@ -491,13 +630,20 @@ class VoiceInputManager(
                 onDualColorPartial?.invoke(ev.stableText, ev.tentativeText, ev.ttftMs)
             }
             if (!ev.isFinal && combined.isNotEmpty()) {
-                val targetFrames = if (hasIncompleteMandarinTail(combined)) {
-                    EXTENDED_ENDPOINT_FRAMES
-                } else {
-                    DEFAULT_ENDPOINT_FRAMES
-                }
-                vadEngine.setDynamicEndpointFrames(targetFrames)
-                val elapsed = (System.currentTimeMillis() - utteranceStartMs).coerceAtLeast(0L)
+                val nowMs = System.currentTimeMillis()
+                val elapsed = (nowMs - utteranceStartMs).coerceAtLeast(0L)
+                val silenceMs = if (lastVoicedAtMs > 0L) (nowMs - lastVoicedAtMs).coerceAtLeast(0L) else 0L
+                val eval = VoiceDuplexPipelineHelper.evaluateEndpoint(
+                    partialText = combined,
+                    silenceDurationMs = silenceMs,
+                    speechDurationMs = elapsed,
+                    snrDb = captureHub.getLastSpeechSnrDb(),
+                    isBargeIn = false,
+                    isFinalFromServer = false,
+                    endpointPolicy = endpointPolicy,
+                    turnDetector = turnDetector
+                )
+                vadEngine.setDynamicEndpointFrames(eval.targetEndpointFrames)
                 mainHandler.post { onSpeculativePartial?.invoke(combined, elapsed) }
             }
         } else if (mode == CaptureMode.TASK_BARGE_IN && !ev.isFinal && combined.isNotEmpty()) {
@@ -614,7 +760,10 @@ class VoiceInputManager(
     }
 
     private fun dispatchFinalTranscriptOnce(mode: CaptureMode, uttId: Long, rawText: String) {
-        val text = rawText.trim()
+        val repairResult = synchronized(selfRepairLock) {
+            VoiceDuplexPipelineHelper.feedAndResolveRepair(selfRepairBuffer, rawText)
+        }
+        val text = repairResult.resolvedText.ifBlank { rawText }.trim()
         if (text.isEmpty()) return
         while (true) {
             val prev = finalDispatchedForUtterance.get()
@@ -662,8 +811,12 @@ class VoiceInputManager(
             preSpeechBytes = 0
             utterancePcm.reset()
             speechStarted = false
+            lastVoicedAtMs = 0L
             bargeInConsecutiveFrames = 0
             bargeInTriggeredForUtterance = false
+        }
+        synchronized(selfRepairLock) {
+            VoiceDuplexPipelineHelper.resetBuffer(selfRepairBuffer)
         }
     }
 

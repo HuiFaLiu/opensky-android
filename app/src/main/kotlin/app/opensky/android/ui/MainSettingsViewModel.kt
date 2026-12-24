@@ -70,14 +70,20 @@ data class MainUiState(
 @OptIn(FlowPreview::class)
 class MainSettingsViewModel(private val appContext: Context) {
     val prefs = PrefsStore(appContext)
-    private val memoryStore = MemoryStore(appContext)
+    private val memoryStore = MemoryStore.shared(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val memoryScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val syncEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
 
     private val _uiState = MutableStateFlow(loadFromPrefs())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     init {
+        memoryScope.launch {
+            memoryStore.activeFactsFlow.collect { facts ->
+                _uiState.update { it.copy(memoryFacts = facts) }
+            }
+        }
         scope.launch {
             syncEvents.debounce(200L).collect { action ->
                 if (OverlayService.isRunning) {
@@ -259,5 +265,8 @@ class MainSettingsViewModel(private val appContext: Context) {
         syncEvents.tryEmit(syncAction)
     }
 
-    fun destroy() = scope.cancel()
+    fun destroy() {
+        scope.cancel()
+        memoryScope.cancel()
+    }
 }

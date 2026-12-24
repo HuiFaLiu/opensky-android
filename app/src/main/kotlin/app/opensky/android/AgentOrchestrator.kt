@@ -14,6 +14,7 @@ import app.opensky.core.ActionJournal
 import app.opensky.core.ActionStep
 import app.opensky.core.ArbiterState
 import app.opensky.core.BargeInController
+import app.opensky.core.CompensationOp
 import app.opensky.core.ConversationMemory
 import app.opensky.core.DeltaFeedbackFormatter
 import app.opensky.core.GuardSeverity
@@ -172,7 +173,7 @@ class AgentOrchestrator(
         lazyMemoryStore?.let { return it }
         val appCtx = context?.applicationContext ?: OpenskyAccessibilityService.instance?.applicationContext ?: return null
         return synchronized(this) {
-            lazyMemoryStore ?: runCatching { MemoryStore(appCtx) }.getOrNull().also { lazyMemoryStore = it }
+            lazyMemoryStore ?: runCatching { MemoryStore.shared(appCtx) }.getOrNull().also { lazyMemoryStore = it }
         }
     }
 
@@ -183,7 +184,8 @@ class AgentOrchestrator(
             store.ingestUserUtterance(
                 utterance = utterance,
                 source = MemorySource.USER_EXPLICIT,
-                privacyDenylistPackages = prefs.privacyDenylistPackages
+                privacyDenylistPackages = prefs.privacyDenylistPackages,
+                foregroundPackage = OpenskyAccessibilityService.instance?.currentPackageName().orEmpty()
             )
         }
     }
@@ -257,21 +259,43 @@ class AgentOrchestrator(
                     patchKind = decision.patchKind,
                     replacementTarget = patchText
                 )
+                val svc = OpenskyAccessibilityService.instance
+                if (svc != null && rollback.compensations.isNotEmpty()) {
+                    for (step in rollback.compensations) {
+                        runCatching {
+                            when (step.op) {
+                                CompensationOp.PRESS_BACK -> svc.runSystemAction("back")
+                                CompensationOp.LAUNCH_REPLACEMENT_APP -> {
+                                    if (step.target.isNotBlank()) {
+                                        svc.openAppByName(step.target)
+                                    }
+                                    Unit
+                                }
+                                CompensationOp.CLEAR_INPUT,
+                                CompensationOp.REQUIRE_USER_CONFIRM,
+                                CompensationOp.NONE -> Unit
+                            }
+                        }
+                    }
+                }
                 sessionState.pendingBargeInHint = patchText
                 val baseInjection = decision.promptInjection.takeIf { it.isNotBlank() }
-                pendingBargeInInjection = if (rollback.supersededEntries.isNotEmpty()) {
-                    val rollbackTag = "[ROLLBACK_CONTEXT: superseded=${rollback.supersededEntries.size}, compensations=${rollback.compensations.joinToString { "${it.op.name}:${it.target}" }}]"
-                    if (baseInjection != null) "$baseInjection\n$rollbackTag" else rollbackTag
+                val confirmTag = if (rollback.blockedIrreversible) {
+                    val irreversibleTargets = rollback.compensations
+                        .filter { it.op == CompensationOp.REQUIRE_USER_CONFIRM }
+                        .joinToString { it.target.ifBlank { "unknown" } }
+                    "[ROLLBACK_CONFIRM_REQUIRED: irreversible_targets=$irreversibleTargets]"
                 } else {
-                    baseInjection
+                    null
                 }
-                val delta = DeltaFeedbackFormatter.format(decision.patchKind, patchText)
-                if (delta.islandBadgeText.isNotBlank()) {
-                    callbacks.updateStatus(delta.islandBadgeText, isWorking = true)
+                val rollbackTag = if (rollback.supersededEntries.isNotEmpty()) {
+                    "[ROLLBACK_CONTEXT: superseded=${rollback.supersededEntries.size}, compensations=${rollback.compensations.joinToString { "${it.op.name}:${it.target}" }}]"
+                } else {
+                    null
                 }
-                if (delta.shouldSpeak && delta.shortSpokenEcho.isNotBlank()) {
-                    voiceOutput?.speakMilestone(delta.shortSpokenEcho)
-                }
+                pendingBargeInInjection = listOfNotNull(baseInjection, rollbackTag, confirmTag)
+                    .joinToString("\n")
+                    .ifBlank { null }
                 ingestUserPreferenceUtterance(rawUtterance.ifBlank { patchText })
                 val stableProfileText = refreshStableProfile()
                 sessionState.prefixCache.setSemiStaticContext(
@@ -280,10 +304,34 @@ class AgentOrchestrator(
                 )
                 sessionState.prefixCache.appendInterruptedByUser(
                     turnIndex = activeTurnIndex,
-                    reason = patchText
+                    reason = if (rollback.blockedIrreversible) "$patchText [ROLLBACK_CONFIRM_REQUIRED]" else patchText
                 )
                 activePlanJob?.cancel()
                 activeSpeculativeJob?.cancel()
+                if (rollback.blockedIrreversible) {
+                    running = false
+                    humanPriorityArbiter.forceIdle()
+                    callbacks.hideNumberBadges()
+                    callbacks.setExecutionCompactMode(false)
+                    callbacks.updateStatus("检测到不可逆操作 · 请确认后再继续", isWorking = false)
+                    callbacks.showResponseCard(
+                        ResponseCardState(
+                            title = "需要确认不可逆操作",
+                            body = "在收到你的新指令「$patchText」前，已执行可能不可逆的步骤。任务已暂停，请确认当前状态后再决定是否继续。",
+                            routeBadge = "安全确认",
+                            isError = true
+                        )
+                    )
+                    voiceOutput?.speakMilestone("已暂停，刚才的不可逆操作需要你确认")
+                    return
+                }
+                val delta = DeltaFeedbackFormatter.format(decision.patchKind, patchText)
+                if (delta.islandBadgeText.isNotBlank()) {
+                    callbacks.updateStatus(delta.islandBadgeText, isWorking = true)
+                }
+                if (delta.shouldSpeak && delta.shortSpokenEcho.isNotBlank()) {
+                    voiceOutput?.speakMilestone(delta.shortSpokenEcho)
+                }
             }
             BargeInController.Action.IGNORE -> Unit
         }

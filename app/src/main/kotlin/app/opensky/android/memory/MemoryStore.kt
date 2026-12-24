@@ -11,10 +11,15 @@ import app.opensky.core.PiiScrubber
 import app.opensky.core.PreferenceExtractor
 import app.opensky.core.UpsertOutcome
 import app.opensky.core.WriteCandidate
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import java.io.File
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.SecureRandom
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -147,9 +152,12 @@ class MemoryStore(
     )
 
     private val graph = MemoryGraph()
+    private val _activeFactsFlow = MutableStateFlow<List<MemoryFact>>(emptyList())
+    val activeFactsFlow: StateFlow<List<MemoryFact>> = _activeFactsFlow.asStateFlow()
 
     init {
         loadFromDiskLocked()
+        _activeFactsFlow.value = graph.activeFacts()
     }
 
     @Synchronized
@@ -181,6 +189,7 @@ class MemoryStore(
         )
         if (outcome.accepted) {
             persistLocked()
+            _activeFactsFlow.value = graph.activeFacts()
         }
         return outcome
     }
@@ -190,24 +199,30 @@ class MemoryStore(
         utterance: String,
         source: MemorySource = MemorySource.USER_EXPLICIT,
         privacyDenylistPackages: Set<String> = emptySet(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        foregroundPackage: String = ""
     ): List<UpsertOutcome> {
         val extracted = PreferenceExtractor.extractFromUserUtterance(utterance, source)
         if (extracted.isEmpty()) return emptyList()
 
-        return extracted.map { pref ->
+        val outcomes = extracted.map { pref ->
             rememberIfAllowed(
                 candidate = WriteCandidate(
                     predicate = pref.predicate,
                     objectValue = pref.objectValue,
                     kind = pref.kind,
                     source = pref.source,
+                    originPackage = foregroundPackage.ifBlank { null },
                     rawText = pref.rawText
                 ),
                 privacyDenylistPackages = privacyDenylistPackages,
                 nowMs = nowMs
             )
         }
+        if (outcomes.any { it.accepted }) {
+            _activeFactsFlow.value = graph.activeFacts()
+        }
+        return outcomes
     }
 
     @Synchronized
@@ -221,6 +236,7 @@ class MemoryStore(
         val removed = graph.forgetFactAndHistory(factId)
         if (removed > 0) {
             persistLocked()
+            _activeFactsFlow.value = graph.activeFacts()
         }
         return removed
     }
@@ -230,6 +246,7 @@ class MemoryStore(
         val updated = graph.setPinned(factId, pinned)
         if (updated) {
             persistLocked()
+            _activeFactsFlow.value = graph.activeFacts()
         }
         return updated
     }
@@ -242,6 +259,7 @@ class MemoryStore(
             val tmp = tempFileFor(storageFile)
             if (tmp.exists()) tmp.delete()
         }
+        _activeFactsFlow.value = graph.activeFacts()
     }
 
     @Synchronized
@@ -266,15 +284,32 @@ class MemoryStore(
 
     private fun loadFromDiskLocked() {
         if (!storageFile.exists() || !storageFile.isFile) return
-        runCatching {
+        try {
             val ciphertext = storageFile.readBytes()
             if (ciphertext.isEmpty()) return
             val plaintext = cipher.decrypt(ciphertext)
             graph.loadFromJsonString(String(plaintext, Charsets.UTF_8))
-        }.onFailure {
-            // Gracefully start empty on tampered ciphertext, wrong key, or corrupt payload.
-            graph.clearAll()
+        } catch (e: AEADBadTagException) {
+            quarantineCorruptFileLocked()
+        } catch (e: GeneralSecurityException) {
+            quarantineCorruptFileLocked()
+        } catch (e: IllegalArgumentException) {
+            quarantineCorruptFileLocked()
+        } catch (e: Exception) {
+            quarantineCorruptFileLocked()
         }
+    }
+
+    private fun quarantineCorruptFileLocked() {
+        val backupFile = File(storageFile.parentFile, "${storageFile.name}.corrupt.${System.currentTimeMillis()}")
+        runCatching {
+            if (!storageFile.renameTo(backupFile)) {
+                backupFile.writeBytes(storageFile.readBytes())
+                storageFile.delete()
+            }
+        }
+        // Gracefully start empty on tampered ciphertext, wrong key, or corrupt payload.
+        graph.clearAll()
     }
 
     private fun persistLocked() {
@@ -300,5 +335,20 @@ class MemoryStore(
     companion object {
         const val DEFAULT_DIR_NAME = "sora_memory"
         const val DEFAULT_FILE_NAME = "facts.enc"
+
+        @Volatile
+        private var sharedInstance: MemoryStore? = null
+
+        fun shared(context: Context): MemoryStore {
+            sharedInstance?.let { return it }
+            val appCtx = context.applicationContext ?: context
+            return synchronized(this) {
+                sharedInstance ?: MemoryStore(appCtx).also { sharedInstance = it }
+            }
+        }
+
+        internal fun resetSharedForTesting() {
+            synchronized(this) { sharedInstance = null }
+        }
     }
 }

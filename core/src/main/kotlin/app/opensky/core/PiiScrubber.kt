@@ -157,6 +157,15 @@ object PiiScrubber {
         return if (cleaned.length > MAX_LOG_LEN) cleaned.take(MAX_LOG_LEN) + "…" else cleaned
     }
 
+    /**
+     * Redacts hard-blocked PII and Chinese mobile numbers for prompt injection
+     * while preserving newlines and full length (no [MAX_LOG_LEN] truncation).
+     */
+    fun redactForPrompt(text: String): String {
+        val scrubbed = scrub(text).cleanText
+        return CN_PHONE_LOG_REGEX.replace(scrubbed, "[REDACTED_PHONE]")
+    }
+
     private fun normalizeFullwidth(text: String): String {
         val sb = StringBuilder(text.length)
         for (ch in text) {
