@@ -116,7 +116,12 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
         if (shortPkg.isEmpty()) return
         val key = "from_$shortPkg"
         capturedFacts.remove(key)
-        capturedFacts[key] = CapturedFact(key = key, value = compact, sourcePkg = cleanPkg, turn = turn)
+        capturedFacts[key] = CapturedFact(
+            key = key,
+            value = "$UNTRUSTED_SCREEN_PREFIX$compact",
+            sourcePkg = cleanPkg,
+            turn = turn
+        )
         while (capturedFacts.size > maxNotes) {
             val evictKey = capturedFacts.keys.firstOrNull { !isProtectedFactKey(it) }
                 ?: capturedFacts.keys.firstOrNull()
@@ -211,7 +216,12 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
         if (extraFacts.isNotEmpty()) {
             sb.append("Facts:\n")
             extraFacts.takeLast(maxNotes).forEach { f ->
-                sb.append("-").append(f.key).append("=").append(f.value).append("\n")
+                if (f.value.startsWith(UNTRUSTED_SCREEN_PREFIX)) {
+                    val body = f.value.removePrefix(UNTRUSTED_SCREEN_PREFIX)
+                    sb.append("-").append(UNTRUSTED_SCREEN_PREFIX).append(f.key).append("=").append(body).append("\n")
+                } else {
+                    sb.append("-").append(f.key).append("=").append(f.value).append("\n")
+                }
             }
         }
         if (ledger.isNotEmpty()) {
@@ -232,9 +242,11 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
             RegexOption.IGNORE_CASE
         )
 
+        const val UNTRUSTED_SCREEN_PREFIX = "[UNTRUSTED_SCREEN] "
+
         private fun isProtectedFactKey(k: String): Boolean {
             val lower = k.lowercase()
-            return lower == "calc" || lower == "copied" || lower == "result" || lower == "answer" || lower == "screenshot" || lower.startsWith("from_")
+            return lower == "calc" || lower == "copied" || lower == "result" || lower == "answer" || lower == "screenshot" || lower == "user_pref" || lower.startsWith("from_")
         }
     }
 }

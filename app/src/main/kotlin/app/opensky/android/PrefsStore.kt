@@ -2,6 +2,7 @@ package app.opensky.android
 
 import android.content.Context
 import app.opensky.core.ApprovalMode
+import app.opensky.core.PiiScrubber
 import app.opensky.core.ProviderPreset
 import app.opensky.core.SavedWorkflow
 import app.opensky.core.IslandDisplayMode
@@ -112,7 +113,7 @@ class PrefsStore(context: Context) {
 
     var userPreferences: String
         get() = prefs.getString("user_preferences", "") ?: ""
-        set(value) = prefs.edit().putString("user_preferences", value.trim()).apply()
+        set(value) = prefs.edit().putString("user_preferences", PiiScrubber.redactForLog(value.trim())).apply()
 
     var islandDisplayMode: IslandDisplayMode
         get() = IslandDisplayMode.fromWire(prefs.getString("island_display_mode", IslandDisplayMode.AUTO.wire))
@@ -189,7 +190,7 @@ class PrefsStore(context: Context) {
     }
 
     fun recordCommandHistory(command: String, maxSize: Int = 12) = synchronized(jsonLock) {
-        val clean = command.trim()
+        val clean = PiiScrubber.redactForLog(command.trim())
         if (clean.isEmpty()) return
         val updated = (listOf(clean) + getCommandHistory().filterNot { it.equals(clean, ignoreCase = true) })
             .take(maxSize.coerceAtLeast(1))
