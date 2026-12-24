@@ -16,6 +16,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -27,20 +28,27 @@ import app.opensky.android.R
 import app.opensky.android.ui.OpenskyTokens
 import app.opensky.android.ui.OverlayPalette
 import app.opensky.core.HumanPriorityArbiter
+import app.opensky.core.IslandStatusSanitizer
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 /**
  * Layer 2 (L2A Top Dynamic Island + L2B 65%-Height Draggable Single-Handed Thumb Capsule).
  *
- * v4.0.1 Real-Device HyperOS 4 / Dynamic Island Polish:
- *  - Pure obsidian-black cutout-fusing Dynamic Island with a split-wing punch-hole bridge
- *    (`left dot | cutout bridge | right label + step pill`) so the camera hole never swallows
- *    the pill even in idle `MINIMAL` state.
- *  - Zero per-frame `WindowManager` relayout during island morphs: geometry updates once per state
- *    change and transitions animate purely on GPU via `.withLayer()`.
+ * v4.1.0 True Apple Dynamic Island / Xiaomi HyperOS 4 Super Island Cutout Fusion:
+ *  - 2-row Live Activity architecture (`islandTopRow` + `islandBottomRow`):
+ *    - Row 1 (`islandTopRow`) strictly enforces `leftWing.width == rightWing.width` around the
+ *      exact camera cutout bridge so the physical punch-hole ALWAYS sits at exact 50.0% center
+ *      (`deltaX == 0px`) regardless of text or step pill length.
+ *    - Row 2 (`islandBottomRow`) unfurls strictly BELOW the camera cutout (`y >= cutoutBottom + 5dp`)
+ *      with `pivotY = topRowHeightPx / 2f` so active status text NEVER collides with the camera.
+ *    - Vertical `WindowManager` anchor `topY` is computed strictly from `topRowHeightPx`, keeping
+ *      the top camera wrap locked in place when expanding/collapsing.
+ *  - Zero per-frame `WindowManager` relayout during island morphs (pure GPU `.withLayer()`).
+ *  - All status text passes through `IslandStatusSanitizer` so internal thoughts/English tokens
+ *    never leak onto the island.
  *  - Docked `L2B_THUMB` renders as a sleek translucent HyperOS-style edge handle inside a
- *    transparent touch target (never an empty white rectangle), gliding smoothly via GPU layers.
+ *    transparent touch target (never an empty white rectangle).
  *  - L2A Top Island remains the **SOLE** window with `FLAG_WATCH_OUTSIDE_TOUCH`.
  */
 class ControlAnchorLayer(
@@ -58,37 +66,50 @@ class ControlAnchorLayer(
     internal data class IslandCutoutMetrics(
         val bridgeWidthPx: Int,
         val minHeightPx: Int,
-        val minimalMinWidthPx: Int
+        val minimalMinWidthPx: Int,
+        val wingWidthPx: Int,
+        val isCenterTopCutout: Boolean
     )
 
     companion object {
         /**
-         * Pure testable helper computing split-wing cutout bridge geometry so the Dynamic Island
-         * always wraps a centered top punch-hole cleanly without the camera occluding content.
+         * Pure testable helper computing strictly symmetrical split-wing cutout bridge geometry
+         * so the Dynamic Island wraps a centered top punch-hole with exact 50% horizontal symmetry
+         * (`leftWing == rightWing`) and keeps the 2nd row strictly below the camera cutout.
          */
         internal fun computeIslandCutoutMetrics(
             cutoutWidthPx: Int,
             cutoutHeightPx: Int,
             isCenterTopCutout: Boolean,
-            density: Float
+            density: Float,
+            rightContentWidthPx: Int = 0,
+            isExpandedCard: Boolean = false
         ): IslandCutoutMetrics {
             val minHolePx = (26f * density).toInt()
             val effectiveCutoutH = if (cutoutHeightPx > 0) maxOf(cutoutHeightPx, minHolePx) else minHolePx
-            val minHeightPx = maxOf(effectiveCutoutH + (10f * density).toInt(), (36f * density).toInt())
+            val topRowHeightPx = maxOf(effectiveCutoutH + (10f * density).toInt(), (36f * density).toInt())
             val bridgeWidthPx = if (isCenterTopCutout) {
                 maxOf(cutoutWidthPx, minHolePx) + (12f * density).toInt()
             } else {
                 0
             }
+            val wingFloorPx = if (isExpandedCard) (54f * density).toInt() else (44f * density).toInt()
+            val wingWidthPx = if (isCenterTopCutout) {
+                maxOf(wingFloorPx, rightContentWidthPx)
+            } else {
+                0
+            }
             val minimalMinWidthPx = if (isCenterTopCutout) {
-                bridgeWidthPx + (84f * density).toInt()
+                bridgeWidthPx + wingWidthPx * 2 + (24f * density).toInt()
             } else {
                 (92f * density).toInt()
             }
             return IslandCutoutMetrics(
                 bridgeWidthPx = bridgeWidthPx,
-                minHeightPx = minHeightPx,
-                minimalMinWidthPx = minimalMinWidthPx
+                minHeightPx = topRowHeightPx,
+                minimalMinWidthPx = minimalMinWidthPx,
+                wingWidthPx = wingWidthPx,
+                isCenterTopCutout = isCenterTopCutout
             )
         }
     }
@@ -108,10 +129,10 @@ class ControlAnchorLayer(
     private var lastIslandOffsetYPx: Int = 0
     private var lastIdleStatusText: String = ""
     private var lastBridgeWidthPx: Int = -1
-    private var lastIslandMinHeightPx: Int = (36 * dp).toInt()
-    private val redundantStepPrefixRegex = Regex("""^第\s*\d+\s*/\s*\d+\s*步\s*""")
+    private var lastTopRowHeightPx: Int = (36 * dp).toInt()
+    private var lastIsCenterTopCutout: Boolean = false
 
-    private val springInterpolator = OverlayMotion.springSpatial(0.55f)
+    private val springInterpolator = OverlayMotion.springSpatial(0.45f)
     private val settleInterpolator = OverlayMotion.emphasizedDecelerate()
     private val breathingInterpolator = OverlayMotion.breathingCurve()
 
@@ -147,6 +168,15 @@ class ControlAnchorLayer(
             if (h > 100) return h
         }
         return context.resources.displayMetrics.heightPixels.coerceAtLeast(320)
+    }
+
+    private fun currentWindowWidthPx(): Int {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val w = runCatching { wm.currentWindowMetrics.bounds.width() }.getOrDefault(0)
+            if (w > 100) return w
+        }
+        return context.resources.displayMetrics.widthPixels.coerceAtLeast(320)
     }
 
     private fun applyThumbChromeForDockState(docked: Boolean) {
@@ -223,6 +253,13 @@ class ControlAnchorLayer(
 
     private val islandDot = View(context).apply { background = islandDotDrawable }
 
+    private val islandLeftWing = FrameLayout(context).apply {
+        addView(islandDot, FrameLayout.LayoutParams((8.5f * dp).toInt(), (8.5f * dp).toInt()).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            marginStart = (2 * dp).toInt()
+        })
+    }
+
     private val islandCutoutBridge = View(context).apply {
         visibility = View.GONE
         isClickable = false
@@ -233,7 +270,7 @@ class ControlAnchorLayer(
         GradientDrawable.Orientation.TOP_BOTTOM,
         intArrayOf(currentPalette.islandBgTop, currentPalette.islandBgBottom)
     ).apply {
-        cornerRadius = 19f * dp
+        cornerRadius = 18f * dp
         setStroke((0.75f * dp).toInt().coerceAtLeast(1), currentPalette.islandStroke)
     }
 
@@ -242,12 +279,11 @@ class ControlAnchorLayer(
         setColor(currentPalette.islandStepBg)
     }
 
-    private val islandText = TextView(context).apply {
-        setTextColor(currentPalette.islandText)
-        textSize = 12.5f
+    private val islandBrandLabel = TextView(context).apply {
+        text = "Sora"
+        setTextColor(0xE8FFFFFF.toInt())
+        textSize = 11.5f
         maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
-        maxWidth = (156 * dp).toInt()
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
@@ -260,6 +296,57 @@ class ControlAnchorLayer(
         visibility = View.GONE
     }
 
+    private val islandRightWing = FrameLayout(context).apply {
+        addView(islandBrandLabel, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            marginEnd = (2 * dp).toInt()
+        })
+        addView(islandStepPill, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            marginEnd = (2 * dp).toInt()
+        })
+    }
+
+    private val islandTopRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(islandLeftWing, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.MATCH_PARENT
+        ))
+        addView(islandCutoutBridge, LinearLayout.LayoutParams(0, 1))
+        addView(islandRightWing, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.MATCH_PARENT
+        ))
+    }
+
+    private val islandText = TextView(context).apply {
+        setTextColor(0xF2FFFFFF.toInt())
+        textSize = 13f
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        gravity = Gravity.CENTER
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+
+    private val islandBottomRow = FrameLayout(context).apply {
+        visibility = View.GONE
+        setPadding((10 * dp).toInt(), (2 * dp).toInt(), (10 * dp).toInt(), (2 * dp).toInt())
+        addView(islandText, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+        })
+    }
+
     fun cancelPendingOutsideTouch() {
         pendingOutsideTouchRunnable?.let { islandRoot.removeCallbacks(it) }
         pendingOutsideTouchRunnable = null
@@ -267,35 +354,103 @@ class ControlAnchorLayer(
 
     val islandView: View get() = islandRoot
 
-    private fun syncIslandCutoutBridge(view: View? = islandRoot): IslandCutoutMetrics {
+    private fun measureViewWidth(v: View): Int {
+        v.measure(
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        return v.measuredWidth
+    }
+
+    private fun syncIslandCutoutBridge(
+        view: View? = islandRoot,
+        state: IslandState = currentIslandState ?: IslandState.MINIMAL,
+        hasStepPill: Boolean = islandStepPill.visibility == View.VISIBLE
+    ): IslandCutoutMetrics {
         val info = CutoutDetector.detect(context, view)
         val hasCutout = info.position != CutoutPosition.NONE && !info.rect.isEmpty
         val dm = context.resources.displayMetrics
         val isSideHoleInLandscape = hasCutout && dm.widthPixels > dm.heightPixels && info.safeInsetTop == 0
         val isCenterTopCutout = hasCutout && info.position == CutoutPosition.CENTER && !isSideHoleInLandscape
+        lastIsCenterTopCutout = isCenterTopCutout
+
+        val rightContentW = when {
+            state == IslandState.MINIMAL -> measureViewWidth(islandBrandLabel) + (6 * dp).toInt()
+            hasStepPill -> measureViewWidth(islandStepPill) + (6 * dp).toInt()
+            else -> measureViewWidth(islandBrandLabel) + (6 * dp).toInt()
+        }
         val metrics = computeIslandCutoutMetrics(
             cutoutWidthPx = if (isCenterTopCutout) info.width else 0,
             cutoutHeightPx = if (hasCutout && !isSideHoleInLandscape) info.height else 0,
             isCenterTopCutout = isCenterTopCutout,
-            density = dp
+            density = dp,
+            rightContentWidthPx = rightContentW,
+            isExpandedCard = state != IslandState.MINIMAL
         )
-        lastIslandMinHeightPx = metrics.minHeightPx
+        lastTopRowHeightPx = metrics.minHeightPx
         if (islandRoot.minimumHeight != metrics.minHeightPx) {
             islandRoot.minimumHeight = metrics.minHeightPx
         }
-        if (lastBridgeWidthPx != metrics.bridgeWidthPx) {
-            lastBridgeWidthPx = metrics.bridgeWidthPx
-            if (metrics.bridgeWidthPx > 0) {
-                islandCutoutBridge.visibility = View.VISIBLE
-                val lp = (islandCutoutBridge.layoutParams as? LinearLayout.LayoutParams)
-                    ?: LinearLayout.LayoutParams(metrics.bridgeWidthPx, 1)
-                if (lp.width != metrics.bridgeWidthPx) {
-                    lp.width = metrics.bridgeWidthPx
-                    islandCutoutBridge.layoutParams = lp
-                }
-            } else {
-                islandCutoutBridge.visibility = View.GONE
+        (islandTopRow.layoutParams as? LinearLayout.LayoutParams)?.let { topLp ->
+            if (topLp.height != metrics.minHeightPx) {
+                topLp.height = metrics.minHeightPx
+                islandTopRow.layoutParams = topLp
             }
+        }
+        if (isCenterTopCutout) {
+            if (lastBridgeWidthPx != metrics.bridgeWidthPx || islandCutoutBridge.visibility != View.VISIBLE) {
+                lastBridgeWidthPx = metrics.bridgeWidthPx
+                islandCutoutBridge.visibility = View.VISIBLE
+                val bLp = (islandCutoutBridge.layoutParams as? LinearLayout.LayoutParams)
+                    ?: LinearLayout.LayoutParams(metrics.bridgeWidthPx, 1)
+                if (bLp.width != metrics.bridgeWidthPx) {
+                    bLp.width = metrics.bridgeWidthPx
+                    islandCutoutBridge.layoutParams = bLp
+                }
+            }
+            // Enforce strictly equal left & right wing widths so camera stays at exact 50.0% center!
+            (islandLeftWing.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                if (lp.width != metrics.wingWidthPx || lp.marginEnd != 0) {
+                    lp.width = metrics.wingWidthPx
+                    lp.marginEnd = 0
+                    islandLeftWing.layoutParams = lp
+                }
+            }
+            (islandRightWing.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                if (lp.width != metrics.wingWidthPx || lp.marginStart != 0) {
+                    lp.width = metrics.wingWidthPx
+                    lp.marginStart = 0
+                    islandRightWing.layoutParams = lp
+                }
+            }
+        } else {
+            lastBridgeWidthPx = 0
+            islandCutoutBridge.visibility = View.GONE
+            val gap = (8 * dp).toInt()
+            (islandLeftWing.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                if (lp.width != LinearLayout.LayoutParams.WRAP_CONTENT || lp.marginEnd != gap) {
+                    lp.width = LinearLayout.LayoutParams.WRAP_CONTENT
+                    lp.marginEnd = gap
+                    islandLeftWing.layoutParams = lp
+                }
+            }
+            (islandRightWing.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                if (lp.width != LinearLayout.LayoutParams.WRAP_CONTENT || lp.marginStart != 0) {
+                    lp.width = LinearLayout.LayoutParams.WRAP_CONTENT
+                    lp.marginStart = 0
+                    islandRightWing.layoutParams = lp
+                }
+            }
+        }
+
+        val screenW = currentWindowWidthPx()
+        val maxBottomW = minOf(screenW - (48 * dp).toInt(), (268 * dp).toInt()).coerceAtLeast((160 * dp).toInt())
+        if (islandText.maxWidth != maxBottomW) {
+            islandText.maxWidth = maxBottomW
+        }
+        val minBottomW = minOf(screenW - (40 * dp).toInt(), (208 * dp).toInt()).coerceAtLeast((140 * dp).toInt())
+        if (islandBottomRow.minimumWidth != minBottomW) {
+            islandBottomRow.minimumWidth = minBottomW
         }
         return metrics
     }
@@ -307,6 +462,7 @@ class ControlAnchorLayer(
                 arbiterProvider().onOwnOverlayTouchDown(ev.downTime)
                 animate().cancel()
                 if (!OverlayMotion.isReducedMotion(context)) {
+                    pivotY = lastTopRowHeightPx / 2f
                     animate()
                         .scaleX(0.96f)
                         .scaleY(0.96f)
@@ -320,6 +476,7 @@ class ControlAnchorLayer(
                 if (OverlayMotion.isReducedMotion(context)) {
                     scaleX = 1f; scaleY = 1f
                 } else {
+                    pivotY = lastTopRowHeightPx / 2f
                     animate()
                         .scaleX(1f)
                         .scaleY(1f)
@@ -357,23 +514,24 @@ class ControlAnchorLayer(
             super.onDetachedFromWindow()
         }
     }.apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        elevation = 8f * dp
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        elevation = 10f * dp
         minimumHeight = (36 * dp).toInt()
+        clipChildren = false
+        clipToPadding = false
         layoutAnimation = null
-        setPadding((14 * dp).toInt(), (7 * dp).toInt(), (14 * dp).toInt(), (7 * dp).toInt())
+        setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
         background = islandBgDrawable
-        addView(islandDot, LinearLayout.LayoutParams((8.5f * dp).toInt(), (8.5f * dp).toInt()).apply {
-            marginEnd = (7 * dp).toInt()
-        })
-        addView(islandCutoutBridge, LinearLayout.LayoutParams(0, 1))
-        addView(islandText)
-        addView(islandStepPill, LinearLayout.LayoutParams(
+        addView(islandTopRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            (36 * dp).toInt()
+        ))
+        addView(islandBottomRow, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply {
-            marginStart = (7 * dp).toInt()
+            topMargin = (2 * dp).toInt()
         })
         setOnClickListener { onIslandTap() }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -583,9 +741,12 @@ class ControlAnchorLayer(
             IslandState.MINIMAL
         snapshot.systemIslandPromoted && (snapshot.mode == OverlayMode.THINKING || snapshot.mode == OverlayMode.ACTING) ->
             IslandState.MINIMAL
+        snapshot.mode == OverlayMode.IDLE && (snapshot.statusText.isBlank() || snapshot.statusText == "Sora") ->
+            IslandState.MINIMAL
         snapshot.mode == OverlayMode.CLARIFY || snapshot.mode == OverlayMode.APPROVAL ||
-            ((snapshot.mode == OverlayMode.THINKING || snapshot.mode == OverlayMode.ACTING) &&
-                snapshot.stepIndex > 0 && snapshot.totalSteps > 0) ->
+            snapshot.mode == OverlayMode.THINKING || snapshot.mode == OverlayMode.ACTING ||
+            snapshot.mode == OverlayMode.LISTENING || snapshot.mode == OverlayMode.HUMAN_YIELDED ||
+            snapshot.mode == OverlayMode.STALL_PAUSED ->
             IslandState.EXPANDED
         else -> IslandState.COMPACT
     }
@@ -593,123 +754,98 @@ class ControlAnchorLayer(
     private fun cancelIslandAnimations(resetScale: Boolean = false) {
         transitionEpoch++
         islandRoot.animate().cancel()
+        islandBottomRow.animate().cancel()
         islandText.animate().cancel()
         islandStepPill.animate().cancel()
+        islandBrandLabel.animate().cancel()
         islandDot.animate().cancel()
         if (resetScale) {
             islandRoot.scaleX = 1f
             islandRoot.scaleY = 1f
             islandRoot.alpha = 1f
+            islandBottomRow.translationY = 0f
         }
     }
 
-    private fun metricsFor(state: IslandState): FloatArray = when (state) {
-        // [padH_dp, padV_dp, dotMarginEnd_dp, cornerRadius_dp]
-        IslandState.MINIMAL -> floatArrayOf(13f, 6f, 6f, 19f)
-        IslandState.COMPACT -> floatArrayOf(14f, 7f, 7f, 19f)
-        IslandState.EXPANDED -> floatArrayOf(15f, 8f, 7f, 20f)
-    }
-
-    private fun applyIslandGeometry(padH: Float, padV: Float, dotMarginEnd: Float, cornerR: Float) {
-        val hPx = (padH * dp).toInt()
-        val vPx = (padV * dp).toInt()
-        if (islandRoot.paddingLeft != hPx || islandRoot.paddingTop != vPx ||
-            islandRoot.paddingRight != hPx || islandRoot.paddingBottom != vPx
+    private fun applyIslandChromeForState(showBottomRow: Boolean) {
+        val hPad = if (showBottomRow) (14 * dp).toInt() else (12 * dp).toInt()
+        val bPad = if (showBottomRow) (10 * dp).toInt() else 0
+        if (islandRoot.paddingLeft != hPad || islandRoot.paddingTop != 0 ||
+            islandRoot.paddingRight != hPad || islandRoot.paddingBottom != bPad
         ) {
-            islandRoot.setPadding(hPx, vPx, hPx, vPx)
+            islandRoot.setPadding(hPad, 0, hPad, bPad)
         }
-        (islandDot.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
-            val targetMargin = if (lastBridgeWidthPx > 0) (4 * dp).toInt() else (dotMarginEnd * dp).toInt()
-            if (lp.marginEnd != targetMargin) {
-                lp.marginEnd = targetMargin
-                islandDot.layoutParams = lp
-            }
+        islandBgDrawable.cornerRadius = if (showBottomRow) {
+            24f * dp
+        } else {
+            lastTopRowHeightPx / 2f
         }
-        islandBgDrawable.cornerRadius = cornerR * dp
     }
 
     private fun transitionIslandTo(target: IslandState, labelText: String, stepText: String?) {
         val prev = currentIslandState
-        val displayLabel = if (target == IslandState.MINIMAL) {
-            labelText.ifBlank { "Sora" }
+        val showBottomRow = target != IslandState.MINIMAL && labelText.isNotBlank() && labelText != "Sora"
+        val showStepPill = showBottomRow && !stepText.isNullOrBlank()
+        val showBrandInTopRight = !showStepPill
+
+        if (showStepPill) {
+            islandStepPill.text = stepText
+            islandStepPill.visibility = View.VISIBLE
+            islandBrandLabel.visibility = View.GONE
         } else {
-            labelText
+            islandStepPill.visibility = View.GONE
+            islandBrandLabel.visibility = if (showBrandInTopRight) View.VISIBLE else View.GONE
         }
-        if (prev == target) {
-            val reduced = OverlayMotion.isReducedMotion(context)
-            if (islandText.text?.toString() != displayLabel) {
+
+        // Re-sync symmetrical wings AFTER setting stepPill text so leftWing == rightWing exactly!
+        syncIslandCutoutBridge(islandRoot, target, showStepPill)
+
+        if (prev == target && (islandBottomRow.visibility == View.VISIBLE) == showBottomRow) {
+            if (showBottomRow && islandText.text?.toString() != labelText) {
+                val reduced = OverlayMotion.isReducedMotion(context)
                 islandText.animate().cancel()
-                islandText.text = displayLabel
+                islandText.text = labelText
                 if (reduced) {
-                    islandText.alpha = if (target == IslandState.MINIMAL) 0.9f else 1f
+                    islandText.alpha = 1f
                 } else {
                     islandText.alpha = 0.45f
                     islandText.animate()
-                        .alpha(if (target == IslandState.MINIMAL) 0.9f else 1f)
+                        .alpha(1f)
                         .setDuration(140L)
                         .setInterpolator(settleInterpolator)
                         .withLayer()
                         .start()
                 }
             }
-            islandStepPill.animate().cancel()
-            if (stepText != null && target != IslandState.MINIMAL) {
-                islandStepPill.text = stepText
-                if (islandStepPill.visibility != View.VISIBLE) {
-                    islandStepPill.visibility = View.VISIBLE
-                    if (reduced) {
-                        islandStepPill.alpha = 1f
-                    } else {
-                        islandStepPill.alpha = 0f
-                        islandStepPill.animate()
-                            .alpha(1f)
-                            .setDuration(140L)
-                            .setInterpolator(settleInterpolator)
-                            .withLayer()
-                            .start()
-                    }
-                }
-            } else {
-                islandStepPill.visibility = View.GONE
-            }
             return
         }
 
         cancelIslandAnimations(resetScale = false)
         val epoch = transitionEpoch
-        val dst = metricsFor(target)
         currentIslandState = target
-        applyIslandGeometry(dst[0], dst[1], dst[2], dst[3])
+        applyIslandChromeForState(showBottomRow)
+        islandRoot.pivotY = lastTopRowHeightPx / 2f
 
         val reduced = OverlayMotion.isReducedMotion(context)
-        val targetTextAlpha = if (target == IslandState.MINIMAL) 0.9f else 1f
-
         if (prev == null || reduced) {
-            islandText.text = displayLabel
-            islandText.visibility = View.VISIBLE
-            islandText.alpha = targetTextAlpha
-            islandText.translationX = 0f
-            if (stepText != null && target == IslandState.EXPANDED) {
-                islandStepPill.text = stepText
-                islandStepPill.visibility = View.VISIBLE
-                islandStepPill.alpha = 1f
-                islandStepPill.translationX = 0f
-            } else {
-                islandStepPill.visibility = View.GONE
-            }
+            islandText.text = labelText
+            islandText.alpha = 1f
+            islandBottomRow.visibility = if (showBottomRow) View.VISIBLE else View.GONE
+            islandBottomRow.alpha = if (showBottomRow) 1f else 0f
+            islandBottomRow.translationY = 0f
             if (reduced) {
                 islandRoot.scaleX = 1f
                 islandRoot.scaleY = 1f
                 islandRoot.alpha = 1f
             } else {
-                islandRoot.scaleX = 0.92f
-                islandRoot.scaleY = 0.92f
+                islandRoot.scaleX = 0.94f
+                islandRoot.scaleY = 0.94f
                 islandRoot.alpha = 0f
                 islandRoot.animate()
                     .scaleX(1f)
                     .scaleY(1f)
                     .alpha(1f)
-                    .setDuration(210L)
+                    .setDuration(200L)
                     .setInterpolator(settleInterpolator)
                     .withLayer()
                     .start()
@@ -717,57 +853,54 @@ class ControlAnchorLayer(
             return
         }
 
-        // Pure GPU morph — zero per-frame WindowManager relayouts!
-        val expanding = target.ordinal > prev.ordinal
-        islandRoot.scaleX = if (expanding) 0.94f else 1.03f
-        islandRoot.scaleY = if (expanding) 0.96f else 1.01f
-        islandRoot.animate()
-            .scaleX(1f)
-            .scaleY(1f)
-            .setDuration(if (expanding) 220L else 180L)
-            .setInterpolator(if (expanding) springInterpolator else settleInterpolator)
-            .withLayer()
-            .start()
-
-        islandText.text = displayLabel
-        islandText.visibility = View.VISIBLE
-        islandText.alpha = 0.35f
-        islandText.translationX = if (expanding) (-4f * dp) else (3f * dp)
-        islandText.animate()
-            .alpha(targetTextAlpha)
-            .translationX(0f)
-            .setDuration(170L)
-            .setInterpolator(settleInterpolator)
-            .withLayer()
-            .start()
-
-        if (target == IslandState.EXPANDED && stepText != null) {
-            islandStepPill.text = stepText
-            if (islandStepPill.visibility != View.VISIBLE) {
-                islandStepPill.visibility = View.VISIBLE
-                islandStepPill.alpha = 0f
-                islandStepPill.translationX = -4f * dp
-            }
-            islandStepPill.animate()
+        // Pure GPU morph anchored at pivotY = topRowHeightPx / 2f so the card unfurls downward from camera!
+        if (showBottomRow) {
+            islandText.text = labelText
+            islandText.alpha = 1f
+            islandBottomRow.visibility = View.VISIBLE
+            islandBottomRow.alpha = 0f
+            islandBottomRow.translationY = -5f * dp
+            islandBottomRow.animate()
                 .alpha(1f)
-                .translationX(0f)
-                .setDuration(170L)
+                .translationY(0f)
+                .setDuration(190L)
                 .setInterpolator(settleInterpolator)
                 .withLayer()
                 .start()
-        } else if (islandStepPill.visibility == View.VISIBLE) {
-            islandStepPill.animate()
-                .alpha(0f)
-                .translationX(-3f * dp)
-                .setDuration(110L)
+
+            islandRoot.scaleX = 0.96f
+            islandRoot.scaleY = 0.93f
+            islandRoot.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(230L)
+                .setInterpolator(springInterpolator)
+                .withLayer()
+                .start()
+        } else {
+            if (islandBottomRow.visibility == View.VISIBLE) {
+                islandBottomRow.animate()
+                    .alpha(0f)
+                    .translationY(-4f * dp)
+                    .setDuration(110L)
+                    .setInterpolator(settleInterpolator)
+                    .withLayer()
+                    .withEndAction {
+                        if (epoch == transitionEpoch) {
+                            islandBottomRow.visibility = View.GONE
+                            islandBottomRow.translationY = 0f
+                        }
+                    }
+                    .start()
+            }
+            islandRoot.scaleX = 1.02f
+            islandRoot.scaleY = 1.01f
+            islandRoot.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(180L)
                 .setInterpolator(settleInterpolator)
                 .withLayer()
-                .withEndAction {
-                    if (epoch == transitionEpoch) {
-                        islandStepPill.visibility = View.GONE
-                        islandStepPill.translationX = 0f
-                    }
-                }
                 .start()
         }
     }
@@ -890,7 +1023,6 @@ class ControlAnchorLayer(
         }
         lastModeForCollapse = snapshot.mode
 
-        val metrics = syncIslandCutoutBridge(islandRoot)
         val targetState = resolveIslandState(snapshot)
         val stepText = if ((snapshot.mode == OverlayMode.ACTING || snapshot.mode == OverlayMode.THINKING) &&
             snapshot.stepIndex > 0 && snapshot.totalSteps > 0
@@ -906,18 +1038,19 @@ class ControlAnchorLayer(
             snapshot.statusText.isNotBlank() -> snapshot.statusText
             else -> "Sora"
         }
-        val labelText = if (stepText != null) {
-            rawLabel.replace(redundantStepPrefixRegex, "").trim().ifBlank { "执行中…" }
+        val labelText = if (targetState == IslandState.MINIMAL) {
+            "Sora"
         } else {
-            rawLabel
+            IslandStatusSanitizer.sanitize(rawLabel, isWorking = isActiveMode, maxChars = 14)
         }
         transitionIslandTo(targetState, labelText, stepText)
 
         lastIslandOffsetXPx = offsetXPx
         lastIslandOffsetYPx = offsetYPx
+        // Anchor topY strictly from lastTopRowHeightPx (NEVER total 2-row height) so the camera stays centered!
         val (cutoutCenterOffX, cutoutTopY) = CutoutDetector.islandCenteredOverCutout(
             context,
-            metrics.minHeightPx,
+            lastTopRowHeightPx,
             islandRoot
         )
         val effectiveTopY = (cutoutTopY + offsetYPx).coerceAtLeast(0)

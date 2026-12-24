@@ -18,6 +18,7 @@ class TaskSessionState(
     var activeZoom: ZoomRegion? = null
     var returnedFromZoom: Boolean = false
     var zoomCount: Int = 0
+    var recallCount: Int = 0
     var guardHint: String? = null
     var recalledFramesHint: String = ""
     var consecutiveEmptyPlans: Int = 0
@@ -55,6 +56,7 @@ class TaskSessionState(
         activeZoom = null
         returnedFromZoom = false
         recalledFramesHint = ""
+        recallCount = 0
         loopDetected = false
         unexpectedAppExit = false
         lastTurnFailed = false
@@ -73,5 +75,59 @@ class TaskSessionState(
 
     fun clearStreamTurn() {
         executedInCurrentStream.clear()
+    }
+}
+
+enum class TaskTerminationReason {
+    COMPLETED,
+    FAILED,
+    CANCELLED,
+    HUMAN_TAKEOVER,
+    EXCEPTION
+}
+
+/**
+ * Cross-run task continuity memory (15-minute TTL) so continuation commands like
+ * "请继续" / "继续" / "重试" restore the original multi-step goal and prior progress
+ * instead of starting a blind blank session after a recoverable failure or interrupt.
+ */
+data class LastTaskContext(
+    val originalGoal: String,
+    val terminationReason: TaskTerminationReason,
+    val lastSummary: String,
+    val completedSteps: List<String>,
+    val visitedPackages: Set<String>,
+    val memoryNotes: List<String>,
+    val lastPackage: String,
+    val lastTurnIndex: Int,
+    val timestampMs: Long,
+    val sessionState: TaskSessionState? = null
+) {
+    fun isExpired(nowMs: Long = System.currentTimeMillis(), ttlMs: Long = DEFAULT_TTL_MS): Boolean =
+        (nowMs - timestampMs) > ttlMs
+
+    fun isResumable(nowMs: Long = System.currentTimeMillis(), ttlMs: Long = DEFAULT_TTL_MS): Boolean =
+        originalGoal.isNotBlank() &&
+            !isExpired(nowMs, ttlMs) &&
+            terminationReason != TaskTerminationReason.COMPLETED
+
+    fun formatResumeHint(userNote: String): String = buildString {
+        append("[跨轮任务恢复] 原目标：").append(originalGoal).append("\n")
+        append("上次结束原因：").append(terminationReason.name)
+        if (lastSummary.isNotBlank()) append("（").append(lastSummary.take(120)).append("）")
+        append("\n")
+        if (completedSteps.isNotEmpty()) {
+            append("已完成步骤（").append(completedSteps.size).append("）：")
+            append(completedSteps.takeLast(8).joinToString(" -> ")).append("\n")
+        }
+        if (memoryNotes.isNotEmpty()) {
+            append("已记录信息：").append(memoryNotes.takeLast(6).joinToString("；")).append("\n")
+        }
+        append("用户指令：").append(userNote).append("\n")
+        append("请基于当前屏幕继续完成原目标剩余所有子步骤，不要重复已完成步骤，也不要把当前页面当成全新会话。")
+    }
+
+    companion object {
+        const val DEFAULT_TTL_MS = 15L * 60L * 1000L
     }
 }

@@ -11,8 +11,8 @@ android {
         applicationId = "app.opensky.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 54
-        versionName = "4.0.1"
+        versionCode = 55
+        versionName = "4.1.0"
     }
 
     flavorDimensions += "vad"

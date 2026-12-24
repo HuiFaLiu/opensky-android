@@ -271,6 +271,12 @@ class StepExecutionPipeline(
                 maxWaitMs = settle.maxSettleMs
             )
         }
+        var summary = StepDescriber.describe(step, controls)
+        if (step.action == MobileAction.TYPE && step.submit && svc.lastTypeSubmitFailed) {
+            sessionState.guardHint = "文字已输入但回车未能提交！严禁再次点击输入框或重复输入。请直接点击输入框最右侧的蓝色发送/搜索图标（或软键盘右下角搜索键）；若被软键盘遮挡，请先执行 system_action(\"back\") 收起键盘后再点击发送按钮。"
+            sessionState.forceDetailedVerifyNextTurn = true
+            summary = "$summary（已输入，待点击发送）"
+        }
         val afterPkg = svc.currentPackageName()
         if (afterPkg.isNotBlank() && afterPkg != svc.packageName) {
             arbiter.updateObservationContext(pkg = afterPkg)
@@ -278,7 +284,7 @@ class StepExecutionPipeline(
         val afterControls = if (isLastInBatch && step.action in setOf(MobileAction.TYPE, MobileAction.SWIPE, MobileAction.SCROLL)) {
             svc.captureControls(maxNodesOverride = 120)
         } else null
-        return StepExecResult(true, StepDescriber.describe(step, controls), afterControls = afterControls)
+        return StepExecResult(true, summary, afterControls = afterControls)
     }
 
     private suspend fun dispatchToBackend(

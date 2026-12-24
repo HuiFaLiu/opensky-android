@@ -21,7 +21,8 @@ enum class PrematureDoneReason(val labelZh: String) {
     POST_TYPE_UNSUBMITTED("仅输入文本尚未发送或保存"),
     UNFINISHED_PLAN_STATUS("进度检查点仍显示有未完成子目标"),
     MISSING_EVIDENCE("未提供当前屏幕可见的完成证据"),
-    MISSING_ANSWER_ENTITY("查询/计算任务未报出具体数值或结论")
+    MISSING_ANSWER_ENTITY("查询/计算任务未报出具体数值或结论"),
+    MISSING_SCREENSHOT("任务要求截图，但尚未执行截屏操作")
 }
 
 sealed interface CompletionDecision {
@@ -74,6 +75,7 @@ class CompletionGuard(
         val screenKey = "${input.currentPkg}|${input.currentUiFp}"
         val missingTargetApp = findMissingTargetAppLabel(input) != null
         val postTypeUnsubmitted = isPostTypeUnsubmitted(input)
+        val missingScreenshot = isMissingRequiredScreenshot(input)
 
         // If we already challenged this exact screen state and the model re-inspected & still insists done
         // with non-empty evidence or concrete reply, accept cleanly — EXCEPT when a hard structural
@@ -84,6 +86,7 @@ class CompletionGuard(
             (input.evidence.isNotBlank() || !isGenericReply(input.spokenReply)) &&
             !missingTargetApp &&
             !postTypeUnsubmitted &&
+            !missingScreenshot &&
             !answerMissing
         ) {
             return CompletionDecision.Accept
@@ -123,7 +126,12 @@ class CompletionGuard(
             return PrematureDoneReason.MULTI_STEP_TOO_EARLY
         }
 
-        // 6. Cross-app / named-app goal finished without ever visiting the required target app
+        // 6. Goal explicitly asks for a screenshot but no screenshot= memory note exists yet
+        if (isMissingRequiredScreenshot(input)) {
+            return PrematureDoneReason.MISSING_SCREENSHOT
+        }
+
+        // 6b. Cross-app / named-app goal finished without ever visiting the required target app
         if (findMissingTargetAppLabel(input) != null) {
             return PrematureDoneReason.MISSING_TARGET_APP
         }
@@ -176,6 +184,8 @@ class CompletionGuard(
                         .append(") still lists unfinished subgoals. Finish them before calling done.")
                 PrematureDoneReason.MISSING_EVIDENCE ->
                     append("If the goal is truly 100% complete on this screen, call done again AND fill `evidence` quoting the exact visible text/state on screen proving completion; otherwise execute the next step.")
+                PrematureDoneReason.MISSING_SCREENSHOT ->
+                    append("The goal explicitly asks to take a screenshot, but no screenshot has been saved yet. Call system_action(\"take_screenshot\") on the target result screen first, then complete any remaining steps (such as inserting into Notes) before calling done.")
                 PrematureDoneReason.MISSING_ANSWER_ENTITY ->
                     append("This is a query/calculation goal, but your reply (\"").append(input.spokenReply.take(40))
                         .append("\") omits the actual result value. Read the CURRENT screenshot and call done with `text` directly stating the exact observed number, unit, or status value (e.g., \"60 Hz\" or \"4,608\").")
@@ -183,6 +193,15 @@ class CompletionGuard(
         }
 
     companion object {
+
+        private val SCREENSHOT_INTENT_REGEX = Regex("(截图|截屏|screenshot|screen\\s*capture)", RegexOption.IGNORE_CASE)
+        private val SCREENSHOT_NEGATION_REGEX = Regex("(不用|不要|无需|不需要|别)(截图|截屏)", RegexOption.IGNORE_CASE)
+
+        fun isMissingRequiredScreenshot(input: CompletionCheckInput): Boolean {
+            if (!SCREENSHOT_INTENT_REGEX.containsMatchIn(input.goal)) return false
+            if (SCREENSHOT_NEGATION_REGEX.containsMatchIn(input.goal)) return false
+            return input.memoryNotes.none { it.startsWith("screenshot=", ignoreCase = true) }
+        }
         private val PURE_READ_CUES = listOf(
             "看看屏幕上", "屏幕上是", "屏幕上写", "当前页面", "这页写", "帮我看一下", "帮我看看",
             "读一下", "总结当前", "识别屏幕", "what is on", "read the screen", "summarize this screen"

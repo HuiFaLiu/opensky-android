@@ -322,16 +322,16 @@ class InteractiveSheetLayer(
         updateWindowParamsAndIme(needsKeyboardFocus, isToast)
         if (!wasAttached && !OverlayMotion.isReducedMotion(context)) {
             rootContainer.animate().cancel()
-            rootContainer.alpha = 0f
-            rootContainer.scaleX = 0.97f
-            rootContainer.scaleY = 0.97f
-            rootContainer.translationY = if (isToast) (-10f * dp) else (14f * dp)
+            rootContainer.alpha = if (isToast) 0f else 1f
+            rootContainer.scaleX = 0.98f
+            rootContainer.scaleY = 0.98f
+            rootContainer.translationY = if (isToast) (-10f * dp) else (16f * dp)
             rootContainer.animate()
                 .alpha(1f)
                 .scaleX(1f)
                 .scaleY(1f)
                 .translationY(0f)
-                .setDuration(200L)
+                .setDuration(if (isToast) 180L else 140L)
                 .setInterpolator(OverlayMotion.emphasizedDecelerate())
                 .withLayer()
                 .start()

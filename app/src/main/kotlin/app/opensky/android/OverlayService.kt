@@ -610,13 +610,14 @@ class OverlayService : Service(), OverlayCallbacks {
     }
 
     override fun updateStatus(message: String, isWorking: Boolean) {
+        val clean = app.opensky.core.IslandStatusSanitizer.sanitize(message, isWorking = isWorking)
         uiState.update { cur ->
             val nextMode = when {
                 cur.mode == OverlayMode.HUMAN_YIELDED || cur.mode == OverlayMode.STALL_PAUSED -> cur.mode
                 isWorking -> OverlayMode.ACTING
                 else -> OverlayMode.IDLE
             }
-            cur.copy(statusText = message, mode = nextMode)
+            cur.copy(statusText = clean, mode = nextMode)
         }
     }
 
@@ -681,9 +682,14 @@ class OverlayService : Service(), OverlayCallbacks {
                 preserveYield -> cur.mode
                 else -> OverlayMode.IDLE
             }
+            val cleanStatus = if (statusText.isNotBlank()) {
+                app.opensky.core.IslandStatusSanitizer.sanitize(statusText, isWorking = active)
+            } else {
+                cur.statusText
+            }
             cur.copy(
                 mode = nextMode,
-                statusText = statusText.ifBlank { cur.statusText },
+                statusText = cleanStatus,
                 glowMood = when {
                     active -> GlowMood.WORKING
                     preserveYield -> cur.glowMood
@@ -700,8 +706,9 @@ class OverlayService : Service(), OverlayCallbacks {
     }
 
     override fun onStepProgress(currentStep: Int, totalSteps: Int, stepText: String, tier: PerceptionTier?) {
-        uiState.update { it.copy(mode = OverlayMode.ACTING, statusText = stepText, stepIndex = currentStep, totalSteps = totalSteps, tier = tier, glowMood = GlowMood.WORKING) }
-        if (prefs.hyperIslandEnabled) hyperIsland.showProgress(currentStep, totalSteps, stepText)
+        val clean = app.opensky.core.IslandStatusSanitizer.sanitize(stepText, isWorking = true)
+        uiState.update { it.copy(mode = OverlayMode.ACTING, statusText = clean, stepIndex = currentStep, totalSteps = totalSteps, tier = tier, glowMood = GlowMood.WORKING) }
+        if (prefs.hyperIslandEnabled) hyperIsland.showProgress(currentStep, totalSteps, clean)
     }
 
     override suspend fun <T> withBarHiddenIfOverlapping(nx: Int, ny: Int, block: suspend () -> T): T {

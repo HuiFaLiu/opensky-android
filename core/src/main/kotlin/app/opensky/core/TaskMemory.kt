@@ -160,6 +160,7 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
             note.startsWith("calc=", ignoreCase = true) ||
             note.startsWith("copied=", ignoreCase = true) ||
             note.startsWith("answer=", ignoreCase = true) ||
+            note.startsWith("screenshot=", ignoreCase = true) ||
             isProtectedPref(note)
 
     fun updatePlanStatus(status: String?) {
@@ -223,7 +224,7 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
 
         private fun isProtectedFactKey(k: String): Boolean {
             val lower = k.lowercase()
-            return lower == "calc" || lower == "copied" || lower == "result" || lower == "answer" || lower.startsWith("from_")
+            return lower == "calc" || lower == "copied" || lower == "result" || lower == "answer" || lower == "screenshot" || lower.startsWith("from_")
         }
     }
 }

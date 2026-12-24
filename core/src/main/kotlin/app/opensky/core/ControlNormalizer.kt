@@ -253,7 +253,13 @@ object ControlNormalizer {
         if (eligible.isEmpty()) return null
         // 1. Strict containment (smallest area wins); if strictly inside a container, still check if a tiny non-container child is within snap radius
         val strictHit = hit(eligible, x, y)
-        if (strictHit != null && strictHit.role != "container") return strictHit
+        if (strictHit != null && strictHit.role != "container") {
+            // Do not hijack taps aimed at a right-aligned send/search icon overlapping the right 20% of an EditText
+            if (strictHit.role == "edittext" && strictHit.width > 0 && x >= strictHit.left + strictHit.width * 0.80) {
+                return null
+            }
+            return strictHit
+        }
         // 2. Aspect-ratio-corrected isotropic nearest-edge snap (prefer non-container roles)
         val safeW = screenWidth.coerceAtLeast(1).toDouble()
         val safeH = screenHeight.coerceAtLeast(1).toDouble()
@@ -262,7 +268,8 @@ object ControlNormalizer {
         val effRadiusY = (radiusY * minDim / safeH).coerceIn(6.0, radiusY.toDouble())
         val scaleX = safeW / minDim
         val scaleY = safeH / minDim
-        val candidates = if (strictHit != null) eligible.filter { it.role != "container" } else eligible
+        val candidates = (if (strictHit != null) eligible.filter { it.role != "container" } else eligible)
+            .filterNot { it.role == "edittext" }
         val nearSnap = candidates
             .mapNotNull { c ->
                 val dx = when {

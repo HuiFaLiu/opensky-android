@@ -732,10 +732,26 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 ownLabel = "输入框"
             }
 
-            if (role.isNotEmpty() && (ownLabel.isNotEmpty() || role == "seekbar") && (isClickable || isEditable || isCheckable || role in setOf("button", "tab", "switch", "checkbox", "radio", "seekbar"))) {
-                if (ownLabel.isEmpty() && role == "seekbar") ownLabel = "滑块"
+            val isCompactClickableIcon = ownLabel.isEmpty() && isClickable && role in setOf("button", "imageview")
+            if (role.isNotEmpty() && (ownLabel.isNotEmpty() || role == "seekbar" || isCompactClickableIcon) && (isClickable || isEditable || isCheckable || role in setOf("button", "tab", "switch", "checkbox", "radio", "seekbar"))) {
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
+                if (isCompactClickableIcon) {
+                    val density = resources.displayMetrics.density.coerceAtLeast(1f)
+                    val wDp = rect.width() / density
+                    val hDp = rect.height() / density
+                    if (wDp !in 20f..84f || hDp !in 20f..84f) {
+                        val count = runCatching { node.childCount }.getOrDefault(0)
+                        for (i in 0 until count) {
+                            if (raw.size >= maxNodes) break
+                            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                            runCatching { walk(child, depth + 1) }
+                        }
+                        return
+                    }
+                    ownLabel = "图标按钮"
+                }
+                if (ownLabel.isEmpty() && role == "seekbar") ownLabel = "滑块"
                 if (rect.width() >= 4 && rect.height() >= 4 && rect.right > 0 && rect.bottom > 0 && rect.left < sw && rect.top < sh) {
                     val dedupeKey = "${ownLabel.lowercase()}|${(rect.centerX() / 24)}|${(rect.centerY() / 24)}"
                     val prevIdx = seenKeyIdx[dedupeKey]
@@ -927,7 +943,22 @@ class OpenskyAccessibilityService : AccessibilityService() {
         return swipeNormalized(500, startY, 500, endY, durationMs = 240L, holdAtEndMs = 120L)
     }
 
+    @Volatile var lastTypeSubmitFailed: Boolean = false
+        private set
+
+    fun isSoftKeyboardVisible(): Boolean {
+        return runCatching {
+            windows.orEmpty().any { w ->
+                if (w.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) return@any false
+                val b = Rect()
+                w.getBoundsInScreen(b)
+                w.isActive || b.height() > 100
+            }
+        }.getOrDefault(false)
+    }
+
     suspend fun typeText(text: String, submit: Boolean = false, append: Boolean = false): Boolean {
+        lastTypeSubmitFailed = false
         val root = rootInActiveWindow
         val focused = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         val roots = buildList {
@@ -963,13 +994,13 @@ class OpenskyAccessibilityService : AccessibilityService() {
 
         // Idempotency guard: if field already holds the exact text, skip re-injection to avoid duplicate drafts
         if (!isPwdField && expectedNorm.isNotEmpty() && beforeNorm.equals(expectedNorm, ignoreCase = true)) {
-            if (submit) triggerImeEnter(target)
+            if (submit) lastTypeSubmitFailed = !triggerImeEnter(target)
             return true
         }
 
         val textToSet = if (append && !isPwdField && beforeText.isNotEmpty()) {
             if (beforeText.endsWith(text)) {
-                if (submit) triggerImeEnter(target)
+                if (submit) lastTypeSubmitFailed = !triggerImeEnter(target)
                 return true
             }
             val sep = if (beforeText.endsWith("\n") || text.startsWith("\n")) "" else "\n"
@@ -1079,7 +1110,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
         }
 
         if (ok && submit) {
-            triggerImeEnter(target)
+            lastTypeSubmitFailed = !triggerImeEnter(target)
         }
         return ok
     }

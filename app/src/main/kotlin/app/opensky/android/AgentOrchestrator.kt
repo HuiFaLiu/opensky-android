@@ -81,28 +81,54 @@ class AgentOrchestrator(
     @Volatile private var running: Boolean = false
     @Volatile private var lastInputFromVoice: Boolean = false
     @Volatile private var speculativePreActionHint: String? = null
-    private data class LastTaskSnapshot(
-        val goal: String,
-        val sessionState: TaskSessionState,
-        val lastPkg: String
-    )
-
     @Volatile private var lastPausedGoal: String? = null
-    @Volatile private var lastTaskSnapshot: LastTaskSnapshot? = null
+    @Volatile private var lastTaskContext: app.opensky.core.LastTaskContext? = null
+    @Volatile private var lastTaskSessionState: TaskSessionState? = null
     @Volatile private var activePlanJob: Job? = null
     @Volatile private var activeSpeculativeJob: Job? = null
 
     private val resumeExactPhrases = setOf(
         "继续", "接着做", "继续吧", "继续执行", "继续任务", "继续上一个任务",
         "执行上一个任务", "继续刚才的任务", "继续刚才的", "恢复任务", "恢复刚才的任务",
-        "继续刚才", "接着刚才做", "continue", "resume", "go on", "keep going"
+        "继续刚才", "接着刚才做", "重试", "再试一次", "重新执行", "重新试一下",
+        "继续完成", "接着完成", "继续弄", "接着弄", "继续刚才那个", "继续上一个",
+        "continue", "resume", "go on", "keep going", "retry", "try again"
     )
 
     fun isResumeIntent(rawInput: String): Boolean {
-        val cleaned = router.stripGreeting(rawInput)
+        var cleaned = router.stripGreeting(rawInput)
             .trim(' ', '，', '。', '！', '？', ',', '.', '!', '?')
             .lowercase()
+        for (prefix in listOf("请帮我", "麻烦帮我", "帮我", "麻烦", "请")) {
+            if (cleaned.startsWith(prefix) && cleaned.length > prefix.length) {
+                cleaned = cleaned.removePrefix(prefix).trim()
+            }
+        }
+        cleaned = cleaned.trimEnd('吧', '啊', '呀', '哦', '噢', '哈', '嘛', '了', ' ')
         return cleaned in resumeExactPhrases
+    }
+
+    private fun saveResumableContext(
+        goal: String,
+        reason: app.opensky.core.TaskTerminationReason,
+        failureDetail: String = ""
+    ) {
+        val cleanGoal = goal.trim()
+        if (cleanGoal.isEmpty() || isResumeIntent(cleanGoal)) return
+        lastPausedGoal = cleanGoal
+        lastTaskSessionState = sessionState
+        lastTaskContext = app.opensky.core.LastTaskContext(
+            originalGoal = cleanGoal,
+            terminationReason = reason,
+            lastSummary = failureDetail.ifBlank { sessionState.lastActionSummary },
+            completedSteps = sessionState.stepHistory.takeLast(8),
+            visitedPackages = sessionState.taskMemory.visitedPackages(),
+            memoryNotes = sessionState.taskMemory.allNotes(),
+            lastPackage = sessionState.lastSettledPkg.ifBlank { sessionState.previousObservedPkg },
+            lastTurnIndex = sessionState.lastTurnIndex,
+            timestampMs = System.currentTimeMillis(),
+            sessionState = sessionState
+        )
     }
 
     private fun syncRuntimeBindings(svc: OpenskyAccessibilityService?) {
@@ -119,7 +145,8 @@ class AgentOrchestrator(
     }
 
     fun consumePausedGoal(): String? {
-        val g = lastPausedGoal ?: lastTaskSnapshot?.goal
+        val ctx = lastTaskContext?.takeIf { it.isResumable() }
+        val g = lastPausedGoal ?: ctx?.originalGoal
         lastPausedGoal = null
         return g
     }
@@ -140,15 +167,10 @@ class AgentOrchestrator(
 
     fun cancelActiveTask() {
         if (sessionState.goal.isNotBlank() && !isResumeIntent(sessionState.goal)) {
-            lastTaskSnapshot = LastTaskSnapshot(
-                goal = sessionState.goal,
-                sessionState = sessionState,
-                lastPkg = sessionState.lastSettledPkg
-            )
+            saveResumableContext(sessionState.goal, app.opensky.core.TaskTerminationReason.CANCELLED)
         }
         running = false
         voiceOutput?.stop(clearCooldownForBargeIn = true)
-        lastPausedGoal = null
         sessionState.pendingBargeInHint = null
         sessionState.activeZoom = null
         speculativePreActionHint = null
@@ -195,8 +217,8 @@ class AgentOrchestrator(
         if (cleanGoal.isEmpty()) return
         activePlanJob?.cancel()
         activeSpeculativeJob?.cancel()
-        lastTaskSnapshot?.takeIf { it.goal == cleanGoal }?.let { snap ->
-            if (sessionState.goal != cleanGoal) sessionState = snap.sessionState
+        lastTaskSessionState?.takeIf { it.goal == cleanGoal }?.let { savedState ->
+            if (sessionState.goal != cleanGoal) sessionState = savedState
         }
         val token = sessionGuard.beginSession()
         running = true
@@ -224,21 +246,27 @@ class AgentOrchestrator(
         prefs.recordCommandHistory(input)
 
         if (isResumeIntent(input)) {
-            val snapshot = lastTaskSnapshot
-            val resumeGoal = lastPausedGoal ?: snapshot?.goal
+            val ctx = lastTaskContext?.takeIf { it.isResumable() }
+            val resumeGoal = ctx?.originalGoal ?: lastPausedGoal
             if (!resumeGoal.isNullOrBlank()) {
-                if (snapshot != null && snapshot.goal == resumeGoal) {
-                    sessionState = snapshot.sessionState
+                lastTaskSessionState?.takeIf { it.goal == resumeGoal }?.let { savedState ->
+                    sessionState = savedState
                 }
                 val acc = OpenskyAccessibilityService.instance
-                val resumeHint = humanPriorityArbiter.resumeFromYield(
+                val yieldHint = humanPriorityArbiter.resumeFromYield(
                     afterPkg = acc?.currentPackageName().orEmpty(),
                     afterTreeHash = acc?.fastUiFingerprint()?.toString().orEmpty(),
                     userNote = input
                 )
+                val resumeHint = listOfNotNull(
+                    ctx?.formatResumeHint(input)?.takeIf { it.isNotBlank() },
+                    yieldHint.takeIf { it.isNotBlank() }
+                ).joinToString("\n")
                 resumePausedTask(resumeGoal, resumeHint)
                 return
             }
+            finishError("没有可继续的任务", "最近 15 分钟内没有未完成或暂停的任务，请直接说出完整指令。")
+            return
         }
 
         val token = sessionGuard.beginSession()
@@ -322,6 +350,9 @@ class AgentOrchestrator(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
+            if (sessionState.goal.isNotBlank() && !isResumeIntent(sessionState.goal)) {
+                saveResumableContext(sessionState.goal, app.opensky.core.TaskTerminationReason.FAILED, t.message.orEmpty())
+            }
             finishError("执行中断", t.message ?: "未知错误")
         } finally {
             if (sessionGuard.isCurrent(token)) {
@@ -422,7 +453,7 @@ class AgentOrchestrator(
                 launchGraceMs = if (isResume) 300L else 250L
             )
         }
-        callbacks.setExecutionCompactMode(true, "执行中：$goal")
+        callbacks.setExecutionCompactMode(true, "正在规划任务…")
 
         var outcome: PlanOutcome<AiPlanResult> = PlanOutcome.Failed(IllegalStateException("已执行 $maxTurns 步仍未完成，可在设置中调高最大步数（最高 100 步）"))
         var turn = if (canReuseState && sessionState.lastTurnIndex in 1..maxTurns) sessionState.lastTurnIndex else 1
@@ -598,10 +629,12 @@ class AgentOrchestrator(
                                 guardHint = effectiveGuardHint,
                                 memoryContext = sessionState.taskMemory.formatForPrompt(),
                                 visiblePageText = obs.visibleText,
+                                softKeyboardVisible = svc.isSoftKeyboardVisible(),
                                 profile = tierDecision.profile,
                                 onStreamText = { partial ->
                                     if (sessionGuard.isActive(token) && partial.isNotBlank()) {
-                                        callbacks.updateStatus(partial.take(28), isWorking = true)
+                                        val clean = app.opensky.core.IslandStatusSanitizer.sanitize(partial, isWorking = true)
+                                        callbacks.updateStatus(clean, isWorking = true)
                                     }
                                 },
                                 onStepPreview = { previewStep ->
@@ -741,11 +774,15 @@ class AgentOrchestrator(
                             sessionState.consecutiveEmptyPlans++
                             internalRetries++
                             sessionState.lastTurnFailed = true
-                            lastGuardHint = if (plan.spokenReply.isNotBlank()) {
+                            sessionState.forceDetailedVerifyNextTurn = true
+                            val imeOpenHint = if (svc.isSoftKeyboardVisible()) {
+                                " 检测到软键盘已展开：如果文字已输入，请直接点击发送/搜索图标，或先调用 system_action(\"back\") 收起键盘，严禁重复输入或空回复。"
+                            } else ""
+                            lastGuardHint = (if (plan.spokenReply.isNotBlank()) {
                                 "上一轮仅回复了文本（未调用 mobile_action），任务尚未完成！严禁只口播不操作，请立即调用 mobile_action 执行下一步；只有当屏幕明确显示目标全部完成时才能调用 done 并填写 evidence。"
                             } else {
                                 "上一轮未返回有效动作，请基于当前屏幕调用 mobile_action 输出下一步，或确认全部完成后调用 done。"
-                            }
+                            }) + imeOpenHint
                             stepHistory.add("[未调用动作] 拦截纯文本/空回复，要求模型继续操作")
                             continue
                         }
@@ -929,13 +966,23 @@ class AgentOrchestrator(
                         break
                     }
                     if (step.action == MobileAction.RECALL_SCREEN) {
-                        val recalled = if (step.number != null) {
-                            listOfNotNull(observationManager.visualMemory.recallByTurn(step.number!!))
+                        if (observationManager.visualMemory.size == 0 || sessionState.recallCount >= 2) {
+                            lastGuardHint = "当前没有可回看的历史画面（或已达回看上限），严禁再次调用 recall_screen！请直接基于当前屏幕执行下一步，或若信息不足请调用 ask_user。"
+                            executedSummaries.add("跳过无效回看")
                         } else {
-                            observationManager.visualMemory.recallByQuery(step.text.orEmpty())
+                            sessionState.recallCount++
+                            val recalled = if (step.number != null) {
+                                listOfNotNull(observationManager.visualMemory.recallByTurn(step.number!!))
+                            } else {
+                                observationManager.visualMemory.recallByQuery(step.text.orEmpty())
+                            }
+                            if (recalled.isEmpty()) {
+                                lastGuardHint = "历史画面中未找到匹配记录，请勿重复调用 recall_screen，直接基于当前屏幕继续执行。"
+                            } else {
+                                sessionState.recalledFramesHint = observationManager.visualMemory.formatRecallContext(recalled)
+                            }
+                            executedSummaries.add("回看历史画面(${recalled.size}条)")
                         }
-                        sessionState.recalledFramesHint = observationManager.visualMemory.formatRecallContext(recalled)
-                        executedSummaries.add("回看历史画面(${recalled.size}条)")
                         pendingSpecialFlow = true
                         break
                     }
@@ -948,10 +995,11 @@ class AgentOrchestrator(
                     val batchBadge = if (plan.steps.size > 1) stepIdx + 1 else null
                     val activeControlsForStep = if (step.action == MobileAction.CLICK_NUMBER) obs.controls else liveControls
                     if (plan.steps.size > 1) {
-                        callbacks.updateStatus(
-                            "批量 ${stepIdx + 1}/${plan.steps.size} · ${app.opensky.android.agent.StepDescriber.describe(step, activeControlsForStep)}",
+                        val cleanStep = app.opensky.core.IslandStatusSanitizer.sanitize(
+                            app.opensky.android.agent.StepDescriber.describe(step, activeControlsForStep),
                             isWorking = true
                         )
+                        callbacks.updateStatus(cleanStep, isWorking = true)
                     }
                     val specMatch = stepIdx == 0 && speculativeResult != null && speculativeStep != null &&
                         speculativeStep!!.action == step.action &&
@@ -1150,7 +1198,8 @@ class AgentOrchestrator(
 
         when (val out = outcome) {
             is PlanOutcome.Completed -> {
-                lastTaskSnapshot = null
+                lastTaskContext = null
+                lastTaskSessionState = null
                 lastPausedGoal = null
                 val reply = out.plan.spokenReply.ifBlank { out.plan.doneEvidence.ifBlank { "已完成" } }
                 app.opensky.android.agent.AgentTelemetryBus.recordPlanOutcome("done")
@@ -1160,22 +1209,22 @@ class AgentOrchestrator(
             }
             is PlanOutcome.InterruptedByHumanTakeover -> {
                 app.opensky.android.agent.AgentTelemetryBus.recordPlanOutcome("yield:${out.reason.name}")
-                lastPausedGoal = goal
-                lastTaskSnapshot = LastTaskSnapshot(goal = goal, sessionState = sessionState, lastPkg = sessionState.lastSettledPkg)
+                saveResumableContext(goal, app.opensky.core.TaskTerminationReason.HUMAN_TAKEOVER, out.reason.name)
                 val msg = friendlyTakeoverLabel(out.reason)
                 callbacks.updateStatus(msg, isWorking = false)
             }
             is PlanOutcome.InterruptedByBargeIn -> {
                 app.opensky.android.agent.AgentTelemetryBus.recordPlanOutcome("barge_in")
-                callbacks.updateStatus("已切换指令：${out.hint}", isWorking = false)
+                callbacks.updateStatus("已切换指令", isWorking = false)
             }
             is PlanOutcome.Cancelled -> {
                 app.opensky.android.agent.AgentTelemetryBus.recordPlanOutcome("cancelled")
-                lastTaskSnapshot = LastTaskSnapshot(goal = goal, sessionState = sessionState, lastPkg = sessionState.lastSettledPkg)
+                saveResumableContext(goal, app.opensky.core.TaskTerminationReason.CANCELLED)
                 callbacks.updateStatus("已取消任务", isWorking = false)
             }
             is PlanOutcome.Failed -> {
                 app.opensky.android.agent.AgentTelemetryBus.recordPlanOutcome("failed")
+                saveResumableContext(goal, app.opensky.core.TaskTerminationReason.FAILED, out.error.message ?: "达到最大步数")
                 finishError("任务未完成", out.error.message ?: "达到最大步数")
             }
         }

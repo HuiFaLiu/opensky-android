@@ -127,6 +127,8 @@ class HyperIslandAndCutoutTest {
         assertTrue("bridge must exceed physical punch-hole width", metrics.bridgeWidthPx > 72)
         assertTrue("island height must wrap punch-hole vertically", metrics.minHeightPx >= 102)
         assertTrue("minimal idle width must remain clearly visible around punch-hole", metrics.minimalMinWidthPx >= 340)
+        assertTrue("symmetrical split wings must clear camera punch-hole on both sides", metrics.wingWidthPx >= 132)
+        assertTrue("center cutout flag must be preserved", metrics.isCenterTopCutout)
 
         // No center cutout (e.g. non-cutout or landscape)
         val noCutout = ControlAnchorLayer.computeIslandCutoutMetrics(
