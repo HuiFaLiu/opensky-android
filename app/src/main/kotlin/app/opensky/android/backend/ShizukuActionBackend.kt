@@ -22,7 +22,7 @@ class ShizukuActionBackend(
 
     override fun isReady(): Boolean = isShizukuBinderAlive() || fallback.isReady()
     override suspend fun tapNormalized(nx: Int, ny: Int, durationMs: Long): Boolean = fallback.tapNormalized(nx, ny, durationMs)
-    override suspend fun swipeNormalized(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean = fallback.swipeNormalized(x1, y1, x2, y2, durationMs)
+    override suspend fun swipeNormalized(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long, holdAtEndMs: Long): Boolean = fallback.swipeNormalized(x1, y1, x2, y2, durationMs, holdAtEndMs)
     override suspend fun scrollByDy(dy: Int): Boolean = fallback.scrollByDy(dy)
     override suspend fun clickNodeDirect(controlId: String): Boolean = fallback.clickNodeDirect(controlId)
     override suspend fun typeText(text: String, submit: Boolean): Boolean = fallback.typeText(text, submit)

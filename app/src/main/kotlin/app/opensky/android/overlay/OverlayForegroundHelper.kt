@@ -22,10 +22,18 @@ object OverlayForegroundHelper {
 
     fun startPhase1SpecialUse(service: Service) {
         val nm = service.getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(CHANNEL_ID) == null) {
-            nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Sora", NotificationManager.IMPORTANCE_LOW)
-            )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                nm.notificationChannels
+                    .filter { it.id != CHANNEL_ID && it.name?.toString()?.contains("浮光") == true }
+                    .forEach { nm.deleteNotificationChannel(it.id) }
+            }
+            val existing = nm.getNotificationChannel(CHANNEL_ID)
+            if (existing == null || existing.name?.toString()?.contains("浮光") == true || existing.name?.toString() != "Sora") {
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, "Sora", NotificationManager.IMPORTANCE_LOW)
+                )
+            }
         }
         val pi = PendingIntent.getActivity(
             service,

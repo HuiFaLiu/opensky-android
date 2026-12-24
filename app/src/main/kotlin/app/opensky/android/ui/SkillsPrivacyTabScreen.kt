@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -129,7 +130,7 @@ fun SkillsPrivacyTabScreen(
                         text = "移除",
                         color = LocalSoraPalette.current.stop,
                         fontSize = 12.5.sp,
-                        modifier = Modifier.clickable { vm.removePrivacyPackage(pkg) }.padding(horizontal = 6.dp, vertical = 2.dp)
+                        modifier = Modifier.clickable { vm.removePrivacyPackage(pkg) }.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 8.dp, vertical = 6.dp)
                     )
                 }
             }
@@ -148,7 +149,7 @@ fun SkillsPrivacyTabScreen(
                     color = LocalSoraPalette.current.textPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clickable { showAddWorkflow = !showAddWorkflow }.padding(horizontal = 4.dp, vertical = 2.dp)
+                    modifier = Modifier.clickable { showAddWorkflow = !showAddWorkflow }.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 8.dp, vertical = 6.dp)
                 )
             }
 

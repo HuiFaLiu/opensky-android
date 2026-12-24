@@ -55,7 +55,7 @@ data class PerceptionProfile(
             qwenMaxPixels = 524_288,
             imageDetail = "high",
             enableThinking = false,
-            geminiThinkingBudget = 256
+            geminiThinkingBudget = 0
         )
 
         val RECOVERY = PerceptionProfile(
@@ -87,7 +87,8 @@ data class TierSignals(
     val isCloseUp: Boolean = false,
     val isSparseUi: Boolean = false,
     val loopDetected: Boolean = false,
-    val unexpectedAppExit: Boolean = false
+    val unexpectedAppExit: Boolean = false,
+    val forceDetailedVerify: Boolean = false
 )
 
 data class TierDecision(
@@ -103,28 +104,29 @@ class AdaptiveTierController {
     }
 
     fun selectTier(s: TierSignals): TierDecision {
-        // 1. RECOVERY: stagnation, oscillation loop, unexpected app exit, failed step, persistent guard hint, or final turn
-        val needRecovery = s.stagnantStreak >= 2 ||
+        // 1. RECOVERY (+ Thinking): reserved for hard loops, >=3 stagnant turns, unexpected app exit, or failed+stagnant
+        val needRecovery = s.stagnantStreak >= 3 ||
             s.loopDetected ||
             s.unexpectedAppExit ||
-            s.lastStepFailed ||
-            (s.hasGuardHint && s.stagnantStreak >= 1) ||
-            (s.maxTurns > 1 && s.turnIndex >= s.maxTurns)
+            (s.lastStepFailed && s.stagnantStreak >= 1) ||
+            (s.hasGuardHint && s.stagnantStreak >= 2)
         if (needRecovery) {
             stickyDetailedTurns = 1
             val reason = buildList {
-                if (s.stagnantStreak >= 2) add("stagnant=${s.stagnantStreak}")
+                if (s.stagnantStreak >= 3) add("stagnant=${s.stagnantStreak}")
                 if (s.loopDetected) add("oscillation")
                 if (s.unexpectedAppExit) add("app_exit")
-                if (s.lastStepFailed) add("step_failed")
-                if (s.hasGuardHint) add("guard_hint")
-                if (s.maxTurns > 1 && s.turnIndex >= s.maxTurns) add("final_turn")
+                if (s.lastStepFailed && s.stagnantStreak >= 1) add("step_failed+stagnant")
+                if (s.hasGuardHint && s.stagnantStreak >= 2) add("guard_hint+stagnant")
             }.joinToString(",")
             return TierDecision(PerceptionProfile.RECOVERY, reason)
         }
 
-        // 2. DETAILED: dense UI, truncated controls/text, sparse canvas/WebView, zoom context, or soft hint
-        val needDetailed = s.rawTruncated ||
+        // 2. DETAILED (no Thinking): single failed step, 1-2 stagnant turns, dense/truncated UI, sparse canvas, zoom, or verify
+        val needDetailed = s.stagnantStreak in 1..2 ||
+            s.lastStepFailed ||
+            s.forceDetailedVerify ||
+            s.rawTruncated ||
             s.rawControlCount >= 40 ||
             s.visibleTextTruncated ||
             s.isSparseUi ||
@@ -133,6 +135,9 @@ class AdaptiveTierController {
             s.hasGuardHint
         if (needDetailed) {
             val reason = buildList {
+                if (s.stagnantStreak in 1..2) add("stagnant=${s.stagnantStreak}")
+                if (s.lastStepFailed) add("step_failed")
+                if (s.forceDetailedVerify) add("verify")
                 if (s.rawTruncated || s.rawControlCount >= 40) add("dense_ui")
                 if (s.visibleTextTruncated) add("text_truncated")
                 if (s.isSparseUi) add("sparse_ui")

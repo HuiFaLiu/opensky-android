@@ -27,7 +27,7 @@ object PopupSafetyClassifier {
     )
 
     private val BENIGN_DISMISS_REGEX = Regex(
-        """^(?:暂不更新|以后再说|下次再说|暂不开启|暂不升级|残忍拒绝|关闭广告|关闭弹窗|我知道了|知道了|not\s*now|maybe\s*later|skip\s*for\s*now|no\s*thanks|dismiss|accept\s*necessary\s*only|reject\s*non-essential)$""",
+        """^(?:暂不更新|稍后再说|以后再说|下次再说|以后再评价|暂不评价|不再提示|暂不开启|暂不升级|残忍拒绝|残忍离开|关闭广告|关闭弹窗|我知道了|知道了|not\s*now|maybe\s*later|skip\s*for\s*now|skip\s*update|remind\s*me\s*later|rate\s*later|no\s*thanks|not\s*interested|dismiss|accept\s*necessary\s*only|reject\s*non-essential)$""",
         RegexOption.IGNORE_CASE
     )
 

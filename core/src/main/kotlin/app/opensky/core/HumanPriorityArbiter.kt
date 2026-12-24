@@ -10,7 +10,8 @@ enum class ArbiterState {
     IDLE,
     AGENT_ACTIVE,
     HUMAN_YIELDED,
-    PAUSED_BY_USER
+    PAUSED_BY_USER,
+    STALL_PAUSED
 }
 
 enum class ActionLeaseKind(
@@ -18,13 +19,13 @@ enum class ActionLeaseKind(
     val eventPadMs: Long,
     val usesRawTouch: Boolean
 ) {
-    TAP(touchPadMs = 350L, eventPadMs = 2_500L, usesRawTouch = true),
-    LONG_PRESS(touchPadMs = 350L, eventPadMs = 2_500L, usesRawTouch = true),
-    SWIPE(touchPadMs = 420L, eventPadMs = 2_500L, usesRawTouch = true),
-    NODE_CLICK(touchPadMs = 250L, eventPadMs = 2_500L, usesRawTouch = true),
-    TYPE_TEXT(touchPadMs = 200L, eventPadMs = 2_500L, usesRawTouch = true),
-    OPEN_APP(touchPadMs = 250L, eventPadMs = 4_000L, usesRawTouch = true),
-    SYSTEM_ACTION(touchPadMs = 250L, eventPadMs = 2_500L, usesRawTouch = true)
+    TAP(touchPadMs = 180L, eventPadMs = 1_200L, usesRawTouch = true),
+    LONG_PRESS(touchPadMs = 200L, eventPadMs = 1_200L, usesRawTouch = true),
+    SWIPE(touchPadMs = 220L, eventPadMs = 1_200L, usesRawTouch = true),
+    NODE_CLICK(touchPadMs = 120L, eventPadMs = 1_200L, usesRawTouch = true),
+    TYPE_TEXT(touchPadMs = 120L, eventPadMs = 1_200L, usesRawTouch = true),
+    OPEN_APP(touchPadMs = 180L, eventPadMs = 2_200L, usesRawTouch = true),
+    SYSTEM_ACTION(touchPadMs = 150L, eventPadMs = 1_400L, usesRawTouch = true)
 }
 
 enum class TakeoverReason {
@@ -201,7 +202,7 @@ class HumanPriorityArbiter(
                 detail = detail
             )
             _preYieldSnapshot.set(s)
-            _state.set(ArbiterState.PAUSED_BY_USER)
+            _state.set(ArbiterState.STALL_PAUSED)
             s
         }
         listener?.onYielded(snap, false)
@@ -220,21 +221,31 @@ class HumanPriorityArbiter(
         val eventUntil = nowMs + safeDur + kind.eventPadMs
         val allowSystemUi = kind == ActionLeaseKind.OPEN_APP || kind == ActionLeaseKind.SYSTEM_ACTION
         val lease = AgentActionLease(id, touchUntil, eventUntil, targetPkg, allowSystemUi)
-        _activeLease.set(lease)
+        synchronized(transitionLock) {
+            if (_state.get() == ArbiterState.AGENT_ACTIVE) {
+                _activeLease.set(lease)
+            }
+        }
         return lease
     }
 
     /** Called immediately inside GestureResultCallback.onCompleted() to close trailing touch window. */
     fun shortenTouchLeaseAfterGestureComplete(leaseId: Long, nowMs: Long = System.currentTimeMillis()) {
+        while (true) {
+            val cur = _activeLease.get() ?: return
+            if (cur.leaseId != leaseId) return
+            val shortened = cur.copy(
+                touchLeaseUntilMs = minOf(cur.touchLeaseUntilMs, nowMs + 120L),
+                eventLeaseUntilMs = minOf(cur.eventLeaseUntilMs, nowMs + 250L)
+            )
+            if (_activeLease.compareAndSet(cur, shortened)) return
+        }
+    }
+
+    fun clearLeaseIfMatches(leaseId: Long) {
         val cur = _activeLease.get() ?: return
         if (cur.leaseId == leaseId) {
-            _activeLease.compareAndSet(
-                cur,
-                cur.copy(
-                    touchLeaseUntilMs = minOf(cur.touchLeaseUntilMs, nowMs + 300L),
-                    eventLeaseUntilMs = minOf(cur.eventLeaseUntilMs, nowMs + 450L)
-                )
-            )
+            _activeLease.compareAndSet(cur, null)
         }
     }
 
@@ -244,13 +255,15 @@ class HumanPriorityArbiter(
 
     // --- Signal 1: Single-sentinel ACTION_OUTSIDE + 4-slot self-overlay ring buffer ---
     fun onOwnOverlayTouchDown(downTimeMs: Long, nowMs: Long = System.currentTimeMillis()) {
-        val slot = ownOverlayDownIdx.getAndIncrement() and 3
-        ownOverlayDownTimesMs.set(slot, downTimeMs)
+        if (downTimeMs > 0L) {
+            val slot = ownOverlayDownIdx.getAndIncrement() and 3
+            ownOverlayDownTimesMs.set(slot, downTimeMs)
+        }
         _lastOwnOverlayTouchWallMs.set(nowMs)
     }
 
     private fun isOwnOverlayDownTime(downTimeMs: Long): Boolean {
-        if (downTimeMs < 0L) return false
+        if (downTimeMs <= 0L) return false
         for (i in 0 until 4) {
             if (ownOverlayDownTimesMs.get(i) == downTimeMs) return true
         }
@@ -272,10 +285,10 @@ class HumanPriorityArbiter(
         val ownWall = _lastOwnOverlayTouchWallMs.get()
         if (ownWall >= 0L && (nowMs - ownWall) in 0L..350L) return false
         if (!touchYieldEnabled) return false
-        _lastOutsideTouchAtMs.set(nowMs)
-        if (_state.get() != ArbiterState.AGENT_ACTIVE) return false
         val lease = _activeLease.get()
         if (lease != null && nowMs <= lease.touchLeaseUntilMs) return false
+        _lastOutsideTouchAtMs.set(nowMs)
+        if (_state.get() != ArbiterState.AGENT_ACTIVE) return false
         return triggerYield(TakeoverReason.OUTSIDE_PHYSICAL_TOUCH, nowMs, removeAllOverlays = false)
     }
 
@@ -405,7 +418,8 @@ class HumanPriorityArbiter(
     ): Boolean {
         val isSecurity = removeAllOverlays || reason == TakeoverReason.SECURITY_OR_PRIVACY_BARRIER
         val snapAndSec = synchronized(transitionLock) {
-            when (_state.get()) {
+            val currentState: ArbiterState = _state.get() ?: return false
+            when (currentState) {
                 ArbiterState.IDLE -> return false
                 ArbiterState.AGENT_ACTIVE -> {
                     val newEpoch = _epochId.incrementAndGet()
@@ -425,7 +439,7 @@ class HumanPriorityArbiter(
                     _state.set(ArbiterState.HUMAN_YIELDED)
                     s to isSecurity
                 }
-                ArbiterState.HUMAN_YIELDED, ArbiterState.PAUSED_BY_USER -> {
+                ArbiterState.HUMAN_YIELDED, ArbiterState.PAUSED_BY_USER, ArbiterState.STALL_PAUSED -> {
                     if (!isSecurity) return false
                     val newEpoch = _epochId.incrementAndGet()
                     _screenshotAllowed.set(false)

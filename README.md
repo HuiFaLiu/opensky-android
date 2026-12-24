@@ -8,13 +8,13 @@
 
 **原生安卓全双工多模态 GUI 智能体 · 纯 Kotlin 单 APK · 免电脑 · 免 Root · 免 GMS**
 
-[![Release](https://img.shields.io/badge/Release-v3.7.0-0A84FF?style=for-the-badge)](https://github.com/HuiFaLiu/opensky-android/releases/tag/v3.7.0)
+[![Release](https://img.shields.io/badge/Release-v4.0.0-0A84FF?style=for-the-badge)](https://github.com/HuiFaLiu/opensky-android/releases/tag/v4.0.0)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--34%2B)-30D158?style=for-the-badge&logo=android&logoColor=white)](#快速上手普通用户)
 [![Kotlin](https://img.shields.io/badge/Kotlin-100%25%20Pure-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](#开发者指南)
 [![Zero GMS](https://img.shields.io/badge/Chinese%20ROM-Zero--GMS%20Ready-5E5CE6?style=for-the-badge)](#国产系统权限说明)
-[![Tests](https://img.shields.io/badge/Offline%20Tests-134%2F134%20Pass-248A3D?style=for-the-badge)](#运行测试与闭环评测)
+[![Tests](https://img.shields.io/badge/Offline%20Tests-186%2F186%20Pass-248A3D?style=for-the-badge)](#运行测试与闭环评测)
 
-[立即下载 APK](https://github.com/HuiFaLiu/opensky-android/releases/tag/v3.7.0) · [快速上手](#快速上手普通用户) · [核心特性](#核心特性) · [系统架构](#系统架构与工作原理) · [开发者构建](#开发者指南)
+[立即下载 APK](https://github.com/HuiFaLiu/opensky-android/releases/tag/v4.0.0) · [快速上手](#快速上手普通用户) · [核心特性](#核心特性) · [系统架构](#系统架构与工作原理) · [开发者构建](#开发者指南)
 
 </div>
 
@@ -34,7 +34,7 @@
   <img src="docs/assets/sora-v37-ux-showcase.jpg" alt="Sora v3.7.0 Apple Liquid Glass Dual-Theme UI Showcase" width="100%" />
 </div>
 
-Sora v3.7.0 全面采用 **Apple Liquid Glass 磨砂玻璃视觉语言**，自动跟随系统浅色 / 深色主题，并构建了不遮挡操作视线的三层原子悬浮窗体系：
+Sora v4.0.0 采用 **Apple Liquid Glass 磨砂玻璃视觉语言**，自动跟随系统浅色 / 深色主题，并构建了不遮挡操作视线的三层原子悬浮窗体系（含敏感设置页适配、空闲自动收拢与主界面智能避让）：
 
 <div align="center">
   <img src="docs/assets/sora-overlay-layers.svg" alt="Sora v3.7.0 Three-Layer Atomic Overlay Anatomy" width="100%" />
@@ -55,8 +55,10 @@ Sora v3.7.0 全面采用 **Apple Liquid Glass 磨砂玻璃视觉语言**，自�
 - **多模型自由切换 + 低延迟流式管线**：
   - 内置 **通义百炼（Qwen）/ Gemini / OpenAI / DeepSeek / 任意 OpenAI 兼容接口** 预设，填入自己的 API Key 即可使用；
   - 结合**四级协议优先路由**（断点续接 → 快捷指令宏 → MCP 工具 → 本地零模型指令 → 视觉闭环）、**三级自适应感知**与 **SSE Step-0 投机早发**，兼顾速度、准确率与 Token 成本。
-- **五重运行时守卫，防死循环防误支付**：
-  - 内置帧陈旧与动态页面防死锁守卫（`StaleFrameGuard`）、无效点击与震荡检测（`ActionGuard`）、两阶段伪完成拦截（`CompletionGuard`）、8 级高危风控审批（`RiskClassifier`）与异步弹窗识别（`PopupSafetyClassifier`）。
+- **五重运行时守卫 + 系统弹窗自愈，防死循环防误支付**：
+  - 内置帧陈旧与动态页面防死锁守卫（`StaleFrameGuard`）、无效点击与震荡检测（`ActionGuard`）、多实体问答结果与两阶段伪完成拦截（`CompletionGuard`）、8 级高危风控审批（`RiskClassifier`）、异步弹窗识别（`PopupSafetyClassifier`）以及 ANR / 崩溃 / 权限墙确定性检测（`SystemDialogDetector`）。
+- **跨应用记忆保留与内置脱敏诊断日志**：
+  - `TaskMemory` 保护关键跨应用计算与查询事实不易被驱逐；`SoraLog` 提供 `adb logcat -s SoraLog` 单行结构化遥测与 200 行内存环形诊断缓冲区，自动脱敏 API Key 与令牌。
 
 ---
 
@@ -64,7 +66,7 @@ Sora v3.7.0 全面采用 **Apple Liquid Glass 磨砂玻璃视觉语言**，自�
 
 ### 1. 下载与安装
 
-前往 **[GitHub Releases (v3.7.0)](https://github.com/HuiFaLiu/opensky-android/releases/tag/v3.7.0)** 下载 `sora-v3.7.0-debug.apk` 并安装到安卓手机（Android 8.0 及以上）。
+前往 **[GitHub Releases (v4.0.0)](https://github.com/HuiFaLiu/opensky-android/releases/tag/v4.0.0)** 下载 `Sora-v4.0.0-fullNeuralVad-debug.apk` 并安装到安卓手机（Android 8.0 及以上）。
 
 > **平滑升级提示**：应用保留 `app.opensky.android` 包名，从早期版本直接覆盖安装不会丢失已授予的无障碍、悬浮窗与麦克风权限。
 
@@ -148,15 +150,15 @@ Sora 将全部状态机、风控守卫、流式解析、感知分级、任务记
 
 ```text
 opensky-android/
-├── core/                                   # 纯 JVM 核心引擎（31 个 Kotlin 文件，零 Android 依赖）
+├── core/                                   # 纯 JVM 核心引擎（32 个 Kotlin 文件，零 Android 依赖）
 │   ├── src/main/kotlin/app/opensky/core/   # Protocol, HumanPriorityArbiter, Five Guards,
-│   │                                       # AdaptiveTiering, StreamingStepExtractor, TaskSessionState,
-│   │                                       # PrefixCacheSession, LocalCommandRouter, AgentBenchmark
-│   └── src/test/kotlin/app/opensky/core/   # 92 项核心单测 + 22 场景闭环对抗仿真 + 实机回归测试
-├── app/                                    # Android 运行时与 UI（42 个 Kotlin 文件 + 12 矢量图标）
+│   │                                       # SystemDialogDetector, AdaptiveTiering, StreamingStepExtractor,
+│   │                                       # TaskSessionState, TaskMemory, PrefixCacheSession, AgentBenchmark
+│   └── src/test/kotlin/app/opensky/core/   # 124 项核心单测 + 22 场景闭环对抗仿真 + 实机/Round 8–10 回归测试
+├── app/                                    # Android 运行时与 UI（44 个 Kotlin 文件 + 12 矢量图标）
 │   ├── src/main/kotlin/app/opensky/android/
 │   │   ├── agent/                          # ProtocolFirstRouter, McpJsonRpcClient, TurnObservationManager,
-│   │   │                                   # StepExecutionPipeline, StepDescriber, AgentTelemetryBus
+│   │   │                                   # StepExecutionPipeline, StepDescriber, AgentTelemetryBus, SoraLog
 │   │   ├── backend/                        # ActionBackend, NativeA11yBackend, ShizukuActionBackend
 │   │   ├── overlay/                        # OverlayWindowHost, AmbientCanvasLayer, ControlAnchorLayer,
 │   │   │                                   # InteractiveSheetLayer, VoiceWaveView, OverlayUiState
@@ -166,7 +168,7 @@ opensky-android/
 │   │                                       # OverlayService, CutoutDetector, HyperIslandNotifier, PrefsStore
 │   ├── src/fullNeuralVad/                  # 默认风味：支持端侧 ONNX 神经 VAD + 能量回退
 │   ├── src/cloudOnly/                      # 轻量风味：云端识别 + 本地能量门限
-│   └── src/test/kotlin/app/opensky/android/# 42 项 Robolectric + MockWebServer 端到端单测
+│   └── src/test/kotlin/app/opensky/android/# 62 项 Robolectric + MockWebServer 端到端与对抗回归单测
 └── docs/assets/                            # README 视觉横幅与定制矢量架构图
 ```
 
@@ -191,7 +193,7 @@ Release 构建默认开启 R8 代码压缩、资源裁剪与 `arm64-v8a` ABI 精
 
 ### 运行测试与闭环评测
 
-全部 134 项测试（`:core:test` 92 项 + `:app:testFullNeuralVadDebugUnitTest` 42 项）均可在本地离线毫秒/秒级运行，无需连接真机或外网模型：
+全部 186 项测试（`:core:test` 124 项 + `:app:testFullNeuralVadDebugUnitTest` 62 项）均可在本地离线毫秒/秒级运行，无需连接真机或外网模型：
 
 ```bash
 # 运行全部核心单测、22 场景闭环对抗仿真、SSE 模糊测试与 App 端到端单测

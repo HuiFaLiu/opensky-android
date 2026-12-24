@@ -65,6 +65,67 @@ class InteractiveSheetLayer(
     private val waveView = CompactVoiceWaveView(context)
     private var currentPalette: OverlayPalette = OpenskyTokens.resolveOverlayPalette(context)
     private var lastRenderedSheetType: String = ""
+    private var toastDismissRunnable: Runnable? = null
+    private var pendingImeRunnable: Runnable? = null
+    private var voiceAnimEpoch: Int = 0
+
+    private fun cancelToastAutoDismiss() {
+        toastDismissRunnable?.let { mainHandler.removeCallbacks(it) }
+        toastDismissRunnable = null
+    }
+
+    private fun cancelPendingIme() {
+        pendingImeRunnable?.let {
+            mainHandler.removeCallbacks(it)
+            keyboardEditText?.removeCallbacks(it)
+        }
+        pendingImeRunnable = null
+    }
+
+    private class MaxHeightScrollView(context: Context, private val maxHeightPx: Int) : ScrollView(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val capped = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
+            super.onMeasure(widthMeasureSpec, capped)
+        }
+    }
+
+    private data class WindowGeometry(
+        val width: Int,
+        val height: Int,
+        val insetLeft: Int,
+        val insetRight: Int,
+        val insetBottom: Int
+    ) {
+        val isLandscape: Boolean get() = width > height
+    }
+
+    private fun currentWindowGeometry(): WindowGeometry {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val metrics = runCatching { wm.currentWindowMetrics }.getOrNull()
+            if (metrics != null) {
+                val b = metrics.bounds
+                val ins = metrics.windowInsets.getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.navigationBars() or android.view.WindowInsets.Type.displayCutout()
+                )
+                return WindowGeometry(
+                    width = b.width().coerceAtLeast((320 * dp).toInt()),
+                    height = b.height().coerceAtLeast((320 * dp).toInt()),
+                    insetLeft = ins.left,
+                    insetRight = ins.right,
+                    insetBottom = ins.bottom
+                )
+            }
+        }
+        val dm = context.resources.displayMetrics
+        return WindowGeometry(
+            width = dm.widthPixels.coerceAtLeast((320 * dp).toInt()),
+            height = dm.heightPixels.coerceAtLeast((320 * dp).toInt()),
+            insetLeft = 0,
+            insetRight = 0,
+            insetBottom = getNavBarHeightPx()
+        )
+    }
     private var lastKeyboardMode: Boolean = false
     private var lastSpeculativeLabel: String? = null
     private var isKeyboardFocusActive: Boolean = false
@@ -106,7 +167,12 @@ class InteractiveSheetLayer(
         }
 
         override fun onDetachedFromWindow() {
+            cancelToastAutoDismiss()
+            cancelPendingIme()
             cancelVoiceAnimations()
+            animate().cancel()
+            alpha = 1f
+            translationY = 0f
             waveView.stopWave()
             super.onDetachedFromWindow()
         }
@@ -122,6 +188,7 @@ class InteractiveSheetLayer(
     }
 
     private fun cancelVoiceAnimations() {
+        voiceAnimEpoch++
         voiceScroller?.animate()?.cancel()
         keyboardInputRow?.animate()?.cancel()
         waveView.animate().cancel()
@@ -137,6 +204,7 @@ class InteractiveSheetLayer(
     }
 
     private fun clearVoiceCapsuleRefs() {
+        cancelPendingIme()
         cancelVoiceAnimations()
         voiceCapsuleRoot = null
         speculativeSlot = null
@@ -158,18 +226,24 @@ class InteractiveSheetLayer(
         rootBgDrawable.setStroke((0.5f * dp).toInt().coerceAtLeast(1), p.sheetStroke)
     }
 
-    fun render(sheet: SheetContent) {
+    fun render(
+        sheet: SheetContent,
+        config: android.content.res.Configuration = context.resources.configuration
+    ) {
         val epoch = lifecycleEpoch.get()
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post {
-                if (epoch == lifecycleEpoch.get()) render(sheet)
+                if (epoch == lifecycleEpoch.get()) render(sheet, config)
             }
             return
         }
 
         if (sheet is SheetContent.None) {
             lifecycleEpoch.incrementAndGet()
-            mainHandler.removeCallbacksAndMessages(null)
+            cancelToastAutoDismiss()
+            cancelPendingIme()
+            rootContainer.animate().cancel()
+            rootContainer.setOnTouchListener(null)
             hideImeSafely(keyboardEditText)
             isKeyboardFocusActive = false
             waveView.stopWave()
@@ -180,9 +254,11 @@ class InteractiveSheetLayer(
             return
         }
 
-        val p = OpenskyTokens.resolveOverlayPalette(context)
+        val wasAttached = host.isAttached(OverlayWindowHost.Layer.L3_SHEET)
+        val p = OpenskyTokens.resolveOverlayPalette(context, config)
         val paletteChanged = p.isDark != currentPalette.isDark
         applyRootPalette(p)
+        waveView.applyTheme(p.isDark)
 
         // Guard against stale cache if host tore down L3 externally (e.g. security barrier)
         if (!host.isAttached(OverlayWindowHost.Layer.L3_SHEET) || paletteChanged) {
@@ -201,6 +277,7 @@ class InteractiveSheetLayer(
             return
         }
 
+        rootContainer.setOnTouchListener(null)
         rootContainer.removeAllViews()
         clearVoiceCapsuleRefs()
         var needsKeyboardFocus = false
@@ -209,8 +286,9 @@ class InteractiveSheetLayer(
             is SheetContent.VoiceInput -> {
                 needsKeyboardFocus = sheet.keyboardMode
                 lastRenderedSheetType = "VOICE_UNIFIED"
-                rootContainer.minimumHeight = (136 * dp).toInt()
-                buildUnifiedVoiceCapsule(sheet, p)
+                val geom = currentWindowGeometry()
+                rootContainer.minimumHeight = if (geom.isLandscape) 0 else (136 * dp).toInt()
+                buildUnifiedVoiceCapsule(sheet, p, geom.isLandscape)
             }
             is SheetContent.Clarify -> {
                 lastRenderedSheetType = "CLARIFY"
@@ -231,7 +309,7 @@ class InteractiveSheetLayer(
                 renderTimelineSheet(sheet, p)
             }
             is SheetContent.CompletionToast -> {
-                lastRenderedSheetType = "COMPLETE"
+                lastRenderedSheetType = "COMPLETION"
                 rootContainer.minimumHeight = 0
                 waveView.stopWave()
                 renderCompletionSheet(sheet, p)
@@ -240,28 +318,55 @@ class InteractiveSheetLayer(
         }
 
         isKeyboardFocusActive = needsKeyboardFocus
-        updateWindowParamsAndIme(needsKeyboardFocus)
+        val isToast = sheet is SheetContent.CompletionToast
+        updateWindowParamsAndIme(needsKeyboardFocus, isToast)
+        if (!wasAttached && !OverlayMotion.isReducedMotion(context)) {
+            rootContainer.animate().cancel()
+            rootContainer.alpha = 0f
+            rootContainer.translationY = if (isToast) (-10f * dp) else (12f * dp)
+            rootContainer.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(190L)
+                .setInterpolator(OverlayMotion.emphasizedDecelerate())
+                .start()
+        } else {
+            rootContainer.alpha = 1f
+            rootContainer.translationY = 0f
+        }
     }
 
-    private fun updateWindowParamsAndIme(needsKeyboardFocus: Boolean) {
+    private fun updateWindowParamsAndIme(needsKeyboardFocus: Boolean, isCompletionToast: Boolean = false) {
         if (!needsKeyboardFocus) {
             hideImeSafely(keyboardEditText)
         }
+        if (!isCompletionToast) cancelToastAutoDismiss()
         val flags = if (needsKeyboardFocus) {
             // Omit FLAG_LAYOUT_IN_SCREEN when IME is open so WindowManager lifts L3 above the keyboard
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
         } else {
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+            if (isCompletionToast) {
+                baseFlags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+            } else {
+                baseFlags
+            }
         }
 
-        val screenW = context.resources.displayMetrics.widthPixels.coerceAtLeast((320 * dp).toInt())
-        val sheetW = minOf(screenW - (24 * dp).toInt(), (440 * dp).toInt())
-        val navBarH = getNavBarHeightPx()
+        val geom = currentWindowGeometry()
+        val usableW = (geom.width - geom.insetLeft - geom.insetRight).coerceAtLeast((280 * dp).toInt())
+        val sheetW = if (isCompletionToast) {
+            minOf(usableW - (32 * dp).toInt(), (380 * dp).toInt())
+        } else {
+            minOf(usableW - (24 * dp).toInt(), (440 * dp).toInt())
+        }
+        val navBarH = geom.insetBottom
+        val topSafeY = app.opensky.android.CutoutDetector.safeTopBelowCutoutPx(context, rootContainer, gapDp = 10f)
         val lp = WindowManager.LayoutParams(
             sheetW,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -269,13 +374,25 @@ class InteractiveSheetLayer(
             flags,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = if (needsKeyboardFocus) (10 * dp).toInt() else navBarH + (14 * dp).toInt()
+            gravity = if (isCompletionToast) {
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            } else {
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            }
+            y = when {
+                isCompletionToast -> topSafeY
+                needsKeyboardFocus -> (10 * dp).toInt()
+                else -> navBarH + (14 * dp).toInt()
+            }
+            @Suppress("DEPRECATION")
             softInputMode = if (needsKeyboardFocus) {
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                     WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
             } else {
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -293,8 +410,9 @@ class InteractiveSheetLayer(
                 rootContainer.setPadding((16 * dp).toInt(), basePad, (16 * dp).toInt(), basePad)
             }
         }
-        host.attachOrUpdate(OverlayWindowHost.Layer.L3_SHEET, rootContainer, lp, preferA11yOverlay = false)
+        host.attachOrUpdate(OverlayWindowHost.Layer.L3_SHEET, rootContainer, lp, preferA11yOverlay = true)
 
+        cancelPendingIme()
         if (needsKeyboardFocus) {
             val edit = keyboardEditText ?: return
             val focusEpoch = lifecycleEpoch.get()
@@ -307,16 +425,17 @@ class InteractiveSheetLayer(
                     imm?.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
                 }
             }
+            pendingImeRunnable = showImeTask
             edit.post(showImeTask)
             // HyperOS / MIUI sometimes drops first-frame showSoftInput before window focus settles
             mainHandler.postDelayed(showImeTask, 90L)
         }
     }
 
-    private fun buildUnifiedVoiceCapsule(sheet: SheetContent.VoiceInput, p: OverlayPalette) {
+    private fun buildUnifiedVoiceCapsule(sheet: SheetContent.VoiceInput, p: OverlayPalette, isLandscape: Boolean = false) {
         val capsule = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            minimumHeight = (108 * dp).toInt()
+            minimumHeight = if (isLandscape) 0 else (108 * dp).toInt()
         }
 
         // Optional speculative pre-launch undo banner
@@ -349,7 +468,7 @@ class InteractiveSheetLayer(
 
         val inputRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.BOTTOM
             setPadding((12 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt())
             background = GradientDrawable().apply {
                 cornerRadius = 18f * dp
@@ -364,8 +483,24 @@ class InteractiveSheetLayer(
             textSize = 14.5f
             background = null
             setPadding((4 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt(), (6 * dp).toInt())
-            imeOptions = EditorInfo.IME_ACTION_SEND
-            setSingleLine(true)
+            isSingleLine = false
+            minLines = 1
+            maxLines = if (isLandscape) 2 else 4
+            setHorizontallyScrolling(false)
+            isVerticalScrollBarEnabled = true
+            setRawInputType(
+                android.text.InputType.TYPE_CLASS_TEXT or
+                    android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            )
+            imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            setOnTouchListener { v, ev ->
+                if (v.canScrollVertically(-1) || v.canScrollVertically(1)) {
+                    v.parent?.requestDisallowInterceptTouchEvent(
+                        ev.actionMasked != MotionEvent.ACTION_UP && ev.actionMasked != MotionEvent.ACTION_CANCEL
+                    )
+                }
+                false
+            }
             setOnEditorActionListener { v, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEND) {
                     val txt = v.text?.toString()?.trim().orEmpty()
@@ -393,7 +528,7 @@ class InteractiveSheetLayer(
         }
         sendIconBtn = sendBtn
         inputRow.addView(edit, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        inputRow.addView(sendBtn, LinearLayout.LayoutParams((36 * dp).toInt(), (36 * dp).toInt()))
+        inputRow.addView(sendBtn, LinearLayout.LayoutParams((48 * dp).toInt(), (48 * dp).toInt()))
         keyboardInputRow = inputRow
 
         contentSlot.addView(scroller, FrameLayout.LayoutParams(
@@ -403,18 +538,18 @@ class InteractiveSheetLayer(
         contentSlot.addView(inputRow, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.CENTER_VERTICAL
+            Gravity.BOTTOM
         ))
+        contentSlot.minimumHeight = if (isLandscape) (48 * dp).toInt() else (64 * dp).toInt()
         capsule.addView(contentSlot, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            (64 * dp).toInt()
+            LinearLayout.LayoutParams.WRAP_CONTENT
         ))
 
         // Pixel-stable controlBar: [modeToggle] + [waveSlot] + [badge] + [close]
         val controlBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, (8 * dp).toInt(), 0, 0)
         }
         val toggleBtn = makeVectorIconPill(
             iconRes = if (sheet.keyboardMode) R.drawable.ic_sora_mic else R.drawable.ic_sora_keyboard,
@@ -447,19 +582,19 @@ class InteractiveSheetLayer(
         ) { onDismissSheet() }
         closeIconBtn = closeBtn
 
-        controlBar.addView(toggleBtn, LinearLayout.LayoutParams((36 * dp).toInt(), (34 * dp).toInt()))
+        controlBar.addView(toggleBtn, LinearLayout.LayoutParams((48 * dp).toInt(), (48 * dp).toInt()))
         controlBar.addView(waveSlot, LinearLayout.LayoutParams(0, (32 * dp).toInt(), 1f).apply {
             marginStart = (8 * dp).toInt()
             marginEnd = (8 * dp).toInt()
         })
         controlBar.addView(badgeTv)
-        controlBar.addView(closeBtn, LinearLayout.LayoutParams((36 * dp).toInt(), (34 * dp).toInt()).apply {
+        controlBar.addView(closeBtn, LinearLayout.LayoutParams((48 * dp).toInt(), (48 * dp).toInt()).apply {
             marginStart = (8 * dp).toInt()
         })
         capsule.addView(controlBar, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            (42 * dp).toInt()
-        ))
+            (48 * dp).toInt()
+        ).apply { topMargin = (8 * dp).toInt() })
 
         voiceCapsuleRoot = capsule
         rootContainer.addView(capsule, LinearLayout.LayoutParams(
@@ -518,7 +653,7 @@ class InteractiveSheetLayer(
         val kbRow = keyboardInputRow ?: return
         cancelVoiceAnimations()
 
-        if (!animateModeToggle) {
+        if (!animateModeToggle || OverlayMotion.isReducedMotion(context)) {
             scroller.visibility = if (sheet.keyboardMode) View.INVISIBLE else View.VISIBLE
             scroller.alpha = if (sheet.keyboardMode) 0f else 1f
             scroller.translationY = 0f
@@ -529,6 +664,7 @@ class InteractiveSheetLayer(
             return
         }
 
+        val animEpoch = voiceAnimEpoch
         val shift = 6f * dp
         if (sheet.keyboardMode) {
             kbRow.visibility = View.VISIBLE
@@ -536,7 +672,7 @@ class InteractiveSheetLayer(
             kbRow.translationY = shift
             kbRow.animate().alpha(1f).translationY(0f).setDuration(180L).setInterpolator(easeOut).start()
             scroller.animate().alpha(0f).translationY(-shift).setDuration(150L).setInterpolator(easeOut)
-                .withEndAction { if (lastKeyboardMode) scroller.visibility = View.INVISIBLE }
+                .withEndAction { if (animEpoch == voiceAnimEpoch && lastKeyboardMode) scroller.visibility = View.INVISIBLE }
                 .start()
             waveView.animate().alpha(0f).setDuration(150L).setInterpolator(easeOut).start()
         } else {
@@ -545,14 +681,17 @@ class InteractiveSheetLayer(
             scroller.translationY = -shift
             scroller.animate().alpha(1f).translationY(0f).setDuration(180L).setInterpolator(easeOut).start()
             kbRow.animate().alpha(0f).translationY(shift).setDuration(150L).setInterpolator(easeOut)
-                .withEndAction { if (!lastKeyboardMode) kbRow.visibility = View.INVISIBLE }
+                .withEndAction { if (animEpoch == voiceAnimEpoch && !lastKeyboardMode) kbRow.visibility = View.INVISIBLE }
                 .start()
             waveView.animate().alpha(1f).setDuration(180L).setInterpolator(easeOut).start()
         }
     }
 
     private fun renderClarifySheet(sheet: SheetContent.Clarify, p: OverlayPalette) {
+        val geom = currentWindowGeometry()
+        val maxBodyH = (geom.height * if (geom.isLandscape) 0.50f else 0.58f).toInt().coerceAtLeast((120 * dp).toInt())
         val badge = makeBadge("需要补充", p.warn, p.warnSoftBg)
+        val scrollBody = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         val q = TextView(context).apply {
             text = sheet.question
             setTextColor(p.textPrimary)
@@ -560,30 +699,48 @@ class InteractiveSheetLayer(
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setPadding(0, (10 * dp).toInt(), 0, (12 * dp).toInt())
         }
-        rootContainer.addView(badge)
-        rootContainer.addView(q)
+        scrollBody.addView(q)
         sheet.options.take(4).forEachIndexed { idx, opt ->
             val pill = makeActionPill(
                 text = opt,
                 primary = idx == 0,
                 danger = false,
                 p = p
-            ) { onClarifySubmit(opt) }
-            rootContainer.addView(pill, LinearLayout.LayoutParams(
+            ) { onClarifySubmit(opt) }.apply {
+                minimumHeight = (48 * dp).toInt()
+            }
+            scrollBody.addView(pill, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (42 * dp).toInt()
+                LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = (8 * dp).toInt() })
         }
-        val cancelPill = makeActionPill("取消任务", primary = false, danger = false, p = p) { onClarifySubmit(null) }
+        val scroller = MaxHeightScrollView(context, maxBodyH).apply {
+            isVerticalScrollBarEnabled = true
+            addView(scrollBody, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        val cancelPill = makeActionPill("取消任务", primary = false, danger = false, p = p) { onClarifySubmit(null) }.apply {
+            minimumHeight = (48 * dp).toInt()
+        }
+        rootContainer.addView(badge)
+        rootContainer.addView(scroller, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
         rootContainer.addView(cancelPill, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            (40 * dp).toInt()
+            LinearLayout.LayoutParams.WRAP_CONTENT
         ))
     }
 
     private fun renderApprovalSheet(sheet: SheetContent.Approval, p: OverlayPalette) {
+        val geom = currentWindowGeometry()
+        val maxBodyH = (geom.height * if (geom.isLandscape) 0.48f else 0.56f).toInt().coerceAtLeast((100 * dp).toInt())
         val warnText = if (sheet.requireManualTap) "高危确认" else "操作确认"
         val badge = makeBadge(warnText, p.stop, p.stopSoftBg)
+        val bodyCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         val titleTv = TextView(context).apply {
             text = sheet.title
             setTextColor(p.textPrimary)
@@ -597,20 +754,34 @@ class InteractiveSheetLayer(
             textSize = 13.5f
             setPadding(0, 0, 0, (14 * dp).toInt())
         }
+        bodyCol.addView(titleTv)
+        bodyCol.addView(detailTv)
+        val scroller = MaxHeightScrollView(context, maxBodyH).apply {
+            isVerticalScrollBarEnabled = true
+            addView(bodyCol, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ))
+        }
         val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val deny = makeActionPill("拒绝", primary = false, danger = false, p = p) { onApprovalDecide(false) }
         val allow = makeActionPill("确认执行", primary = true, danger = sheet.requireManualTap, p = p) { onApprovalDecide(true) }
-        row.addView(deny, LinearLayout.LayoutParams(0, (42 * dp).toInt(), 1f).apply { marginEnd = (10 * dp).toInt() })
-        row.addView(allow, LinearLayout.LayoutParams(0, (42 * dp).toInt(), 1f))
+        row.addView(deny, LinearLayout.LayoutParams(0, (48 * dp).toInt(), 1f).apply { marginEnd = (10 * dp).toInt() })
+        row.addView(allow, LinearLayout.LayoutParams(0, (48 * dp).toInt(), 1f))
         rootContainer.addView(badge)
-        rootContainer.addView(titleTv)
-        rootContainer.addView(detailTv)
+        rootContainer.addView(scroller, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
         rootContainer.addView(row)
     }
 
     private fun renderTimelineSheet(sheet: SheetContent.TimelineDrawer, p: OverlayPalette) {
+        val geom = currentWindowGeometry()
+        val maxBodyH = (geom.height * if (geom.isLandscape) 0.50f else 0.58f).toInt().coerceAtLeast((100 * dp).toInt())
         val header = makeBadge("执行进度 ${sheet.currentStep}/${sheet.totalSteps}", p.accent, p.accentSoftBg)
         rootContainer.addView(header)
+        val listCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         sheet.steps.takeLast(5).forEach { pill ->
             val (iconRes, color) = when (pill.state) {
                 StepBadgeState.DONE -> R.drawable.ic_sora_check to p.ok
@@ -637,74 +808,108 @@ class InteractiveSheetLayer(
                 marginEnd = (8 * dp).toInt()
             })
             row.addView(tv)
-            rootContainer.addView(row)
+            listCol.addView(row)
         }
+        val scroller = MaxHeightScrollView(context, maxBodyH).apply {
+            isVerticalScrollBarEnabled = true
+            addView(listCol, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        rootContainer.addView(scroller, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
     }
 
     private fun renderCompletionSheet(sheet: SheetContent.CompletionToast, p: OverlayPalette) {
         val card = sheet.card
-        val topRow = LinearLayout(context).apply {
+        val accent = if (card.isError) p.stop else p.ok
+        rootContainer.minimumHeight = 0
+
+        val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val accent = if (card.isError) p.stop else p.ok
-        val badgeBg = if (card.isError) p.stopSoftBg else p.okSoftBg
-        val titleTv = TextView(context).apply {
-            text = card.title
-            setTextColor(p.textPrimary)
-            textSize = 15.5f
-            typeface = Typeface.DEFAULT_BOLD
+        val dot = View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(accent)
+            }
         }
         val latencySuffix = card.latencyMs?.takeIf { it > 0 }?.let { " · ${"%.1f".format(it / 1000f)}s" }.orEmpty()
-        val routePill = makeBadge(card.routeBadge + latencySuffix, accent, badgeBg)
-        topRow.addView(titleTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        topRow.addView(routePill)
-        rootContainer.addView(topRow)
-
-        if (card.traces.isNotEmpty()) {
-            val hScroll = HorizontalScrollView(context).apply {
-                isHorizontalScrollBarEnabled = false
-                setPadding(0, (8 * dp).toInt(), 0, (4 * dp).toInt())
-            }
-            val traceRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            card.traces.takeLast(5).forEach { pill ->
-                val isErr = pill.state == StepBadgeState.ERROR
-                val c = if (isErr) p.stop else p.textPrimary
-                val bg = if (isErr) p.stopSoftBg else p.chipBg
-                val iconRes = if (isErr) R.drawable.ic_sora_close else R.drawable.ic_sora_check
-                val chip = makeVectorChip(iconRes, pill.label.take(16), c, bg, p.chipStroke) {}
-                traceRow.addView(chip, LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = (6 * dp).toInt() })
-            }
-            hScroll.addView(traceRow)
-            rootContainer.addView(hScroll)
+        val titleTv = TextView(context).apply {
+            text = card.title + latencySuffix
+            setTextColor(p.textPrimary)
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
         }
-
-        val bodyTv = TextView(context).apply {
-            text = card.body
-            setTextColor(p.textSecondary)
-            textSize = 14f
-            setLineSpacing(2.5f * dp, 1f)
-            setPadding(0, (8 * dp).toInt(), 0, (12 * dp).toInt())
-        }
-        rootContainer.addView(bodyTv)
-
-        val btnRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-        }
-        val followUp = makeVectorChip(R.drawable.ic_sora_mic, "追问", p.accent, p.accentSoftBg, p.chipStroke) {
+        val micBtn = makeVectorIconPill(
+            iconRes = R.drawable.ic_sora_mic,
+            tintColor = p.accent,
+            bgColor = p.accentSoftBg,
+            contentDesc = "追问"
+        ) {
+            cancelToastAutoDismiss()
             onFollowUpVoice()
         }
-        val dismiss = makeChip("收起", p.textPrimary, p.chipBg, p.chipStroke) { onDismissSheet() }
-        btnRow.addView(followUp, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { marginEnd = (8 * dp).toInt() })
-        btnRow.addView(dismiss)
-        rootContainer.addView(btnRow)
+        val closeBtn = makeVectorIconPill(
+            iconRes = R.drawable.ic_sora_close,
+            tintColor = p.textSecondary,
+            bgColor = p.chipBg,
+            contentDesc = "收起"
+        ) {
+            cancelToastAutoDismiss()
+            onDismissSheet()
+        }
+        header.addView(dot, LinearLayout.LayoutParams((7 * dp).toInt(), (7 * dp).toInt()).apply { marginEnd = (8 * dp).toInt() })
+        header.addView(titleTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.minimumHeight = (48 * dp).toInt()
+        header.addView(micBtn, LinearLayout.LayoutParams((48 * dp).toInt(), (48 * dp).toInt()).apply { marginEnd = (4 * dp).toInt() })
+        header.addView(closeBtn, LinearLayout.LayoutParams((48 * dp).toInt(), (48 * dp).toInt()))
+        rootContainer.addView(header)
+
+        if (card.body.isNotBlank() && card.body != card.title) {
+            val bodyTv = TextView(context).apply {
+                text = card.body
+                setTextColor(p.textPrimary)
+                textSize = 13.5f
+                maxLines = 3
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setLineSpacing(2f * dp, 1f)
+                setPadding(0, (6 * dp).toInt(), 0, 0)
+            }
+            rootContainer.addView(bodyTv)
+        }
+
+        rootContainer.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_OUTSIDE -> {
+                    cancelToastAutoDismiss()
+                    onDismissSheet()
+                    true
+                }
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    cancelToastAutoDismiss()
+                    false
+                }
+                else -> false
+            }
+        }
+
+        cancelToastAutoDismiss()
+        val dismissMs = sheet.autoDismissMs.coerceAtLeast(1_500L)
+        val epoch = lifecycleEpoch.get()
+        val r = Runnable {
+            if (epoch == lifecycleEpoch.get() && lastRenderedSheetType == "COMPLETION") {
+                onDismissSheet()
+            }
+        }
+        toastDismissRunnable = r
+        mainHandler.postDelayed(r, dismissMs)
     }
 
     private fun makeBadge(text: String, textColor: Int, bgColor: Int): TextView = TextView(context).apply {
@@ -753,7 +958,8 @@ class InteractiveSheetLayer(
     ): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding((10 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
+        minimumHeight = (48 * dp).toInt()
+        setPadding((12 * dp).toInt(), (8 * dp).toInt(), (14 * dp).toInt(), (8 * dp).toInt())
         background = GradientDrawable().apply {
             cornerRadius = 99f * dp
             setColor(bgColor)
@@ -787,7 +993,7 @@ class InteractiveSheetLayer(
         setImageResource(iconRes)
         ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(tintColor))
         scaleType = ImageView.ScaleType.CENTER_INSIDE
-        val pad = (8 * dp).toInt()
+        val pad = (12 * dp).toInt()
         setPadding(pad, pad, pad, pad)
         contentDescription = contentDesc
         background = GradientDrawable().apply {

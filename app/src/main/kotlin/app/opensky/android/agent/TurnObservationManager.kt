@@ -49,7 +49,9 @@ class TurnObservationManager(
     private var lastSentUiFp: Long = 0L
     private var lastSentFrameHash: Long = 0L
     private var lastSentBase64: String? = null
-    private var lastSentSomCount: Int = -1
+    private var lastSentSomSignature: Long = 0L
+    private var lastSentMaxEdgePx: Int = -1
+    private var consecutiveLowEntropyFrames: Int = 0
 
     fun reset() {
         visualMemory.reset()
@@ -58,7 +60,26 @@ class TurnObservationManager(
         lastSentUiFp = 0L
         lastSentFrameHash = 0L
         lastSentBase64 = null
-        lastSentSomCount = -1
+        lastSentSomSignature = 0L
+        lastSentMaxEdgePx = -1
+        consecutiveLowEntropyFrames = 0
+    }
+
+    companion object {
+        internal fun computeSomSignature(somControls: List<NormalizedControl>): Long {
+            if (somControls.isEmpty()) return 0L
+            var h = 1469598103934665603L
+            somControls.forEachIndexed { idx, c ->
+                h = (h xor idx.toLong()) * 1099511628211L
+                h = (h xor c.role.hashCode().toLong()) * 1099511628211L
+                h = (h xor c.name.hashCode().toLong()) * 1099511628211L
+                h = (h xor c.left.toLong()) * 1099511628211L
+                h = (h xor c.top.toLong()) * 1099511628211L
+                h = (h xor c.width.toLong()) * 1099511628211L
+                h = (h xor c.height.toLong()) * 1099511628211L
+            }
+            return h
+        }
     }
 
     /**
@@ -71,8 +92,10 @@ class TurnObservationManager(
     ) {
         val arbiter = svc.humanPriorityArbiter
         if (!arbiter.isScreenshotAllowed || !svc.canUseZeroFlickerWindowCapture()) return
+        if (svc.hasFocusedPasswordField || svc.hasAccessibilitySensitiveNode) return
         val epoch = arbiter.currentEpochId
         val pkg = svc.currentPackageName()
+        if (svc.privacyDenylistPackages.contains(pkg)) return
         val fp = svc.fastUiFingerprint()
         if (pkg.isBlank() || fp == 0L) return
         val shot = svc.takeScreenJpeg(
@@ -147,15 +170,18 @@ class TurnObservationManager(
             )
         }
 
-        // 3. A11y control extraction + TreeHealthScorer (reuse post-action afterControls when settled & fresh)
-        val controls = if (recentlySettled && lastSettledControls.isNotEmpty()) {
+        // 3. A11y control extraction + TreeHealthScorer (reuse post-action afterControls only on FAST tier so DETAILED/RECOVERY never truncate)
+        val canReuseSettledControls = recentlySettled &&
+            tier == PerceptionTier.FAST &&
+            lastSettledControls.isNotEmpty()
+        val controls = if (canReuseSettledControls) {
             lastSettledControls.take(profile.maxControls)
         } else {
             svc.captureControls(maxNodesOverride = profile.rawMaxNodes).take(profile.maxControls)
         }
         val visibleText = svc.captureVisiblePageText(maxChars = profile.maxVisibleTextChars)
-        val pkg = svc.currentPackageName()
-        val fp = svc.fastUiFingerprint()
+        val pkg = if (recentlySettled && lastSettledPkg.isNotBlank()) lastSettledPkg else svc.currentPackageName()
+        val fp = if (recentlySettled && lastSettledFp != 0L) lastSettledFp else svc.fastUiFingerprint()
         arbiter.updateObservationContext(pkg = pkg, treeHash = fp.toString())
         val health = svc.scoreTreeHealth(controls)
 
@@ -205,12 +231,14 @@ class TurnObservationManager(
                 )
             } else null
 
+            val somSignature = computeSomSignature(somList)
             val canSkipEncodeHash = if (!forceScreenshot &&
                 zoomRegion == null &&
                 tier != PerceptionTier.RECOVERY &&
                 lastSentPkg == pkg &&
                 lastSentUiFp == fp &&
-                lastSentSomCount == somList.size &&
+                lastSentMaxEdgePx == reqEdge &&
+                lastSentSomSignature == somSignature &&
                 !lastSentBase64.isNullOrEmpty()
             ) lastSentFrameHash else null
 
@@ -226,20 +254,40 @@ class TurnObservationManager(
             } else {
                 val canZeroFlicker = svc.canUseZeroFlickerWindowCapture()
                 if (canZeroFlicker) {
-                    svc.takeScreenJpeg(
+                    val firstShot = svc.takeScreenJpeg(
                         somControls = somList,
                         cropRegion = zoomRegion,
                         profile = profile,
                         allowDisplayFallback = false,
                         skipEncodeIfHashMatches = canSkipEncodeHash
-                    ) ?: callbacks.withOverlayHiddenForCapture {
-                        svc.takeScreenJpeg(
-                            somControls = somList,
-                            cropRegion = zoomRegion,
-                            profile = profile,
-                            allowDisplayFallback = true,
-                            skipEncodeIfHashMatches = canSkipEncodeHash
+                    )
+                    if (firstShot != null) {
+                        firstShot
+                    } else if (!arbiter.isScreenshotAllowed) {
+                        return TurnObservation(
+                            packageName = pkg,
+                            controls = emptyList(),
+                            visibleText = "",
+                            uiFingerprint = fp,
+                            treeHealth = health,
+                            screenshotBase64 = null,
+                            frameHash = 0L,
+                            captureChannel = CaptureChannel.WINDOW_API34_ZERO_FLICKER,
+                            requiresHumanYield = true,
+                            yieldReason = "当前页面受系统隐私保护，已自动隐藏悬浮窗并交由你手动操作。",
+                            takeoverReason = TakeoverReason.SECURITY_OR_PRIVACY_BARRIER
                         )
+                    } else {
+                        callbacks.withOverlayHiddenForCapture {
+                            svc.takeScreenJpeg(
+                                somControls = somList,
+                                cropRegion = zoomRegion,
+                                profile = profile,
+                                allowDisplayFallback = true,
+                                skipEncodeIfHashMatches = canSkipEncodeHash,
+                                skipWindowCapture = true
+                            )
+                        }
                     }
                 } else {
                     callbacks.withOverlayHiddenForCapture {
@@ -248,16 +296,38 @@ class TurnObservationManager(
                             cropRegion = zoomRegion,
                             profile = profile,
                             allowDisplayFallback = true,
-                            skipEncodeIfHashMatches = canSkipEncodeHash
+                            skipEncodeIfHashMatches = canSkipEncodeHash,
+                            skipWindowCapture = true
                         )
                     }
                 }
             }
+            if (shot == null && !arbiter.isScreenshotAllowed) {
+                return TurnObservation(
+                    packageName = pkg,
+                    controls = emptyList(),
+                    visibleText = "",
+                    uiFingerprint = fp,
+                    treeHealth = health,
+                    screenshotBase64 = null,
+                    frameHash = 0L,
+                    captureChannel = CaptureChannel.DISPLAY_FALLBACK_ALPHA_ZERO,
+                    requiresHumanYield = true,
+                    yieldReason = "当前页面受系统隐私保护，已自动隐藏悬浮窗并交由你手动操作。",
+                    takeoverReason = TakeoverReason.SECURITY_OR_PRIVACY_BARRIER
+                )
+            }
             if (shot != null) {
+                if (shot.isLikelySecureBlack && controls.size <= 2) {
+                    consecutiveLowEntropyFrames++
+                } else {
+                    consecutiveLowEntropyFrames = 0
+                }
                 val postDecision = RiskDegradationPolicy.evaluate(
                     lowEntropyBlackFrame = shot.isLikelySecureBlack,
                     isPasswordFocused = svc.hasFocusedPasswordField,
-                    sparseSensitiveTree = svc.hasAccessibilitySensitiveNode && controls.size <= 2
+                    sparseSensitiveTree = (svc.hasAccessibilitySensitiveNode && controls.size <= 2) ||
+                        consecutiveLowEntropyFrames >= 2
                 )
                 if (postDecision is RiskDegradationPolicy.DegradationDecision.YieldToHuman) {
                     arbiter.onSecurityBarrierDetected(postDecision.userMessageZh)
@@ -287,7 +357,8 @@ class TurnObservationManager(
                     lastSentUiFp = fp
                     lastSentFrameHash = frameHash
                     lastSentBase64 = shotB64
-                    lastSentSomCount = somList.size
+                    lastSentSomSignature = somSignature
+                    lastSentMaxEdgePx = reqEdge
                 }
             }
         }

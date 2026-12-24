@@ -20,39 +20,46 @@ class OpenskyTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        var optimisticRunning = OverlayService.isRunning
         if (OverlayService.isRunning) {
-            stopService(Intent(this, OverlayService::class.java))
+            runCatching { stopService(Intent(this, OverlayService::class.java)) }
+            optimisticRunning = false
         } else if (Settings.canDrawOverlays(this)) {
             val svc = Intent(this, OverlayService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(svc)
-            } else {
-                startService(svc)
-            }
+            val started = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(svc)
+                } else {
+                    startService(svc)
+                }
+            }.isSuccess
+            optimisticRunning = started
         } else {
             val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val pi = PendingIntent.getActivity(
-                    this,
-                    0,
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                startActivityAndCollapse(pi)
-            } else {
-                @Suppress("DEPRECATION")
-                startActivityAndCollapse(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val pi = PendingIntent.getActivity(
+                        this,
+                        0,
+                        intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    startActivityAndCollapse(pi)
+                } else {
+                    @Suppress("DEPRECATION")
+                    startActivityAndCollapse(intent)
+                }
             }
         }
-        syncTileState()
+        syncTileState(optimisticRunning)
     }
 
-    private fun syncTileState() {
+    private fun syncTileState(running: Boolean = OverlayService.isRunning) {
         val tile = qsTile ?: return
         tile.label = getString(R.string.qs_tile_label)
-        tile.state = if (OverlayService.isRunning) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.state = if (running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = if (OverlayService.isRunning) "待命中" else "点击唤起"
+            tile.subtitle = if (running) "待命中" else "点击唤起"
         }
         tile.updateTile()
     }

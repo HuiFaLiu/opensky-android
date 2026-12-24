@@ -105,8 +105,12 @@ class AdaptiveEnergyZcrVad(
         }
 
         val snrDb = rmsDbfs - noiseFloorDbfs
-        val onsetSnrThreshold = if (ttsSpeaking) 15f else 12f
-        val minFloorDbfs = if (musicActive) -30f else -44f
+        val onsetSnrThreshold = if (ttsSpeaking) 18f else 12f
+        val minFloorDbfs = when {
+            musicActive -> -30f
+            ttsSpeaking -> -32f
+            else -> -44f
+        }
         val zcrInSpeechBand = zcr in 0.02f..0.38f
 
         val isVoicedNow = if (!inSpeech) {

@@ -1,7 +1,10 @@
 package app.opensky.android.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
@@ -28,6 +31,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
@@ -92,12 +97,13 @@ fun HomeTabScreen(
                 letterSpacing = (-0.5).sp
             )
             Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(LocalSoraPalette.current.surfaceSolid)
                     .border(0.75.dp, LocalSoraPalette.current.line, RoundedCornerShape(999.dp))
                     .clickable(onClick = onOpenDiagnostics)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 StatusPillBadge(
                     text = if (overlayRunning) "运行中" else "待命",
@@ -172,8 +178,8 @@ fun HomeTabScreen(
 
             AnimatedVisibility(
                 visible = overlayRunning,
-                enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                enter = expandVertically(spring(dampingRatio = 0.82f, stiffness = 380f)) + fadeIn(spring(dampingRatio = 0.82f, stiffness = 380f)),
+                exit = shrinkVertically(spring(dampingRatio = 0.88f, stiffness = 440f)) + fadeOut(tween(140))
             ) {
                 Row(
                     modifier = Modifier
@@ -217,9 +223,11 @@ fun HomeTabScreen(
         // Clean Direct Command Input
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(spring<IntSize>(dampingRatio = 0.82f, stiffness = 380f)),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Bottom
             ) {
                 val submitQuick = {
                     val cmd = quickInput.trim()
@@ -232,18 +240,24 @@ fun HomeTabScreen(
                     value = quickInput,
                     onValueChange = { quickInput = it },
                     placeholder = { Text("输入指令", fontSize = 14.sp, color = LocalSoraPalette.current.textHint) },
-                    singleLine = true,
+                    singleLine = false,
+                    minLines = 1,
+                    maxLines = 4,
                     trailingIcon = if (quickInput.isNotBlank()) {
                         {
-                            Text(
-                                text = "×",
-                                color = LocalSoraPalette.current.textSecondary,
-                                fontSize = 18.sp,
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .clickable { quickInput = "" }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                            ) {
+                                Text(
+                                    text = "×",
+                                    color = LocalSoraPalette.current.textSecondary,
+                                    fontSize = 18.sp
+                                )
+                            }
                         }
                     } else null,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -260,7 +274,10 @@ fun HomeTabScreen(
                 )
             }
             val samples = listOf("返回桌面", "打开设置", "调大音量", "显示编号")
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(end = 16.dp)
+            ) {
                 items(samples) { cmd ->
                     GlassPillChip(text = cmd, selected = false, onClick = { onQuickCommand(cmd) })
                 }

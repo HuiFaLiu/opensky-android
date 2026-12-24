@@ -66,7 +66,7 @@ class OpenskyCoreTest {
 
         val mapped = ZoomMapper.mapStepToFullScreen(ActionStep(MobileAction.TAP, x = 0, y = 1000), crop)
         assertEquals(400, mapped.x)
-        assertEquals(399, mapped.y)
+        assertEquals(400, mapped.y)
     }
 
     @Test

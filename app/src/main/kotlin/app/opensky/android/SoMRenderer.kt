@@ -75,20 +75,42 @@ object SoMRenderer {
                 val cy = y.coerceIn(1f, maxY)
                 RectF(cx, cy, cx + pillW, cy + pillH)
             }
-            val chosen = candidates.firstOrNull { test -> placed.none { RectF.intersects(it, test) } }
-                ?: candidates.minBy { test ->
-                    placed.sumOf { existing ->
+            val ctrlCx = (leftPx + rightPx) / 2f
+            val ctrlCy = (topPx + bottomPx) / 2f
+            val firstClearIdx = candidates.indexOfFirst { test ->
+                placed.none { RectF.intersects(it, test) } && !test.contains(ctrlCx, ctrlCy)
+            }.takeIf { it >= 0 } ?: candidates.indexOfFirst { test ->
+                placed.none { RectF.intersects(it, test) }
+            }
+            val chosenIdx = if (firstClearIdx >= 0) {
+                firstClearIdx
+            } else {
+                candidates.indices.minBy { cIdx ->
+                    val test = candidates[cIdx]
+                    val overlap = placed.sumOf { existing ->
                         val ox = (minOf(existing.right, test.right) - maxOf(existing.left, test.left)).coerceAtLeast(0f)
                         val oy = (minOf(existing.bottom, test.bottom) - maxOf(existing.top, test.top)).coerceAtLeast(0f)
                         (ox * oy).toDouble()
                     }
+                    overlap + if (test.contains(ctrlCx, ctrlCy)) 120.0 else 0.0
                 }
+            }
+            val chosen = candidates[chosenIdx]
             placed.add(chosen)
 
             bgPaint.color = when (ctrl.role.lowercase()) {
                 "edittext" -> 0xE60EA5E9.toInt()
                 "button" -> 0xE616A34A.toInt()
+                "seekbar", "slider" -> 0xE6D97706.toInt()
                 else -> 0xD9111827.toInt()
+            }
+            if (chosenIdx >= 4 && rightPx - leftPx >= 4f && bottomPx - topPx >= 4f) {
+                val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = (bgPaint.color and 0x00FFFFFF) or 0x73000000
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1.1f * scale
+                }
+                canvas.drawRect(leftPx, topPx, rightPx, bottomPx, boxPaint)
             }
             canvas.drawRoundRect(chosen, radius, radius, bgPaint)
             canvas.drawRoundRect(chosen, radius, radius, strokePaint)

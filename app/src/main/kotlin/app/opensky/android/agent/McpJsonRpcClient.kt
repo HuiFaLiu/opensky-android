@@ -111,13 +111,14 @@ class McpJsonRpcClient(
                 }
                 val err = root.optJSONObject("error")
                 if (err != null) {
-                    return@withContext McpToolResult(false, "", err.optString("message", "mcp_error"))
+                    return@withContext McpToolResult(false, "", err.optString("message", "mcp_error").take(240))
                 }
                 val res = root.optJSONObject("result")?.toString() ?: body
                 McpToolResult(true, res)
             }
         }.getOrElse { t ->
-            McpToolResult(false, "", t.message ?: "network_error")
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            McpToolResult(false, "", (t.message ?: "network_error").take(200))
         }
     }
 }

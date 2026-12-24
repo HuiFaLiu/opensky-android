@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import android.content.Context
 import android.content.Intent
+import android.hardware.display.DisplayManager
+import android.view.Display
 import android.os.Build
 import android.os.IBinder
 import android.view.WindowManager
@@ -62,6 +64,46 @@ class OverlayService : Service(), OverlayCallbacks {
 
         @Volatile var isRunning: Boolean = false
             private set
+        @Volatile private var activeInstance: OverlayService? = null
+
+        fun notifyAccessibilityStateChanged() {
+            activeInstance?.let { svc ->
+                svc.mainHandler.post {
+                    OpenskyAccessibilityService.instance?.let { acc ->
+                        acc.humanPriorityArbiter.listener = svc.orchestrator.yieldListener
+                        acc.humanFirstEnabled = svc.prefs.humanFirstEnabled
+                        acc.humanPriorityArbiter.touchYieldEnabled = svc.prefs.humanFirstEnabled
+                        acc.privacyDenylistPackages = svc.prefs.privacyDenylistPackages
+                    }
+                    svc.renderSnapshot(svc.uiState.value)
+                }
+            }
+        }
+
+        /** Auto-restores compact resume anchor when user leaves a privacy/security screen. */
+        fun onSecurityScreenExited(pkg: String) {
+            val svc = activeInstance ?: return
+            if (pkg.isBlank() || pkg == svc.packageName) return
+            if (!svc.uiState.value.isSecurityBarrier) return
+            if (svc.prefs.privacyDenylistPackages.contains(pkg)) return
+            svc.mainHandler.post {
+                if (svc.uiState.value.isSecurityBarrier) {
+                    svc.uiState.update {
+                        it.copy(
+                            isSecurityBarrier = false,
+                            mode = OverlayMode.HUMAN_YIELDED,
+                            statusText = "点击恢复"
+                        )
+                    }
+                }
+            }
+        }
+        @Volatile private var lastKnownOwnAppForeground: Boolean = false
+
+        fun onOwnAppForegroundChanged(inForeground: Boolean) {
+            lastKnownOwnAppForeground = inForeground
+            activeInstance?.setOwnAppForeground(inForeground)
+        }
 
         private fun startCompat(ctx: Context, intent: Intent) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(intent) else ctx.startService(intent)
@@ -75,7 +117,7 @@ class OverlayService : Service(), OverlayCallbacks {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val uiState = MutableStateFlow(OverlayUiSnapshot())
+    private val uiState = MutableStateFlow(OverlayUiSnapshot(ownAppForeground = lastKnownOwnAppForeground))
 
     private lateinit var prefs: PrefsStore
     private lateinit var aiClient: VisionAiClient
@@ -90,6 +132,24 @@ class OverlayService : Service(), OverlayCallbacks {
 
     private val partialStabilizer = StreamingPartialStabilizer()
     private var activeCommandJob: Job? = null
+    private val yieldEventSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private var displayManager: DisplayManager? = null
+    private var lastDisplayRotation: Int = -1
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != Display.DEFAULT_DISPLAY) return
+            val rot = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: return
+            if (lastDisplayRotation != -1 && rot != lastDisplayRotation) {
+                lastDisplayRotation = rot
+                ambientLayer.onConfigurationChanged(resources.configuration)
+                renderSnapshot(uiState.value, resources.configuration)
+            } else {
+                lastDisplayRotation = rot
+            }
+        }
+    }
     @Volatile private var activeClarifySubmit: ((String?) -> Unit)? = null
     @Volatile private var activeClarifyOptions: List<String> = emptyList()
     @Volatile private var activeApprovalDecide: ((Boolean) -> Unit)? = null
@@ -100,19 +160,42 @@ class OverlayService : Service(), OverlayCallbacks {
 
     private val yieldListener = object : HumanYieldListener {
         override fun onYielded(snapshot: PreYieldSnapshot, removeAllOverlays: Boolean) {
+            val tStartNs = System.nanoTime()
+            val seq = yieldEventSeq.incrementAndGet()
             voiceOutput.stop()
+            orchestrator.abortInFlightForHumanYield()
             val isBarrier = removeAllOverlays || snapshot.reason == TakeoverReason.SECURITY_OR_PRIVACY_BARRIER
+            val isStall = snapshot.reason == TakeoverReason.NO_OP_STALL
+            val nextMode = when {
+                isBarrier -> OverlayMode.HUMAN_YIELDED
+                isStall -> OverlayMode.STALL_PAUSED
+                else -> OverlayMode.HUMAN_YIELDED
+            }
+            val nextStatus = when {
+                isBarrier -> "隐私/安全保护中"
+                isStall -> "页面无响应 · 点此重试"
+                else -> "已交由人工操作"
+            }
             uiState.update {
                 it.copy(
-                    mode = OverlayMode.HUMAN_YIELDED,
-                    statusText = if (isBarrier) "隐私/安全保护中" else "已交由人工操作",
+                    mode = nextMode,
+                    statusText = nextStatus,
                     yieldReason = snapshot.reason,
                     isSecurityBarrier = isBarrier,
+                    somControls = emptyList(),
                     sheet = SheetContent.None
                 )
             }
             val teardown = {
-                if (isBarrier) {
+                if (!isBarrier && yieldEventSeq.get() != seq) {
+                    // Superseded by a rapid resumeFromHumanYield() or launchCommand()
+                } else if (isBarrier) {
+                    voiceManager.stop(cancel = true)
+                    activeClarifySubmit?.invoke(null)
+                    activeClarifySubmit = null
+                    activeApprovalDecide?.invoke(false)
+                    activeApprovalDecide = null
+                    anchorLayer.removeAll()
                     windowHost.teardownAllForSecurityBarrier()
                     ambientLayer.hide()
                     hyperIsland.clear()
@@ -120,6 +203,9 @@ class OverlayService : Service(), OverlayCallbacks {
                     windowHost.collapseForHumanYield()
                     ambientLayer.hide()
                 }
+                val yieldMs = ((System.nanoTime() - tStartNs) / 1_000_000L).coerceAtLeast(0L)
+                app.opensky.android.agent.AgentTelemetryBus.recordHumanYield(yieldMs, snapshot.reason.name)
+                app.opensky.android.agent.SoraLog.yield(snapshot.reason.name, yieldMs, isBarrier)
             }
             if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
                 teardown()
@@ -132,6 +218,7 @@ class OverlayService : Service(), OverlayCallbacks {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        activeInstance = this
         prefs = PrefsStore(this)
         aiClient = VisionAiClient(prefs)
         voiceOutput = VoiceOutputManager(this).also { it.warmUp() }
@@ -176,6 +263,7 @@ class OverlayService : Service(), OverlayCallbacks {
             isTtsSpeaking = { voiceOutput.isSpeakingOrCoolingDown() },
             onSpeculativePartial = { partial, durMs -> handleSpeculativePartial(partial, durMs) },
             onDualColorPartial = { stable, tentative, ttft ->
+                if (ttft != null) app.opensky.android.agent.AgentTelemetryBus.recordAsrTtft(ttft)
                 val badge = ttft?.let { "${it}ms" } ?: "WSS"
                 uiState.update { cur ->
                     val prev = cur.sheet as? SheetContent.VoiceInput
@@ -195,6 +283,14 @@ class OverlayService : Service(), OverlayCallbacks {
 
         orchestrator.yieldListener = yieldListener
         orchestrator.humanPriorityArbiter.touchYieldEnabled = prefs.humanFirstEnabled
+        OpenskyAccessibilityService.instance?.let { svc ->
+            svc.humanFirstEnabled = prefs.humanFirstEnabled
+            svc.humanPriorityArbiter.touchYieldEnabled = prefs.humanFirstEnabled
+            svc.privacyDenylistPackages = prefs.privacyDenylistPackages
+        }
+        displayManager = getSystemService(DISPLAY_SERVICE) as? DisplayManager
+        lastDisplayRotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: -1
+        runCatching { displayManager?.registerDisplayListener(displayListener, mainHandler) }
         OverlayForegroundHelper.startPhase1SpecialUse(this)
         serviceScope.launch { uiState.collectLatest { renderSnapshot(it) } }
         serviceScope.launch {
@@ -207,6 +303,17 @@ class OverlayService : Service(), OverlayCallbacks {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
+            HyperIslandNotifier.ACTION_STOP_TASK -> {
+                activeCommandJob?.cancel()
+                activeClarifySubmit?.invoke(null)
+                activeClarifySubmit = null
+                activeApprovalDecide?.invoke(false)
+                activeApprovalDecide = null
+                orchestrator.cancelActiveTask()
+                hyperIsland.clear()
+                uiState.update { it.copy(mode = OverlayMode.IDLE, isSecurityBarrier = false, statusText = "已停止", sheet = SheetContent.None) }
+                return START_STICKY
+            }
             ACTION_TRIGGER_VOICE -> startVoiceDictation()
             ACTION_OPEN_KEYBOARD -> openKeyboardCommandSheet()
             ACTION_RUN_COMMAND -> intent.getStringExtra(EXTRA_COMMAND)?.takeIf { it.isNotBlank() }?.let {
@@ -228,19 +335,32 @@ class OverlayService : Service(), OverlayCallbacks {
         return START_STICKY
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        lastDisplayRotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: lastDisplayRotation
+        ambientLayer.onConfigurationChanged(newConfig)
+        renderSnapshot(uiState.value, newConfig)
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         isRunning = false
+        if (activeInstance === this) activeInstance = null
+        mainHandler.removeCallbacksAndMessages(null)
         orchestrator.yieldListener = null
         orchestrator.cancelActiveTask()
+        speculativePartialJob?.cancel()
         voiceManager.destroy()
         voiceOutput.shutdown()
+        aiClient.shutdown()
         activeClarifySubmit = null
         activeApprovalDecide = null
         anchorLayer.removeAll()
         sheetLayer.render(SheetContent.None)
+        runCatching { displayManager?.unregisterDisplayListener(displayListener) }
         hyperIsland.clear()
+        hyperIsland.destroy()
         ambientLayer.hide()
         windowHost.destroyAll()
         agentScope.cancel()
@@ -258,11 +378,13 @@ class OverlayService : Service(), OverlayCallbacks {
         AgentTelemetryBus.recordAudioProfile(voiceManager.captureHub.routingProfile.value.name, voiceManager.captureHub.vadEngineName)
     }
 
-    private fun renderSnapshot(snap: OverlayUiSnapshot) {
+    private fun renderSnapshot(
+        snap: OverlayUiSnapshot,
+        config: android.content.res.Configuration = resources.configuration
+    ) {
         if (snap.isSecurityBarrier) return
-        val topInset = CutoutDetector.safeTopBelowCutoutPx(this, anchorLayer.islandView, gapDp = 4f)
-        anchorLayer.attachOrUpdate(snap, topInset, prefs.islandOffsetX, prefs.islandOffsetY, prefs.thumbHandleSide, prefs.thumbHandleYRatio)
-        sheetLayer.render(snap.sheet)
+        anchorLayer.attachOrUpdate(snap, 0, prefs.islandOffsetX, prefs.islandOffsetY, prefs.thumbHandleSide, prefs.thumbHandleYRatio, config)
+        sheetLayer.render(snap.sheet, config)
         if (prefs.ambientGlowEnabled && (snap.mode == OverlayMode.THINKING || snap.mode == OverlayMode.ACTING)) {
             ambientLayer.show(snap.glowMood, glowEnabled = true)
         } else if (snap.somControls.isEmpty()) {
@@ -272,7 +394,7 @@ class OverlayService : Service(), OverlayCallbacks {
 
     private fun handleIslandTap() {
         when (uiState.value.mode) {
-            OverlayMode.HUMAN_YIELDED -> resumeFromHumanYield()
+            OverlayMode.HUMAN_YIELDED, OverlayMode.STALL_PAUSED -> resumeFromHumanYield()
             OverlayMode.THINKING, OverlayMode.ACTING -> orchestrator.humanPriorityArbiter.pauseByUser()
             OverlayMode.LISTENING -> {
                 voiceManager.stop(cancel = false)
@@ -284,7 +406,7 @@ class OverlayService : Service(), OverlayCallbacks {
 
     private fun handleThumbPrimaryTap() {
         when (uiState.value.mode) {
-            OverlayMode.HUMAN_YIELDED -> resumeFromHumanYield()
+            OverlayMode.HUMAN_YIELDED, OverlayMode.STALL_PAUSED -> resumeFromHumanYield()
             OverlayMode.THINKING, OverlayMode.ACTING -> orchestrator.humanPriorityArbiter.pauseByUser()
             OverlayMode.LISTENING -> voiceManager.stop(cancel = false)
             else -> startVoiceDictation()
@@ -294,7 +416,7 @@ class OverlayService : Service(), OverlayCallbacks {
     private fun handleThumbSecondaryTap() {
         when (uiState.value.mode) {
             OverlayMode.THINKING, OverlayMode.ACTING, OverlayMode.CLARIFY, OverlayMode.APPROVAL -> orchestrator.cancelActiveTask()
-            OverlayMode.HUMAN_YIELDED -> {
+            OverlayMode.HUMAN_YIELDED, OverlayMode.STALL_PAUSED -> {
                 orchestrator.consumePausedGoal()
                 orchestrator.humanPriorityArbiter.forceIdle()
                 uiState.update { it.copy(mode = OverlayMode.IDLE, isSecurityBarrier = false, statusText = "Sora", sheet = SheetContent.None) }
@@ -308,6 +430,8 @@ class OverlayService : Service(), OverlayCallbacks {
     }
 
     private fun resumeFromHumanYield() {
+        yieldEventSeq.incrementAndGet()
+        hasPendingCompletionNotif = false
         anchorLayer.cancelPendingOutsideTouch()
         orchestrator.humanPriorityArbiter.onOwnOverlayTouchDown(-1L)
         val pausedGoal = orchestrator.consumePausedGoal()
@@ -319,7 +443,8 @@ class OverlayService : Service(), OverlayCallbacks {
         val prevJob = activeCommandJob
         prevJob?.cancel()
         uiState.update { it.copy(mode = OverlayMode.IDLE, isSecurityBarrier = false, statusText = "已恢复", sheet = SheetContent.None) }
-        activeCommandJob = agentScope.launch {
+        lateinit var launchedJob: Job
+        launchedJob = agentScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             runCatching { prevJob?.join() }
             runCatching { voiceManager.stopAndAwaitRelease(cancel = true) }
             val acc = OpenskyAccessibilityService.instance
@@ -330,10 +455,15 @@ class OverlayService : Service(), OverlayCallbacks {
             try {
                 orchestrator.resumePausedTask(pausedGoal, hint)
             } finally {
-                voiceManager.stopActiveTaskBargeInMonitor()
-                if (prefs.alwaysReadyVoice) voiceManager.startAlwaysReadyStandby()
+                if (activeCommandJob === launchedJob) {
+                    activeCommandJob = null
+                    voiceManager.stopActiveTaskBargeInMonitor()
+                    if (prefs.alwaysReadyVoice) voiceManager.startAlwaysReadyStandby()
+                }
             }
         }
+        activeCommandJob = launchedJob
+        launchedJob.start()
     }
 
     private fun openKeyboardCommandSheet() {
@@ -378,15 +508,21 @@ class OverlayService : Service(), OverlayCallbacks {
         }
     }
 
+    @Volatile private var speculativePartialJob: Job? = null
+
     private fun handleSpeculativePartial(partial: String, speechMs: Long) {
-        serviceScope.launch {
+        speculativePartialJob?.cancel()
+        speculativePartialJob = serviceScope.launch {
             val dec = partialStabilizer.onPartial(partial, speechMs)
             if (dec is StreamingIntentGate.Decision.Dispatch) {
                 val appName = dec.step.text.orEmpty()
                 if (appName.isNotEmpty()) {
                     val acc = OpenskyAccessibilityService.instance
-                    acc?.humanPriorityArbiter?.acquireActionLease(app.opensky.core.ActionLeaseKind.OPEN_APP, 600L)
-                    acc?.openAppByName(appName)
+                    val specLease = acc?.humanPriorityArbiter?.acquireActionLease(app.opensky.core.ActionLeaseKind.OPEN_APP, 600L)
+                    val launched = acc?.openAppByName(appName) == true
+                    if (!launched && specLease != null) {
+                        acc.humanPriorityArbiter.clearLeaseIfMatches(specLease.leaseId)
+                    }
                     orchestrator.setSpeculativePreActionHint(partialStabilizer.formatHint())
                     uiState.update { cur ->
                         val s = cur.sheet as? SheetContent.VoiceInput ?: return@update cur
@@ -402,6 +538,8 @@ class OverlayService : Service(), OverlayCallbacks {
             state = uiState.value.toVoiceOverlayState(),
             utterance = text,
             isFinal = true,
+            activeGoal = orchestrator.currentGoal(),
+            wakePrefix = prefs.wakeWord,
             clarifyOptions = activeClarifyOptions,
             approvalRisk = activeApprovalRisk,
             requireManualTap = activeApprovalRequireManualTap
@@ -428,40 +566,53 @@ class OverlayService : Service(), OverlayCallbacks {
     }
 
     private fun launchCommand(cmd: String, fromVoice: Boolean) {
+        yieldEventSeq.incrementAndGet()
+        hasPendingCompletionNotif = false
+        activeClarifySubmit?.invoke(null)
+        activeClarifySubmit = null
+        activeApprovalDecide?.invoke(false)
+        activeApprovalDecide = null
         val prevJob = activeCommandJob
         prevJob?.cancel()
-        uiState.update { it.copy(isSecurityBarrier = false, sheet = SheetContent.None) }
-        activeCommandJob = agentScope.launch {
+        uiState.update { it.copy(mode = OverlayMode.THINKING, isSecurityBarrier = false, sheet = SheetContent.None) }
+        lateinit var launchedJob: Job
+        launchedJob = agentScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             runCatching { prevJob?.join() }
             runCatching { voiceManager.stopAndAwaitRelease(cancel = true) }
             val token = orchestrator.currentSessionToken() + 1L
             val enableBargeIn = fromVoice || prefs.alwaysReadyVoice
-            if (enableBargeIn) {
+            val bargeInJob = if (enableBargeIn) {
                 serviceScope.launch {
                     promoteToMicrophoneFgsAndRun {
                         voiceManager.startActiveTaskBargeInMonitor(token) { handleVoiceTranscript(it) }
                     }
                 }
-            }
+            } else null
             try {
                 orchestrator.handleInput(cmd, fromVoice = fromVoice)
             } finally {
+                bargeInJob?.cancel()
                 if (enableBargeIn) {
                     voiceManager.stopActiveTaskBargeInMonitor(token)
                 }
-                if (prefs.alwaysReadyVoice) {
-                    serviceScope.launch {
-                        promoteToMicrophoneFgsAndRun { voiceManager.startAlwaysReadyStandby() }
+                if (activeCommandJob === launchedJob) {
+                    activeCommandJob = null
+                    if (prefs.alwaysReadyVoice) {
+                        serviceScope.launch {
+                            promoteToMicrophoneFgsAndRun { voiceManager.startAlwaysReadyStandby() }
+                        }
                     }
                 }
             }
         }
+        activeCommandJob = launchedJob
+        launchedJob.start()
     }
 
     override fun updateStatus(message: String, isWorking: Boolean) {
         uiState.update { cur ->
             val nextMode = when {
-                cur.mode == OverlayMode.HUMAN_YIELDED -> OverlayMode.HUMAN_YIELDED
+                cur.mode == OverlayMode.HUMAN_YIELDED || cur.mode == OverlayMode.STALL_PAUSED -> cur.mode
                 isWorking -> OverlayMode.ACTING
                 else -> OverlayMode.IDLE
             }
@@ -469,8 +620,36 @@ class OverlayService : Service(), OverlayCallbacks {
         }
     }
 
+    @Volatile private var hasPendingCompletionNotif: Boolean = false
+
     override fun showResponseCard(card: ResponseCardState) {
-        uiState.update { it.copy(mode = OverlayMode.IDLE, statusText = card.title, sheet = SheetContent.CompletionToast(card, 5_000L)) }
+        uiState.update { cur ->
+            val showToast = !cur.ownAppForeground
+            cur.copy(
+                mode = OverlayMode.IDLE,
+                statusText = card.title,
+                sheet = if (showToast) SheetContent.CompletionToast(card, 5_000L) else SheetContent.None
+            )
+        }
+        if (prefs.hyperIslandEnabled && !uiState.value.ownAppForeground) {
+            hasPendingCompletionNotif = true
+            val summary = card.body.ifBlank { card.title }.take(64)
+            hyperIsland.showCompleted(summary)
+        }
+    }
+
+    fun setOwnAppForeground(inForeground: Boolean) {
+        if (inForeground) {
+            hasPendingCompletionNotif = false
+        }
+        uiState.update { cur ->
+            val nextSheet = if (inForeground && cur.sheet is SheetContent.CompletionToast) {
+                SheetContent.None
+            } else {
+                cur.sheet
+            }
+            cur.copy(ownAppForeground = inForeground, sheet = nextSheet)
+        }
     }
 
     override fun clearResponseCard() {
@@ -489,13 +668,17 @@ class OverlayService : Service(), OverlayCallbacks {
 
     override fun showVisualLabel(text: String, nx: Int, ny: Int) = ambientLayer.showVisualLabel(text, nx, ny)
     override fun showPointerRing(nx: Int, ny: Int) = ambientLayer.showPointerRing(nx, ny)
+    override fun showActionFeedback(nx: Int, ny: Int, label: String?, batchIndex: Int?) =
+        ambientLayer.showActionFeedback(nx, ny, label, batchIndex)
+    override fun showSwipeFeedback(x1: Int, y1: Int, x2: Int, y2: Int) =
+        ambientLayer.showSwipeFeedback(x1, y1, x2, y2)
 
     override fun setExecutionCompactMode(active: Boolean, statusText: String) {
         uiState.update { cur ->
-            val preserveYield = !active && cur.mode == OverlayMode.HUMAN_YIELDED
+            val preserveYield = !active && (cur.mode == OverlayMode.HUMAN_YIELDED || cur.mode == OverlayMode.STALL_PAUSED)
             val nextMode = when {
                 active -> OverlayMode.ACTING
-                preserveYield -> OverlayMode.HUMAN_YIELDED
+                preserveYield -> cur.mode
                 else -> OverlayMode.IDLE
             }
             cur.copy(
@@ -509,7 +692,11 @@ class OverlayService : Service(), OverlayCallbacks {
                 sheet = if (active) SheetContent.None else cur.sheet
             )
         }
-        if (!active) hyperIsland.clear()
+        if (active) {
+            hasPendingCompletionNotif = false
+        } else if (!hasPendingCompletionNotif) {
+            hyperIsland.clear()
+        }
     }
 
     override fun onStepProgress(currentStep: Int, totalSteps: Int, stepText: String, tier: PerceptionTier?) {
@@ -518,8 +705,9 @@ class OverlayService : Service(), OverlayCallbacks {
     }
 
     override suspend fun <T> withBarHiddenIfOverlapping(nx: Int, ny: Int, block: suspend () -> T): T {
-        val dm = resources.displayMetrics
-        return windowHost.withTouchPassThroughIfOverlapping((nx / 1000f * dm.widthPixels).toInt(), (ny / 1000f * dm.heightPixels).toInt(), block)
+        val (sw, sh) = OpenskyAccessibilityService.instance?.screenSize()
+            ?: (resources.displayMetrics.widthPixels to resources.displayMetrics.heightPixels)
+        return windowHost.withTouchPassThroughIfOverlapping(app.opensky.core.ActionValidator.toPixel(nx, sw), app.opensky.core.ActionValidator.toPixel(ny, sh), block)
     }
 
     override suspend fun <T> withOverlayHiddenForCapture(block: suspend () -> T): T =
@@ -566,8 +754,10 @@ class OverlayService : Service(), OverlayCallbacks {
         uiState.update { it.copy(mode = OverlayMode.CLARIFY, sheet = SheetContent.Clarify(question, options, timeoutMs)) }
         return try {
             withTimeoutOrNull(timeoutMs) { deferred.await() } ?: run {
-                activeClarifySubmit = null; activeClarifyOptions = emptyList()
-                uiState.update { it.copy(mode = OverlayMode.IDLE, sheet = SheetContent.None) }
+                if (deferred.complete(null)) {
+                    activeClarifySubmit = null; activeClarifyOptions = emptyList()
+                    uiState.update { it.copy(mode = OverlayMode.IDLE, sheet = SheetContent.None) }
+                }
                 null
             }
         } finally {

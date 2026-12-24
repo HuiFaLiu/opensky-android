@@ -509,7 +509,9 @@ class AgentBenchmarkRunner(
             val numbered = ControlNormalizer.selectNumbered(
                 normalized,
                 maxCount = profile.maxControls,
-                goalHint = if (adaptiveEnabled) task.goal else ""
+                goalHint = if (adaptiveEnabled) task.goal else "",
+                screenWidth = snap.screenWidth,
+                screenHeight = snap.screenHeight
             )
             val visibleText = snap.visibleText.take(profile.maxVisibleTextChars)
             val memCtx = memory.formatForPrompt()

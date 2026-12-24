@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -88,7 +90,7 @@ fun SettingsTabScreen(
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier
                                 .clickable { showApiKey = !showApiKey }
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
                 } else null,
@@ -276,7 +278,7 @@ fun SettingsTabScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(onClick = onOpenDiagnostics)
-                            .padding(vertical = 6.dp),
+                            .heightIn(min = 48.dp).padding(vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {

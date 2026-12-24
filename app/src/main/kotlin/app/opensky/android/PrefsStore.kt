@@ -11,6 +11,21 @@ import org.json.JSONObject
 
 class PrefsStore(context: Context) {
     private val prefs = context.getSharedPreferences("opensky_prefs", Context.MODE_PRIVATE)
+
+    init {
+        migrateLegacyBranding()
+    }
+
+    private fun migrateLegacyBranding() {
+        val savedWake = prefs.getString("wake_word", null)
+        if (savedWake != null && savedWake.contains("浮光")) {
+            prefs.edit().putString("wake_word", "Sora").apply()
+        }
+        val savedPref = prefs.getString("user_preferences", null)
+        if (savedPref != null && savedPref.contains("浮光")) {
+            prefs.edit().putString("user_preferences", savedPref.replace("浮光", "Sora")).apply()
+        }
+    }
     private val jsonLock = Any()
 
     var providerPreset: ProviderPreset

@@ -30,6 +30,8 @@ interface OverlayCallbacks {
     fun hideNumberBadges()
     fun showVisualLabel(text: String, nx: Int, ny: Int)
     fun showPointerRing(nx: Int, ny: Int) {}
+    fun showActionFeedback(nx: Int, ny: Int, label: String? = null, batchIndex: Int? = null) = showPointerRing(nx, ny)
+    fun showSwipeFeedback(x1: Int, y1: Int, x2: Int, y2: Int) {}
     fun updateLiveVisual(active: Boolean) {}
     fun setExecutionCompactMode(active: Boolean, statusText: String = "") {}
     fun onStepProgress(currentStep: Int, totalSteps: Int, stepText: String, tier: PerceptionTier? = null) {}

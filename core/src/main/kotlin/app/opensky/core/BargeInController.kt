@@ -36,7 +36,7 @@ object BargeInController {
     )
 
     private val steerContainsCues = listOf(
-        "改成", "换成", "换个", "别点", "不要点", "往下", "往上", "返回",
+        "改成", "换成", "换个", "换一个", "换一下", "别点", "不要点", "往下", "往上", "返回",
         "instead", "don't click", "scroll", "go back"
     )
 

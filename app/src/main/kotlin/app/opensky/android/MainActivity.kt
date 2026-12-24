@@ -19,9 +19,12 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -33,11 +36,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -47,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,10 +99,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             SoraTheme {
-                val palette = LocalSoraPalette.current
                 val state by vm.uiState.collectAsState()
-                var selectedTab by remember { mutableIntStateOf(0) }
-                var showDiagnostics by remember { mutableStateOf(false) }
+                var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+                var showDiagnostics by rememberSaveable { mutableStateOf(false) }
 
                 LiquidGlassBackdrop {
                     Scaffold(
@@ -108,15 +116,23 @@ class MainActivity : ComponentActivity() {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .statusBarsPadding()
                                 .padding(padding)
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                         ) {
                             AnimatedContent(
                                 targetState = selectedTab,
                                 transitionSpec = {
                                     val dir = if (targetState > initialState) 1 else -1
-                                    (slideInHorizontally(animationSpec = tween(240)) { dir * it / 8 } + fadeIn(tween(220)))
-                                        .togetherWith(slideOutHorizontally(animationSpec = tween(180)) { -dir * it / 8 } + fadeOut(tween(160)))
+                                    val slideSpring = spring<IntOffset>(dampingRatio = 0.82f, stiffness = 380f)
+                                    val floatSpring = spring<Float>(dampingRatio = 0.82f, stiffness = 380f)
+                                    (slideInHorizontally(animationSpec = slideSpring) { dir * it / 10 } +
+                                        fadeIn(animationSpec = floatSpring) +
+                                        scaleIn(initialScale = 0.985f, animationSpec = floatSpring))
+                                        .togetherWith(
+                                            slideOutHorizontally(animationSpec = slideSpring) { -dir * it / 10 } +
+                                                fadeOut(animationSpec = tween(150)) +
+                                                scaleOut(targetScale = 0.985f, animationSpec = tween(150))
+                                        )
                                 },
                                 label = "mainTabTransition"
                             ) { tab ->
@@ -172,7 +188,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        OverlayService.onOwnAppForegroundChanged(true)
         refreshRuntimeFlags()
+    }
+
+    override fun onPause() {
+        OverlayService.onOwnAppForegroundChanged(false)
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -226,7 +248,8 @@ private fun AuroraBottomNavBar(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 12.dp)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .padding(horizontal = 24.dp, vertical = 10.dp)
     ) {
         Row(
             modifier = Modifier
@@ -255,17 +278,18 @@ private fun AuroraBottomNavBar(
                 )
                 val pillBg by animateColorAsState(
                     targetValue = if (active) palette.ctaBg else Color.Transparent,
-                    animationSpec = tween(200),
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
                     label = "navPillBg"
                 )
                 val labelColor by animateColorAsState(
                     targetValue = if (active) palette.ctaInk else palette.textSecondary,
-                    animationSpec = tween(200),
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
                     label = "navLabelColor"
                 )
                 Box(
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .scale(scale)
                         .clip(shape)
                         .background(pillBg)

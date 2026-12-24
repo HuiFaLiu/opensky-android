@@ -94,6 +94,8 @@ class VoiceInputManager(
     @Volatile private var nativeBrokenInSession = false
     @Volatile private var utteranceStartMs: Long = 0L
     @Volatile private var latestWssText: String = ""
+    @Volatile private var lastAmpPostMs: Long = 0L
+    @Volatile private var lastPostedAmp: Float = -1f
 
     // Bounded 280ms pre-speech ring + 18s fallback PCM buffer (single-shot HTTP fallback on WSS error)
     private val pcmLock = Any()
@@ -233,6 +235,7 @@ class VoiceInputManager(
     }
 
     suspend fun stopAndAwaitRelease(cancel: Boolean = true) {
+        wssFallbackJob?.cancel()
         listening.set(false)
         standbyActive.set(false)
         bargeInActive.set(false)
@@ -249,9 +252,13 @@ class VoiceInputManager(
         listening.set(false)
         standbyActive.set(false)
         bargeInActive.set(false)
-        asrClient?.abortSession()
+        synchronized(asrClientLock) {
+            asrClient?.abortSession()
+            asrClient = null
+        }
         captureHub.destroy()
         ioScope.cancel()
+        mainHandler.removeCallbacksAndMessages(null)
         mainHandler.post {
             runCatching { recognizer?.destroy() }
             recognizer = null
@@ -275,7 +282,6 @@ class VoiceInputManager(
         ioScope.launch {
             val epoch = captureHub.switchMode(mode, object : CaptureHubListener {
                 override fun onFrame(frame: CaptureFrame) {
-                    captureHub.setTtsSpeaking(isTtsSpeaking())
                     handleCaptureFrame(frame)
                 }
 
@@ -316,7 +322,12 @@ class VoiceInputManager(
         // Normalize RMS dBFS (-60..0) -> 0..1 amplitude for CompactVoiceWaveView
         val normAmp = ((frame.rmsDbfs + 60f) / 45f).coerceIn(0.04f, 1f)
         if (frame.mode == CaptureMode.ACTIVE_DICTATION || frame.mode == CaptureMode.TASK_BARGE_IN) {
-            mainHandler.post { onAmplitude?.invoke(normAmp) }
+            val nowMs = frame.capturedAtMs
+            if (nowMs - lastAmpPostMs >= 50L && kotlin.math.abs(normAmp - lastPostedAmp) >= 0.03f) {
+                lastAmpPostMs = nowMs
+                lastPostedAmp = normAmp
+                mainHandler.post { onAmplitude?.invoke(normAmp) }
+            }
         }
 
         val pcmBytes = shortsToLeBytes(frame.pcm16, frame.sampleCount)

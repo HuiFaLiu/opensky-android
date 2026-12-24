@@ -110,13 +110,26 @@ class GeminiLiveClient(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (webSocket !== this@GeminiLiveClient.webSocket) return
-                scheduleReconnectOrStop(key, captureFrame, t.message ?: "网络异常")
+                val code = response?.code
+                val safeReason = redactSecrets(t.message ?: "网络异常")
+                if (code in setOf(401, 403, 404)) {
+                    resumeHandle = null
+                    stop("Gemini Live 鉴权或配置错误 (HTTP $code)")
+                    return
+                }
+                scheduleReconnectOrStop(key, captureFrame, safeReason)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (webSocket !== this@GeminiLiveClient.webSocket) return
+                val safeReason = redactSecrets(reason.ifBlank { "连接已断开($code)" })
+                if (code == 1007 || code == 1008) {
+                    resumeHandle = null
+                    stop("Gemini Live 连接被拒绝：$safeReason")
+                    return
+                }
                 if (active.get() && code != 1000) {
-                    scheduleReconnectOrStop(key, captureFrame, reason.ifBlank { "连接已断开($code)" })
+                    scheduleReconnectOrStop(key, captureFrame, safeReason)
                 } else if (active.get()) {
                     stop("Gemini Live 已断开")
                 }
@@ -131,8 +144,9 @@ class GeminiLiveClient(
     ) {
         if (!active.get()) return
         tearDownMediaLoops()
+        val safeReason = redactSecrets(reason)
         if (reconnectAttempts >= maxReconnectAttempts) {
-            stop("Gemini Live 连接中断：$reason")
+            stop("Gemini Live 连接中断：$safeReason")
             return
         }
         reconnectAttempts++
@@ -428,6 +442,13 @@ class GeminiLiveClient(
     }
 
     companion object {
+        private val SECRET_REGEX = Regex(
+            """(?i)(AIza[0-9A-Za-z\-_]{16,}|[?&]key=[^&\s]+|Bearer\s+\S+|sk-[0-9A-Za-z\-_]{12,})"""
+        )
+
+        internal fun redactSecrets(raw: String): String =
+            SECRET_REGEX.replace(raw, "[REDACTED]").take(180)
+
         private const val MAX_WS_QUEUE_BYTES = 512_000L
         private const val FRAME_HEARTBEAT_MS = 10_000L
         fun computeReconnectDelayMs(attempt: Int): Long {

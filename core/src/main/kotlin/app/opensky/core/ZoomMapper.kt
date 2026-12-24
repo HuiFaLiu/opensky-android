@@ -41,8 +41,8 @@ object ZoomMapper {
     fun mapPointToFullScreen(nxInCrop: Int, nyInCrop: Int, crop: ZoomRegion): Pair<Int, Int> {
         val cx = nxInCrop.coerceIn(0, 1000)
         val cy = nyInCrop.coerceIn(0, 1000)
-        val fullX = (crop.x + (cx / 1000.0) * crop.w).toInt().coerceIn(crop.x, (crop.x + crop.w - 1).coerceAtLeast(crop.x))
-        val fullY = (crop.y + (cy / 1000.0) * crop.h).toInt().coerceIn(crop.y, (crop.y + crop.h - 1).coerceAtLeast(crop.y))
+        val fullX = kotlin.math.round(crop.x + (cx / 1000.0) * crop.w).toInt().coerceIn(crop.x, (crop.x + crop.w).coerceAtMost(1000))
+        val fullY = kotlin.math.round(crop.y + (cy / 1000.0) * crop.h).toInt().coerceIn(crop.y, (crop.y + crop.h).coerceAtMost(1000))
         return fullX.coerceIn(0, 1000) to fullY.coerceIn(0, 1000)
     }
 
@@ -56,11 +56,21 @@ object ZoomMapper {
         val mapped2 = if (step.x2 != null && step.y2 != null) {
             mapPointToFullScreen(step.x2, step.y2, crop)
         } else null
+        val mappedX = mapped1?.first ?: step.x
+        val mappedY = mapped1?.second ?: step.y
+        val mappedW = if (step.action == MobileAction.ZOOM && step.w != null && mappedX != null) {
+            kotlin.math.round((step.w / 1000.0) * crop.w).toInt().coerceIn(10, (1000 - mappedX).coerceAtLeast(10))
+        } else step.w
+        val mappedH = if (step.action == MobileAction.ZOOM && step.h != null && mappedY != null) {
+            kotlin.math.round((step.h / 1000.0) * crop.h).toInt().coerceIn(10, (1000 - mappedY).coerceAtLeast(10))
+        } else step.h
         return step.copy(
-            x = mapped1?.first ?: step.x,
-            y = mapped1?.second ?: step.y,
+            x = mappedX,
+            y = mappedY,
             x2 = mapped2?.first ?: step.x2,
-            y2 = mapped2?.second ?: step.y2
+            y2 = mapped2?.second ?: step.y2,
+            w = mappedW,
+            h = mappedH
         )
     }
 }

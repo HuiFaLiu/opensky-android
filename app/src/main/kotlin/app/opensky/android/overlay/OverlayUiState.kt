@@ -16,7 +16,8 @@ enum class OverlayMode {
     ACTING,
     CLARIFY,
     APPROVAL,
-    HUMAN_YIELDED
+    HUMAN_YIELDED,
+    STALL_PAUSED
 }
 
 enum class GlowMood { WORKING, THINKING, WAITING_CONFIRM, SUCCESS, ERROR }
@@ -72,7 +73,8 @@ data class OverlayUiSnapshot(
     val systemIslandPromoted: Boolean = false,
     val yieldReason: TakeoverReason? = null,
     val isSecurityBarrier: Boolean = false,
-    val somControls: List<NormalizedControl> = emptyList()
+    val somControls: List<NormalizedControl> = emptyList(),
+    val ownAppForeground: Boolean = false
 ) {
     fun toVoiceOverlayState(): VoiceOverlayState = when (mode) {
         OverlayMode.IDLE -> if (sheet is SheetContent.CompletionToast) {
@@ -84,7 +86,7 @@ data class OverlayUiSnapshot(
         OverlayMode.THINKING, OverlayMode.ACTING -> VoiceOverlayState.EXECUTING_COMPACT
         OverlayMode.CLARIFY -> VoiceOverlayState.NEED_INPUT_CLARIFY
         OverlayMode.APPROVAL -> VoiceOverlayState.HIGH_RISK_APPROVAL
-        OverlayMode.HUMAN_YIELDED -> VoiceOverlayState.HUMAN_YIELDED
+        OverlayMode.HUMAN_YIELDED, OverlayMode.STALL_PAUSED -> VoiceOverlayState.HUMAN_YIELDED
     }
 
     val voiceFocus: VoiceFocusTarget
@@ -93,6 +95,6 @@ data class OverlayUiSnapshot(
             OverlayMode.THINKING, OverlayMode.ACTING -> VoiceFocusTarget.TASK_BARGE_IN
             OverlayMode.CLARIFY -> VoiceFocusTarget.CLARIFY_DIRECT_REPLY
             OverlayMode.APPROVAL -> VoiceFocusTarget.APPROVAL_VOICE_GUARD
-            OverlayMode.HUMAN_YIELDED -> VoiceFocusTarget.RESUME_OR_STEER
+            OverlayMode.HUMAN_YIELDED, OverlayMode.STALL_PAUSED -> VoiceFocusTarget.RESUME_OR_STEER
         }
 }

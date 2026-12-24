@@ -32,8 +32,8 @@ class OpenskyBenchmarkTest {
         assertFalse(dense.profile.enableThinking)
         assertEquals(48, dense.profile.maxControls)
 
-        // Stagnant streak >= 2 -> RECOVERY (full 64 controls + thinking ON)
-        val rec = ctrl.selectTier(TierSignals(turnIndex = 3, maxTurns = 10, stagnantStreak = 2, rawControlCount = 20))
+        // Stagnant streak >= 3 -> RECOVERY (full 64 controls + thinking ON)
+        val rec = ctrl.selectTier(TierSignals(turnIndex = 3, maxTurns = 10, stagnantStreak = 3, rawControlCount = 20))
         assertEquals(PerceptionTier.RECOVERY, rec.profile.tier)
         assertTrue(rec.profile.enableThinking)
         assertEquals(64, rec.profile.maxControls)

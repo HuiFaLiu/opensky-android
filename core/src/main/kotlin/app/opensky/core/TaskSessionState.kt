@@ -24,6 +24,9 @@ class TaskSessionState(
     var consecutiveNoOpTaps: Int = 0
     var executedActionsCount: Int = 0
     var lastActionSummary: String = ""
+    var lastExecutedAction: MobileAction? = null
+    var previousObservedPkg: String = ""
+    var previousObservedText: String = ""
     var forceDetailedVerifyNextTurn: Boolean = false
     var lastSettledPkg: String = ""
     var lastSettledFp: Long = 0L
@@ -58,6 +61,7 @@ class TaskSessionState(
         consecutiveEmptyPlans = 0
         consecutiveNoOpTaps = 0
         appNotFoundLastTurn = false
+        lastExecutedAction = null
         guardHint = keepGuardHint
     }
 

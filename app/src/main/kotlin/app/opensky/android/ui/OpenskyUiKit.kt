@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -155,7 +156,7 @@ fun AuroraPrimaryButton(
     val topColor by animateColorAsState(
         targetValue = when {
             !enabled -> palette.disabledBg
-            danger -> Color(0xFFFF5E54)
+            danger -> Color(0xFFD70015)
             else -> palette.ctaTop
         },
         animationSpec = tween(180),
@@ -164,7 +165,7 @@ fun AuroraPrimaryButton(
     val bottomColor by animateColorAsState(
         targetValue = when {
             !enabled -> palette.disabledBg
-            danger -> palette.stop
+            danger -> Color(0xFFB80012)
             else -> palette.ctaBottom
         },
         animationSpec = tween(180),
@@ -172,7 +173,7 @@ fun AuroraPrimaryButton(
     )
     val txtColor by animateColorAsState(
         targetValue = when {
-            !enabled -> palette.textHint
+            !enabled -> palette.textSecondary.copy(alpha = 0.78f)
             danger -> Color.White
             else -> palette.ctaInk
         },
@@ -188,7 +189,12 @@ fun AuroraPrimaryButton(
             .border(
                 BorderStroke(
                     0.75.dp,
-                    Brush.verticalGradient(listOf(palette.specularTop, Color.Transparent))
+                    Brush.verticalGradient(
+                        listOf(
+                            if (enabled) palette.specularTop else palette.line,
+                            Color.Transparent
+                        )
+                    )
                 ),
                 shape
             )
@@ -251,12 +257,13 @@ fun GlassPillChip(
     }
     Box(
         modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .scale(scale)
             .clip(shape)
             .background(bg)
             .border(BorderStroke(0.75.dp, borderBrush), shape)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(

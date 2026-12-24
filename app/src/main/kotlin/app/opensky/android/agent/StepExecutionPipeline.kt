@@ -13,7 +13,6 @@ import app.opensky.core.PipelineEligibilityGate
 import app.opensky.core.RiskClassifier
 import app.opensky.core.RiskEffect
 import app.opensky.core.TaskSessionState
-import app.opensky.core.UiDiff
 import app.opensky.core.UiSettlePolicy
 import kotlinx.coroutines.delay
 
@@ -23,6 +22,7 @@ data class StepExecResult(
     val abortedByUser: Boolean = false,
     val yieldedToHuman: Boolean = false,
     val yieldReason: String? = null,
+    val stalled: Boolean = false,
     val afterControls: List<NormalizedControl>? = null
 )
 
@@ -54,7 +54,10 @@ class StepExecutionPipeline(
         val targetLabel = step.number?.let { num -> controls.getOrNull(num - 1)?.name } ?: step.text
         val risk = RiskClassifier.assess(step, targetLabel, prefs.approvalMode)
         if (risk.requiresApproval) return false
-        val verified = step.number?.let { it in 1..controls.size } ?: (step.x != null && step.y != null)
+        val verified = when (step.action) {
+            MobileAction.OPEN_APP -> !step.text.isNullOrBlank()
+            else -> step.number?.let { it in 1..controls.size } ?: (step.x != null && step.y != null)
+        }
         return PipelineEligibilityGate.canSpeculativelyExecute(executedCount, step, verified)
     }
 
@@ -63,7 +66,8 @@ class StepExecutionPipeline(
         svc: OpenskyAccessibilityService,
         controls: List<NormalizedControl>,
         sessionState: TaskSessionState,
-        isLastInBatch: Boolean = true
+        isLastInBatch: Boolean = true,
+        batchIndex: Int? = null
     ): StepExecResult {
         val arbiter = svc.humanPriorityArbiter
         if (arbiter.state != ArbiterState.AGENT_ACTIVE) {
@@ -75,18 +79,30 @@ class StepExecutionPipeline(
         if (assessment.requiresApproval) {
             val isHighRisk = assessment.effect in setOf(RiskEffect.PAY, RiskEffect.DELETE, RiskEffect.RUN)
             val approved = callbacks.requestApproval(
-                title = StepDescriber.describe(step),
+                title = StepDescriber.describe(step, controls),
                 detail = assessment.reason,
                 risk = assessment.effect,
                 requireManualTap = isHighRisk
             )
             if (!approved) {
-                return StepExecResult(false, "用户拒绝执行：${StepDescriber.describe(step)}", abortedByUser = true)
+                return StepExecResult(false, "用户拒绝执行：${StepDescriber.describe(step, controls)}", abortedByUser = true)
             }
         }
 
         val beforePkg = svc.currentPackageName()
         val beforeFp = svc.fastUiFingerprint()
+        val beforeRawTextHash = svc.rawVisibleTextHash()
+        val isTapLikeEarly = step.action in setOf(MobileAction.TAP, MobileAction.CLICK_NUMBER, MobileAction.CLICK_CONTROL)
+        val beforeFrameHash = if (isTapLikeEarly && isLastInBatch && (sessionState.consecutiveNoOpTaps >= 1 || controls.size <= 40)) {
+            svc.captureFrameHash()
+        } else 0L
+        if (step.action == MobileAction.TYPE) {
+            // Allow IME / search box focus animation to settle before injecting text
+            delay(160L)
+            if (arbiter.state != ArbiterState.AGENT_ACTIVE) {
+                return StepExecResult(false, "已让权给人工操作", yieldedToHuman = true, yieldReason = "人工介入中")
+            }
+        }
 
         // Guard against screenshot storms: dedupe repeated system take_screenshot on the same screen/cooldown
         if (step.action == MobileAction.SYSTEM_ACTION &&
@@ -105,7 +121,8 @@ class StepExecutionPipeline(
 
         val leaseKind = when (step.action) {
             MobileAction.TAP, MobileAction.CLICK_NUMBER, MobileAction.CLICK_CONTROL -> ActionLeaseKind.TAP
-            MobileAction.LONG_PRESS, MobileAction.SWIPE, MobileAction.SCROLL -> ActionLeaseKind.SWIPE
+            MobileAction.LONG_PRESS -> ActionLeaseKind.LONG_PRESS
+            MobileAction.SWIPE, MobileAction.SCROLL -> ActionLeaseKind.SWIPE
             MobileAction.TYPE -> ActionLeaseKind.TYPE_TEXT
             MobileAction.OPEN_APP -> ActionLeaseKind.OPEN_APP
             MobileAction.SYSTEM_ACTION -> ActionLeaseKind.SYSTEM_ACTION
@@ -113,19 +130,23 @@ class StepExecutionPipeline(
         }
 
         val leaseDurationMs = when (leaseKind) {
-            ActionLeaseKind.OPEN_APP -> 2_200L
-            ActionLeaseKind.SYSTEM_ACTION -> 1_400L
-            ActionLeaseKind.SWIPE -> maxOf(650L, (step.durationMs?.toLong() ?: 0L) + 150L)
-            else -> 650L
+            ActionLeaseKind.OPEN_APP -> 600L
+            ActionLeaseKind.SYSTEM_ACTION -> 500L
+            ActionLeaseKind.SWIPE -> maxOf(280L, (step.durationMs?.toLong() ?: 260L) + 80L)
+            ActionLeaseKind.LONG_PRESS -> maxOf(450L, (step.durationMs?.toLong() ?: 650L) + 80L)
+            else -> 220L
         }
+        val resolvedTargetPkg = if (step.action == MobileAction.OPEN_APP) {
+            svc.resolveAppPackage(step.text.orEmpty())
+        } else null
         val lease = arbiter.acquireActionLease(
             kind = leaseKind,
             durationMs = leaseDurationMs,
-            targetPkg = null
+            targetPkg = resolvedTargetPkg
         )
 
         val ok = try {
-            dispatchToBackend(step, svc, controls)
+            dispatchToBackend(step, svc, controls, batchIndex)
         } finally {
             // Keep OPEN_APP launch grace intact so cold app starts (e.g. Mi Notes / Edge) don't trip takeover
             if (leaseKind != ActionLeaseKind.OPEN_APP) {
@@ -134,17 +155,24 @@ class StepExecutionPipeline(
         }
 
         if (!ok) {
-            return StepExecResult(false, "执行失败：${StepDescriber.describe(step)}")
+            return StepExecResult(false, "执行失败：${StepDescriber.describe(step, controls)}")
         }
 
-        if (step.action == MobileAction.SYSTEM_ACTION &&
-            step.text.orEmpty().trim().lowercase() == "take_screenshot"
-        ) {
-            lastScreenshotPkg = beforePkg
-            lastScreenshotFp = beforeFp
-            lastScreenshotAtMs = System.currentTimeMillis()
-            sessionState.taskMemory.addNote("screenshot=已保存至相册($beforePkg)")
-            return StepExecResult(true, "已截屏并保存至相册（无需重复截屏）")
+        if (step.action == MobileAction.SYSTEM_ACTION) {
+            val sysCmd = step.text.orEmpty().trim()
+            if (sysCmd.equals("take_screenshot", ignoreCase = true)) {
+                lastScreenshotPkg = beforePkg
+                lastScreenshotFp = beforeFp
+                lastScreenshotAtMs = System.currentTimeMillis()
+                sessionState.taskMemory.addNote("screenshot=已保存至相册($beforePkg)")
+                return StepExecResult(true, "已截屏并保存至相册（无需重复截屏）")
+            }
+            if (sysCmd.startsWith("clipboard_copy:", ignoreCase = true)) {
+                val copiedVal = sysCmd.substringAfter(':').trim()
+                if (copiedVal.isNotEmpty()) {
+                    sessionState.taskMemory.captureFact("copied", copiedVal, sourcePkg = beforePkg, turn = sessionState.lastTurnIndex)
+                }
+            }
         }
 
         val settle = UiSettlePolicy.forAction(
@@ -154,21 +182,48 @@ class StepExecutionPipeline(
         )
         val isTapLike = step.action in setOf(MobileAction.TAP, MobileAction.CLICK_NUMBER, MobileAction.CLICK_CONTROL)
         if (isTapLike) {
-            if (settle.maxSettleMs > 0L) {
+            if (!isLastInBatch) {
+                // Guarantee minimum inter-tap cadence on dense keypads (e.g. Xiaomi Calculator) so synthetic taps never coalesce/drop
+                delay(180L)
+            } else if (settle.maxSettleMs > 0L) {
                 svc.waitForUiQuiet(
                     quietMs = settle.noChangeTimeoutMs.coerceIn(100L, 260L),
                     maxWaitMs = settle.maxSettleMs
                 )
             }
             val afterPkg = svc.currentPackageName()
-            val afterControls = svc.captureControls(maxNodesOverride = 120).take(32)
             val afterFp = svc.fastUiFingerprint()
-            if (afterPkg == beforePkg && afterFp == beforeFp && controls.isNotEmpty()) {
-                sessionState.consecutiveNoOpTaps++
-                // Only yield after 5 consecutive identical no-op taps; 1-4 lets VLM escalate to RECOVERY screenshot
-                if (sessionState.consecutiveNoOpTaps >= 5) {
-                    arbiter.pauseForNoOpStall("consecutive_no_op_taps=${sessionState.consecutiveNoOpTaps}")
-                    return StepExecResult(false, "页面多次点击无响应，已暂停交由人工", yieldedToHuman = true, yieldReason = "页面无响应")
+            val afterRawTextHash = svc.rawVisibleTextHash()
+            val treeStatic = (afterPkg == beforePkg && afterFp == beforeFp)
+            val rawTextStatic = (afterRawTextHash == beforeRawTextHash)
+            if (!isLastInBatch) {
+                if (!treeStatic || !rawTextStatic) {
+                    sessionState.consecutiveNoOpTaps = 0
+                    if (afterPkg.isNotBlank()) {
+                        arbiter.updateObservationContext(pkg = afterPkg, treeHash = afterFp.toString())
+                    }
+                }
+                return StepExecResult(true, StepDescriber.describe(step, controls), afterControls = null)
+            }
+            val afterControls = svc.captureControls(maxNodesOverride = 120)
+            if (treeStatic && rawTextStatic && controls.isNotEmpty()) {
+                val afterFrameHash = if (beforeFrameHash != 0L) svc.captureFrameHash() else 0L
+                val pixelChanged = beforeFrameHash != 0L && afterFrameHash != 0L &&
+                    java.lang.Long.bitCount(beforeFrameHash xor afterFrameHash) > 2
+                if (pixelChanged) {
+                    sessionState.consecutiveNoOpTaps = 0
+                } else {
+                    sessionState.consecutiveNoOpTaps++
+                    if (sessionState.consecutiveNoOpTaps >= 5) {
+                        arbiter.pauseForNoOpStall("consecutive_no_op_taps=${sessionState.consecutiveNoOpTaps}")
+                        return StepExecResult(
+                            ok = false,
+                            summary = "页面连续点击无变化，已暂停待重试",
+                            yieldedToHuman = true,
+                            yieldReason = "页面无响应",
+                            stalled = true
+                        )
+                    }
                 }
             } else {
                 sessionState.consecutiveNoOpTaps = 0
@@ -180,42 +235,90 @@ class StepExecutionPipeline(
             sessionState.lastSettledFp = afterFp
             sessionState.lastSettledAtMs = System.currentTimeMillis()
             sessionState.lastSettledControls = afterControls
-            val diff = UiDiff.summarize(beforePkg, controls, afterPkg, afterControls)
-            return StepExecResult(true, "${StepDescriber.describe(step)} · $diff", afterControls = afterControls)
+            return StepExecResult(true, StepDescriber.describe(step, controls), afterControls = afterControls)
         }
 
+        if (step.action == MobileAction.OPEN_APP) {
+            val switched = svc.waitForPackageForeground(
+                targetPkg = resolvedTargetPkg,
+                beforePkg = beforePkg,
+                timeoutMs = maxOf(settle.maxSettleMs, 2_200L)
+            )
+            val afterPkg = svc.currentPackageName()
+            if (afterPkg.isNotBlank() && afterPkg != svc.packageName) {
+                arbiter.updateObservationContext(pkg = afterPkg)
+                sessionState.taskMemory.recordVisitedPackage(afterPkg)
+            }
+            val afterControls = svc.captureControls(maxNodesOverride = 120)
+            if (!switched) {
+                return StepExecResult(
+                    ok = false,
+                    summary = "已尝试打开 ${step.text.orEmpty()}，但前台应用未切换（当前：$afterPkg）",
+                    afterControls = afterControls
+                )
+            }
+            sessionState.consecutiveNoOpTaps = 0
+            sessionState.lastSettledPkg = afterPkg
+            sessionState.lastSettledFp = svc.fastUiFingerprint()
+            sessionState.lastSettledAtMs = System.currentTimeMillis()
+            sessionState.lastSettledControls = afterControls
+            return StepExecResult(true, StepDescriber.describe(step, controls), afterControls = afterControls)
+        }
+
+        if (step.action == MobileAction.TYPE && isLastInBatch && settle.maxSettleMs > 0L) {
+            svc.waitForUiQuiet(
+                quietMs = settle.noChangeTimeoutMs.coerceIn(100L, 260L),
+                maxWaitMs = settle.maxSettleMs
+            )
+        }
         val afterPkg = svc.currentPackageName()
         if (afterPkg.isNotBlank() && afterPkg != svc.packageName) {
             arbiter.updateObservationContext(pkg = afterPkg)
         }
-        return StepExecResult(true, StepDescriber.describe(step))
+        val afterControls = if (isLastInBatch && step.action in setOf(MobileAction.TYPE, MobileAction.SWIPE, MobileAction.SCROLL)) {
+            svc.captureControls(maxNodesOverride = 120)
+        } else null
+        return StepExecResult(true, StepDescriber.describe(step, controls), afterControls = afterControls)
     }
 
     private suspend fun dispatchToBackend(
         step: ActionStep,
         svc: OpenskyAccessibilityService,
-        controls: List<NormalizedControl>
+        controls: List<NormalizedControl>,
+        batchIndex: Int? = null
     ): Boolean {
         return when (step.action) {
             MobileAction.TAP -> {
-                val nx = step.x ?: return false
-                val ny = step.y ?: return false
-                callbacks.showPointerRing(nx, ny)
-                callbacks.withBarHiddenIfOverlapping(nx, ny) { backend.tapNormalized(nx, ny, 55L) }
+                val rawX = step.x ?: return false
+                val rawY = step.y ?: return false
+                val snapped = if (!svc.isDominantNonNativeSurface()) {
+                    val (sw, sh) = svc.screenSize()
+                    app.opensky.core.ControlNormalizer.snapTapTarget(
+                        controls, rawX, rawY, screenWidth = sw, screenHeight = sh
+                    )
+                } else null
+                val nx = snapped?.centerX?.coerceIn(0, 1000) ?: rawX
+                val ny = snapped?.centerY?.coerceIn(0, 1000) ?: rawY
+                if (snapped != null && (nx != rawX || ny != rawY)) {
+                    SoraLog.snap(rawX, rawY, nx, ny, snapped.name)
+                }
+                val label = snapped?.name?.takeIf { it.isNotBlank() }?.take(14) ?: step.text?.take(14)
+                callbacks.showActionFeedback(nx, ny, label = label, batchIndex = batchIndex)
+                (snapped != null && svc.clickNodeDirect(snapped.id)) ||
+                    callbacks.withBarHiddenIfOverlapping(nx, ny) { backend.tapNormalized(nx, ny, 55L) }
             }
             MobileAction.LONG_PRESS -> {
                 val nx = step.x ?: return false
                 val ny = step.y ?: return false
-                callbacks.showPointerRing(nx, ny)
+                callbacks.showActionFeedback(nx, ny, label = step.text?.take(14), batchIndex = batchIndex)
                 callbacks.withBarHiddenIfOverlapping(nx, ny) { backend.tapNormalized(nx, ny, (step.durationMs ?: 650).toLong()) }
             }
             MobileAction.CLICK_NUMBER -> {
                 val idx = step.number ?: return false
                 val ctrl = controls.getOrNull(idx - 1) ?: return false
-                // NormalizedControl.centerX / centerY are ALREADY normalized 0..1000!
                 val nx = ctrl.centerX.coerceIn(0, 1000)
                 val ny = ctrl.centerY.coerceIn(0, 1000)
-                callbacks.showPointerRing(nx, ny)
+                callbacks.showActionFeedback(nx, ny, label = ctrl.name.take(14), batchIndex = batchIndex)
                 svc.clickNodeDirect(ctrl.id) ||
                     callbacks.withBarHiddenIfOverlapping(nx, ny) { backend.tapNormalized(nx, ny, 55L) }
             }
@@ -230,7 +333,7 @@ class StepExecutionPipeline(
                     ?: return false
                 val nx = ctrl.centerX.coerceIn(0, 1000)
                 val ny = ctrl.centerY.coerceIn(0, 1000)
-                callbacks.showPointerRing(nx, ny)
+                callbacks.showActionFeedback(nx, ny, label = ctrl.name.take(14), batchIndex = batchIndex)
                 svc.clickNodeDirect(ctrl.id) ||
                     callbacks.withBarHiddenIfOverlapping(nx, ny) { backend.tapNormalized(nx, ny, 55L) }
             }
@@ -240,7 +343,7 @@ class StepExecutionPipeline(
                 val ctrl = app.opensky.core.ControlNormalizer.findUniqueByName(controls, target) ?: return false
                 val nx = ctrl.centerX.coerceIn(0, 1000)
                 val ny = ctrl.centerY.coerceIn(0, 1000)
-                callbacks.showPointerRing(nx, ny)
+                callbacks.showActionFeedback(nx, ny, label = ctrl.name.take(14), batchIndex = batchIndex)
                 callbacks.showVisualLabel(ctrl.name, nx, ny)
                 true
             }
@@ -249,7 +352,8 @@ class StepExecutionPipeline(
                 val y1 = step.y ?: return false
                 val x2 = step.x2 ?: return false
                 val y2 = step.y2 ?: return false
-                backend.swipeNormalized(x1, y1, x2, y2, (step.durationMs ?: 260).toLong())
+                callbacks.showSwipeFeedback(x1, y1, x2, y2)
+                backend.swipeNormalized(x1, y1, x2, y2, (step.durationMs ?: 260).toLong(), holdAtEndMs = 90L)
             }
             MobileAction.SCROLL -> backend.scrollByDy(step.dy ?: 420)
             MobileAction.TYPE -> backend.typeText(step.text.orEmpty(), step.submit)

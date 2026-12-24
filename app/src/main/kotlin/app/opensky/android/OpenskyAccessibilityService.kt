@@ -97,6 +97,8 @@ class OpenskyAccessibilityService : AccessibilityService() {
     @Volatile private var cachedNodes: Map<String, AccessibilityNodeInfo> = emptyMap()
     @Volatile private var lastSawDominantWebView: Boolean = false
     @Volatile private var lastSawDominantSurfaceView: Boolean = false
+
+    fun isDominantNonNativeSurface(): Boolean = lastSawDominantWebView || lastSawDominantSurfaceView
     private val ignoredTransientOverlayPkgs = setOf("com.miui.screenshot")
     @Volatile var lastCaptureRawCount: Int = 0
         private set
@@ -105,6 +107,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
     @Volatile var lastVisibleTextTruncated: Boolean = false
         private set
     private val nodeSeq = AtomicInteger(0)
+    private val whitespaceRegex = Regex("\\s+")
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var cachedInstalledAppEntries: List<Pair<String, String>> = emptyList()
@@ -123,6 +126,13 @@ class OpenskyAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        runCatching {
+            val prefs = PrefsStore(this)
+            humanFirstEnabled = prefs.humanFirstEnabled
+            humanPriorityArbiter.touchYieldEnabled = prefs.humanFirstEnabled
+            privacyDenylistPackages = prefs.privacyDenylistPackages
+        }
+        OverlayService.notifyAccessibilityStateChanged()
     }
 
     val mutationEvents = kotlinx.coroutines.flow.MutableSharedFlow<app.opensky.core.ScreenMutationTracker.MutationEvent>(
@@ -199,13 +209,27 @@ class OpenskyAccessibilityService : AccessibilityService() {
         return report
     }
 
+    @Volatile private var swallowingVolumeDown: Boolean = false
+    @Volatile private var swallowingVolumeDownAtMs: Long = 0L
+
     override fun onKeyEvent(event: android.view.KeyEvent?): Boolean {
-        if (event != null &&
-            event.action == android.view.KeyEvent.ACTION_DOWN &&
-            event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN &&
-            humanPriorityArbiter.state == app.opensky.core.ArbiterState.AGENT_ACTIVE
-        ) {
-            if (humanPriorityArbiter.onHardwareStopKey(System.currentTimeMillis()) == true) {
+        if (event != null && event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) {
+            val nowMs = System.currentTimeMillis()
+            if (swallowingVolumeDown && (nowMs - swallowingVolumeDownAtMs) > 1_500L) {
+                swallowingVolumeDown = false
+            }
+            if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                if (swallowingVolumeDown) return true
+                if (event.repeatCount == 0 &&
+                    humanPriorityArbiter.state == app.opensky.core.ArbiterState.AGENT_ACTIVE &&
+                    humanPriorityArbiter.onHardwareStopKey(nowMs)
+                ) {
+                    swallowingVolumeDown = true
+                    swallowingVolumeDownAtMs = nowMs
+                    return true
+                }
+            } else if (event.action == android.view.KeyEvent.ACTION_UP && swallowingVolumeDown) {
+                swallowingVolumeDown = false
                 return true
             }
         }
@@ -220,8 +244,13 @@ class OpenskyAccessibilityService : AccessibilityService() {
         val type = event.eventType
         val isWin = type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             type == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        val arbiterState = humanPriorityArbiter.state
+        val agentRunning = arbiterState != app.opensky.core.ArbiterState.IDLE
         val isSystemUiContentTick = !isWin && pkg == "com.android.systemui"
-        if ((isWin || type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) && !isSystemUiContentTick) {
+        if ((isWin || type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) &&
+            !isSystemUiContentTick &&
+            (agentRunning || mutationEvents.subscriptionCount.value > 0)
+        ) {
             val cls = event.className?.toString().orEmpty()
             screenWatcher.recordEvent(
                 timestampMs = nowMs,
@@ -231,6 +260,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 regionKey = if (!isWin) "$pkg:$cls" else null
             )
         }
+        if (!agentRunning && type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val isImePkg = pkg.contains("inputmethod", ignoreCase = true) ||
             pkg.contains("keyboard", ignoreCase = true) ||
             pkg.contains(".ime", ignoreCase = true) ||
@@ -238,32 +268,51 @@ class OpenskyAccessibilityService : AccessibilityService() {
             pkg == "com.sohu.inputmethod.sogou" ||
             pkg == "com.baidu.input" ||
             pkg == "com.iflytek.inputmethod"
-        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && humanFirstEnabled && !isImePkg) {
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !isImePkg) {
             val cls = event.className?.toString().orEmpty()
-            val isTransientSysPopup = (pkg == "com.android.systemui" &&
-                !cls.contains("Recents", ignoreCase = true) &&
-                !cls.contains("NotificationShade", ignoreCase = true)) ||
-                pkg == "com.miui.screenshot" ||
-                pkg == "com.miui.securitycenter" ||
-                pkg == "com.android.permissioncontroller" ||
-                pkg == "android" 
-            if (!isTransientSysPopup) {
-                val isLauncherOrUi = pkg in getHomeLauncherPackages()
-                val isDenylisted = privacyDenylistPackages.contains(pkg)
-                val corroboratedByTouch = humanPriorityArbiter.hasRecentOutsideTouch(withinMs = 1_500L, nowMs = nowMs)
-                if (isDenylisted || isLauncherOrUi || corroboratedByTouch) {
-                    humanPriorityArbiter.onWindowChanged(
-                        newPkg = pkg,
-                        newActivity = cls,
-                        isSystemLauncherOrUi = isLauncherOrUi,
-                        isPrivacyDenylisted = isDenylisted,
-                        nowMs = nowMs
-                    )
-                } else {
-                    humanPriorityArbiter.updateObservationContext(pkg = pkg, activity = cls)
+            val isDenylisted = privacyDenylistPackages.contains(pkg)
+            // Always enforce privacy denylist BEFORE transient popup skip & regardless of humanFirstEnabled
+            if (isDenylisted) {
+                humanPriorityArbiter.onWindowChanged(
+                    newPkg = pkg,
+                    newActivity = cls,
+                    isSystemLauncherOrUi = false,
+                    isPrivacyDenylisted = true,
+                    nowMs = nowMs
+                )
+                return
+            }
+            // Auto-restore overlay anchor once user leaves a security/privacy screen
+            if (!hasFocusedPasswordField && !hasAccessibilitySensitiveNode) {
+                OverlayService.onSecurityScreenExited(pkg)
+            }
+            if (humanFirstEnabled && arbiterState == app.opensky.core.ArbiterState.AGENT_ACTIVE) {
+                val isTransientSysPopup = (pkg == "com.android.systemui" &&
+                    !cls.contains("Recents", ignoreCase = true) &&
+                    !cls.contains("NotificationShade", ignoreCase = true)) ||
+                    pkg == "com.miui.screenshot" ||
+                    pkg == "com.miui.securitycenter" ||
+                    pkg == "com.android.permissioncontroller" ||
+                    pkg == "com.google.android.permissioncontroller" ||
+                    pkg == "com.lbe.security.miui" ||
+                    pkg == "android"
+                if (!isTransientSysPopup) {
+                    val isLauncherOrUi = pkg in getHomeLauncherPackages()
+                    val corroboratedByTouch = humanPriorityArbiter.hasRecentOutsideTouch(withinMs = 1_500L, nowMs = nowMs)
+                    if (isLauncherOrUi || corroboratedByTouch) {
+                        humanPriorityArbiter.onWindowChanged(
+                            newPkg = pkg,
+                            newActivity = cls,
+                            isSystemLauncherOrUi = isLauncherOrUi,
+                            isPrivacyDenylisted = false,
+                            nowMs = nowMs
+                        )
+                    } else {
+                        humanPriorityArbiter.updateObservationContext(pkg = pkg, activity = cls)
+                    }
                 }
             }
-        } else if (humanFirstEnabled && !isImePkg && (type == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+        } else if (humanFirstEnabled && arbiterState == app.opensky.core.ArbiterState.AGENT_ACTIVE && !isImePkg && (type == AccessibilityEvent.TYPE_VIEW_CLICKED ||
             type == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED ||
             type == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ||
             type == AccessibilityEvent.TYPE_VIEW_SCROLLED)
@@ -303,11 +352,19 @@ class OpenskyAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        clearCachedNodes()
+        if (instance === this) instance = null
+        OverlayService.notifyAccessibilityStateChanged()
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
         clearCachedNodes()
         mainHandler.removeCallbacksAndMessages(null)
         runCatching { captureExecutor.shutdownNow() }
         if (instance === this) instance = null
+        OverlayService.notifyAccessibilityStateChanged()
         super.onDestroy()
     }
 
@@ -357,6 +414,39 @@ class OpenskyAccessibilityService : AccessibilityService() {
             }
         }
         return result
+    }
+
+    /**
+     * Lightweight raw visible text hash without volatile regex stripping or 24-char truncation.
+     * Captures numeric display mutations (e.g. Calculator digit taps) where structural bounds stay static.
+     */
+    fun rawVisibleTextHash(maxNodes: Int = 180): Long {
+        val roots = orderedInteractiveRoots()
+            .filter { it.packageName?.toString() != "com.android.systemui" }
+            .take(2)
+        var h = 1469598103934665603L
+        var visited = 0
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 18 || visited >= maxNodes) return
+            visited++
+            if (node.isVisibleToUser && !node.isPassword) {
+                val t = node.text?.toString()
+                val d = node.contentDescription?.toString()
+                if (!t.isNullOrEmpty()) {
+                    for (ch in t) { h = (h xor ch.code.toLong()) * 1099511628211L }
+                    h = (h xor 0x1FL) * 1099511628211L
+                } else if (!d.isNullOrEmpty() && (node.isEditable || node.isSelected)) {
+                    for (ch in d) { h = (h xor ch.code.toLong()) * 1099511628211L }
+                    h = (h xor 0x1EL) * 1099511628211L
+                }
+            }
+            for (i in 0 until node.childCount) {
+                if (visited >= maxNodes) break
+                walk(node.getChild(i), depth + 1)
+            }
+        }
+        roots.forEach { walk(it, 0) }
+        return h
     }
 
     fun currentPackageName(): String {
@@ -473,11 +563,12 @@ class OpenskyAccessibilityService : AccessibilityService() {
             search(r, 0, wText)
         }
         val hit = target ?: return false
+        if (!hit.isEnabled) return false
         if (hit.isClickable && hit.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
         var parent = hit.parent
         var hops = 0
         while (parent != null && hops < 3) {
-            if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            if (parent.isEnabled && parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
             parent = parent.parent
             hops++
         }
@@ -486,8 +577,12 @@ class OpenskyAccessibilityService : AccessibilityService() {
         if (r.width() > 0 && r.height() > 0) {
             val nx = ((r.centerX().toDouble() / sw) * 1000.0).toInt().coerceIn(1, 999)
             val ny = ((r.centerY().toDouble() / sh) * 1000.0).toInt().coerceIn(1, 999)
-            tapNormalized(nx, ny)
-            return true
+            val lease = humanPriorityArbiter.acquireActionLease(app.opensky.core.ActionLeaseKind.TAP, 500L)
+            return try {
+                tapNormalized(nx, ny)
+            } finally {
+                humanPriorityArbiter.clearLeaseIfMatches(lease.leaseId)
+            }
         }
         return false
     }
@@ -508,7 +603,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
             if (node.isVisibleToUser && !node.isPassword) {
                 val t = node.text?.toString()?.trim().orEmpty()
                 if (t.length >= 2 && !t.startsWith("sk-") && !t.startsWith("AIza") && !t.startsWith("rc-")) {
-                    val clean = t.replace(Regex("\\s+"), " ").take(100)
+                    val clean = t.replace(whitespaceRegex, " ").take(100)
                     if (clean.lowercase() !in excludeLabels && lines.add(clean)) {
                         totalChars += clean.length + 3
                     }
@@ -609,6 +704,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
 
             val role = when {
                 isEditable -> "edittext"
+                cls.contains("seekbar") || cls.contains("slider") -> "seekbar"
                 cls.contains("switch") -> "switch"
                 cls.contains("checkbox") -> "checkbox"
                 cls.contains("radiobutton") -> "radio"
@@ -636,11 +732,12 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 ownLabel = "输入框"
             }
 
-            if (role.isNotEmpty() && ownLabel.isNotEmpty() && (isClickable || isEditable || isCheckable || role in setOf("button", "tab", "switch", "checkbox", "radio"))) {
+            if (role.isNotEmpty() && (ownLabel.isNotEmpty() || role == "seekbar") && (isClickable || isEditable || isCheckable || role in setOf("button", "tab", "switch", "checkbox", "radio", "seekbar"))) {
+                if (ownLabel.isEmpty() && role == "seekbar") ownLabel = "滑块"
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
                 if (rect.width() >= 4 && rect.height() >= 4 && rect.right > 0 && rect.bottom > 0 && rect.left < sw && rect.top < sh) {
-                    val dedupeKey = "${ownLabel.lowercase()}|${(rect.centerX() / 48)}|${(rect.centerY() / 48)}"
+                    val dedupeKey = "${ownLabel.lowercase()}|${(rect.centerX() / 24)}|${(rect.centerY() / 24)}"
                     val prevIdx = seenKeyIdx[dedupeKey]
                     val shouldReplace = if (prevIdx != null) {
                         val prev = raw[prevIdx]
@@ -667,7 +764,11 @@ class OpenskyAccessibilityService : AccessibilityService() {
                             className = cls
                         )
                         if (prevIdx != null) {
-                            localNodes.remove(raw[prevIdx].id)
+                            val removed = localNodes.remove(raw[prevIdx].id)
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                @Suppress("DEPRECATION")
+                                runCatching { removed?.recycle() }
+                            }
                             raw[prevIdx] = item
                         } else {
                             seenKeyIdx[dedupeKey] = raw.size
@@ -692,7 +793,14 @@ class OpenskyAccessibilityService : AccessibilityService() {
             runCatching { walk(r, 0) }
         }
 
+        val oldNodes = cachedNodes
         cachedNodes = localNodes
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE && oldNodes.isNotEmpty()) {
+            oldNodes.values.forEach { old ->
+                @Suppress("DEPRECATION")
+                runCatching { old.recycle() }
+            }
+        }
         hasFocusedPasswordField = sawFocusedPassword
         hasAccessibilitySensitiveNode = sawA11ySensitive
         if (updateTierSignals) {
@@ -730,27 +838,96 @@ class OpenskyAccessibilityService : AccessibilityService() {
         return dispatch(GestureDescription.Builder().addStroke(stroke).build(), clampedDur)
     }
 
-    suspend fun swipeNormalized(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long = 240L): Boolean {
+    suspend fun swipeNormalized(
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        durationMs: Long = 240L,
+        holdAtEndMs: Long = 0L
+    ): Boolean {
         val (sw, sh) = screenSize()
+        val sx = ActionValidator.toPixel(x1, sw).toFloat()
+        val sy = ActionValidator.toPixel(y1, sh).toFloat()
+        val ex = ActionValidator.toPixel(x2, sw).toFloat()
+        val ey = ActionValidator.toPixel(y2, sh).toFloat()
         val path = Path().apply {
-            moveTo(ActionValidator.toPixel(x1, sw).toFloat(), ActionValidator.toPixel(y1, sh).toFloat())
-            lineTo(ActionValidator.toPixel(x2, sw).toFloat(), ActionValidator.toPixel(y2, sh).toFloat())
+            moveTo(sx, sy)
+            lineTo(ex, ey)
         }
-        val clampedDur = durationMs.coerceIn(80L, 1200L)
-        val stroke = GestureDescription.StrokeDescription(path, 0L, clampedDur)
-        return dispatch(GestureDescription.Builder().addStroke(stroke).build(), clampedDur)
+        val clampedDur = durationMs.coerceIn(80L, 2200L)
+        val clampedHold = holdAtEndMs.coerceIn(0L, 400L)
+        if (clampedHold <= 0L) {
+            val stroke = GestureDescription.StrokeDescription(path, 0L, clampedDur)
+            return dispatch(GestureDescription.Builder().addStroke(stroke).build(), clampedDur)
+        }
+        // Two-stroke hold (API 26+): zero out VelocityTracker release velocity to eliminate list fling inertia
+        val moveStroke = GestureDescription.StrokeDescription(path, 0L, clampedDur, true)
+        if (!dispatch(GestureDescription.Builder().addStroke(moveStroke).build(), clampedDur)) {
+            return false
+        }
+        val holdPath = Path().apply {
+            moveTo(ex, ey)
+            lineTo(ex, ey)
+        }
+        val holdStroke = moveStroke.continueStroke(holdPath, 0L, clampedHold, false)
+        return dispatch(GestureDescription.Builder().addStroke(holdStroke).build(), clampedHold)
     }
 
     suspend fun scrollByDy(dy: Int): Boolean {
-        val delta = (kotlin.math.abs(dy).coerceIn(120, 1200) * 0.42).toInt().coerceIn(140, 440)
-        return if (dy >= 0) {
-            swipeNormalized(500, (500 + delta / 2).coerceAtMost(860), 500, (500 - delta / 2).coerceAtLeast(160), 220L)
-        } else {
-            swipeNormalized(500, (500 - delta / 2).coerceAtLeast(180), 500, (500 + delta / 2).coerceAtMost(860), 220L)
+        val (sw, sh) = screenSize()
+        val roots = orderedInteractiveRoots()
+        val sliderRects = mutableListOf<Rect>()
+        var bestScrollable: AccessibilityNodeInfo? = null
+        var bestArea = 0L
+
+        fun scan(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 20) return
+            if (node.isVisibleToUser) {
+                val cls = node.className?.toString().orEmpty().lowercase()
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (cls.contains("seekbar") || cls.contains("slider") || cls.contains("sliding") || cls.contains("numberpicker") || node.rangeInfo != null) {
+                    if (r.width() > 0 && r.height() > 0) sliderRects.add(r)
+                } else if (node.isScrollable) {
+                    val area = r.width().toLong().coerceAtLeast(0L) * r.height().toLong().coerceAtLeast(0L)
+                    if (area > bestArea) {
+                        bestArea = area
+                        bestScrollable = node
+                    }
+                }
+            }
+            for (i in 0 until minOf(node.childCount, 24)) {
+                scan(node.getChild(i), depth + 1)
+            }
         }
+        roots.take(2).forEach { scan(it, 0) }
+
+        // Channel 1: Native accessibility scroll (immune to brightness/volume SeekBar traps)
+        val nativeAction = if (dy >= 0) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        if (bestScrollable?.performAction(nativeAction) == true) return true
+
+        // Channel 2: Safe-band gesture swipe avoiding SeekBar/Slider bounds
+        val delta = (kotlin.math.abs(dy).coerceIn(120, 1200) * 0.42).toInt().coerceIn(140, 440)
+        var startY = if (dy >= 0) 740 else 300
+        fun hitsSlider(ny: Int): Boolean {
+            val py = ActionValidator.toPixel(ny, sh)
+            val pad = (24 * resources.displayMetrics.density).toInt()
+            val probeXs = intArrayOf(sw / 4, sw / 2, (sw * 3) / 4)
+            return sliderRects.any { r ->
+                py in (r.top - pad)..(r.bottom + pad) && probeXs.any { px -> px in r.left..r.right }
+            }
+        }
+        if (hitsSlider(startY)) {
+            val candidates = if (dy >= 0) listOf(820, 780, 680, 320, 260) else listOf(220, 260, 320, 720, 780)
+            startY = candidates.firstOrNull { !hitsSlider(it) } ?: startY
+        }
+        val endY = if (dy >= 0) (startY - delta).coerceAtLeast(120) else (startY + delta).coerceAtMost(880)
+        return swipeNormalized(500, startY, 500, endY, durationMs = 240L, holdAtEndMs = 120L)
     }
 
-    suspend fun typeText(text: String, submit: Boolean = false): Boolean {
+    suspend fun typeText(text: String, submit: Boolean = false, append: Boolean = false): Boolean {
         val root = rootInActiveWindow
         val focused = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         val roots = buildList {
@@ -770,88 +947,152 @@ class OpenskyAccessibilityService : AccessibilityService() {
             kotlinx.coroutines.delay(90L)
         }
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        val expectedPrefix = text.trim().take(minOf(text.trim().length, 8))
+
+        fun readEffectiveText(): String {
+            val raw = target.text?.toString().orEmpty()
+            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                target.hintText?.toString().orEmpty()
+            } else ""
+            return if (hint.isNotEmpty() && raw == hint) "" else raw
+        }
+
+        val norm = { s: String -> s.trim().replace(whitespaceRegex, " ") }
+        val expectedNorm = norm(text)
+        val beforeText = if (!isPwdField) readEffectiveText() else ""
+        val beforeNorm = norm(beforeText)
+
+        // Idempotency guard: if field already holds the exact text, skip re-injection to avoid duplicate drafts
+        if (!isPwdField && expectedNorm.isNotEmpty() && beforeNorm.equals(expectedNorm, ignoreCase = true)) {
+            if (submit) triggerImeEnter(target)
+            return true
+        }
+
+        val textToSet = if (append && !isPwdField && beforeText.isNotEmpty()) {
+            if (beforeText.endsWith(text)) {
+                if (submit) triggerImeEnter(target)
+                return true
+            }
+            val sep = if (beforeText.endsWith("\n") || text.startsWith("\n")) "" else "\n"
+            beforeText + sep + text
+        } else {
+            text
+        }
+        val targetNorm = norm(textToSet)
+
+        fun matchesTargetText(actual: String): Boolean {
+            val a = norm(actual)
+            if (targetNorm.isEmpty()) return a.isEmpty()
+            if (a.equals(targetNorm, ignoreCase = true)) return true
+            // Guard against silent 2x duplication on fallback paste
+            val maxAllowedLen = (targetNorm.length * 1.15).toInt() + 4
+            if (a.length > maxAllowedLen) return false
+            return if (targetNorm.length <= 24) {
+                a.contains(targetNorm, ignoreCase = true)
+            } else {
+                a.length >= (targetNorm.length * 0.9).toInt() &&
+                    a.contains(targetNorm.take(12), ignoreCase = true) &&
+                    a.contains(targetNorm.takeLast(12), ignoreCase = true)
+            }
+        }
+
         val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, textToSet)
         }
         var ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
 
         // Never verify readback or copy plaintext passwords into system clipboard!
-        if (!isPwdField && ok && expectedPrefix.isNotEmpty()) {
-            kotlinx.coroutines.delay(60L)
-            runCatching { target.refresh() }
-            val actual = target.text?.toString().orEmpty()
-            if (!actual.contains(expectedPrefix, ignoreCase = true)) {
+        if (!isPwdField && ok && targetNorm.isNotEmpty()) {
+            var verified = false
+            for (waitMs in longArrayOf(120L, 180L, 240L)) {
+                kotlinx.coroutines.delay(waitMs)
+                runCatching { target.refresh() }
+                if (matchesTargetText(readEffectiveText())) {
+                    verified = true
+                    break
+                }
+            }
+            if (!verified) {
                 ok = false
             }
         }
 
         if (!ok && !isPwdField) {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            if (cm != null) {
-                val previous = runCatching { cm.primaryClip }.getOrNull()
-                val gen = clipboardGen.incrementAndGet()
-                // Clear existing prefilled text before pasting so we replace instead of appending
-                runCatching {
-                    target.refresh()
-                    val existingLen = target.text?.length ?: 0
-                    if (existingLen > 0) {
+            // Re-check before clipboard paste to prevent doubling when ACTION_SET_TEXT settles late
+            runCatching { target.refresh() }
+            val currentAfterSet = readEffectiveText()
+            if (matchesTargetText(currentAfterSet)) {
+                ok = true
+            } else {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                if (cm != null) {
+                    val previous = runCatching { cm.primaryClip }.getOrNull()
+                    val gen = clipboardGen.incrementAndGet()
+                    var clearedOrSelected = currentAfterSet.isEmpty()
+                    if (!clearedOrSelected) {
                         val selArgs = Bundle().apply {
                             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existingLen)
+                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, currentAfterSet.length)
                         }
-                        target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+                        clearedOrSelected = runCatching {
+                            target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+                        }.getOrDefault(false)
                     }
-                }
-                val clipOk = runCatching {
-                    cm.setPrimaryClip(ClipData.newPlainText("opensky", text))
-                    true
-                }.getOrDefault(false)
-                if (!clipOk) return false
-                kotlinx.coroutines.delay(50L)
-                ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                if (ok && expectedPrefix.isNotEmpty()) {
-                    kotlinx.coroutines.delay(120L)
-                    runCatching { target.refresh() }
-                    val actualAfterPaste = target.text?.toString().orEmpty()
-                    if (!actualAfterPaste.contains(expectedPrefix, ignoreCase = true)) {
-                        ok = false
+                    // If replacing non-empty text and select-all was rejected, abort paste instead of duplicating
+                    if (!append && !clearedOrSelected) {
+                        return false
                     }
-                }
-                mainHandler.postDelayed({
-                    if (clipboardGen.get() == gen) {
-                        runCatching {
-                            val current = cm.primaryClip
-                            val isStillOurs = current?.description?.label?.toString() == "opensky" &&
-                                current.itemCount > 0 &&
-                                current.getItemAt(0)?.text?.toString() == text
-                            if (isStillOurs) {
-                                if (previous != null) {
-                                    cm.setPrimaryClip(previous)
-                                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                                    cm.clearPrimaryClip()
-                                } else {
-                                    cm.setPrimaryClip(ClipData.newPlainText("opensky", ""))
+                    val clipOk = runCatching {
+                        cm.setPrimaryClip(ClipData.newPlainText("opensky", textToSet))
+                        true
+                    }.getOrDefault(false)
+                    if (!clipOk) return false
+                    kotlinx.coroutines.delay(50L)
+                    ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                    if (ok && targetNorm.isNotEmpty()) {
+                        kotlinx.coroutines.delay(140L)
+                        runCatching { target.refresh() }
+                        if (!matchesTargetText(readEffectiveText())) {
+                            ok = false
+                        }
+                    }
+                    mainHandler.postDelayed({
+                        if (clipboardGen.get() == gen) {
+                            runCatching {
+                                val current = cm.primaryClip
+                                val isStillOurs = current?.description?.label?.toString() == "opensky" &&
+                                    current.itemCount > 0 &&
+                                    current.getItemAt(0)?.text?.toString() == textToSet
+                                if (isStillOurs) {
+                                    if (previous != null) {
+                                        cm.setPrimaryClip(previous)
+                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                        cm.clearPrimaryClip()
+                                    } else {
+                                        cm.setPrimaryClip(ClipData.newPlainText("opensky", ""))
+                                    }
                                 }
                             }
                         }
-                    }
-                }, 550L)
-            }
-        }
-
-        if (ok && submit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching {
-                target.refresh()
-                val supportsImeEnter = target.actionList?.any {
-                    it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
-                } == true
-                if (supportsImeEnter) {
-                    target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                    }, 550L)
                 }
             }
         }
+
+        if (ok && submit) {
+            triggerImeEnter(target)
+        }
         return ok
+    }
+
+    private fun triggerImeEnter(target: AccessibilityNodeInfo): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        return runCatching {
+            target.refresh()
+            val supportsImeEnter = target.actionList?.any {
+                it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+            } == true
+            supportsImeEnter && target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        }.getOrDefault(false)
     }
 
     private fun selectBestEditable(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
@@ -883,7 +1124,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
         return best
     }
 
-    private fun findFirstEditable(node: AccessibilityNodeInfo?, depth: Int = 0): AccessibilityNodeInfo? =
+    private fun findFirstEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? =
         if (node != null) selectBestEditable(listOf(node)) else null
 
     private fun audioManager(): AudioManager? =
@@ -1188,38 +1429,79 @@ class OpenskyAccessibilityService : AccessibilityService() {
     private fun buildAppSearchTerms(clean: String): List<String> {
         val compact = clean.replace(" ", "")
         val aliases = when (compact) {
-            "小米笔记", "笔记", "便签", "minotes", "xiaominotes", "notes" ->
-                listOf("小米笔记", "笔记", "便签", "notes", "com.miui.notes")
+            "备忘录", "小米笔记", "笔记", "便签", "记事本", "三星笔记", "minotes", "xiaominotes", "notes", "memo", "keep" ->
+                listOf("备忘录", "小米笔记", "笔记", "便签", "记事本", "notes", "memo", "keep", "com.miui.notes", "com.samsung.android.app.notes", "com.google.android.keep")
+            "计算器", "calculator", "calc" ->
+                listOf("计算器", "calculator", "com.miui.calculator", "com.android.calculator2", "com.google.android.calculator", "com.sec.android.app.popupcalculator")
+            "设置", "系统设置", "settings" ->
+                listOf("设置", "系统设置", "settings", "com.android.settings")
+            "微信", "wechat", "weixin" ->
+                listOf("微信", "wechat", "com.tencent.mm")
+            "浏览器", "browser", "自带浏览器" ->
+                listOf("浏览器", "browser", "chrome", "edge", "com.android.browser", "com.miui.browser", "com.android.chrome")
             "edge", "edge浏览器", "微软浏览器", "microsoftedge", "msedge" ->
                 listOf("edge", "microsoft edge", "emmx", "com.microsoft.emmx")
+            "时钟", "闹钟", "clock", "alarm" ->
+                listOf("时钟", "闹钟", "clock", "com.android.deskclock", "com.google.android.deskclock", "com.sec.android.app.clockpackage")
+            "短信", "信息", "messages", "sms" ->
+                listOf("短信", "信息", "messages", "com.android.mms", "com.google.android.apps.messaging", "com.samsung.android.messaging")
+            "相册", "图库", "photos", "gallery" ->
+                listOf("相册", "图库", "photos", "gallery", "com.miui.gallery", "com.android.gallery3d", "com.google.android.apps.photos", "com.sec.android.gallery3d")
             else -> emptyList()
         }
         return (listOf(clean, compact) + aliases).distinct()
     }
 
-    fun openAppByName(query: String): Boolean = runCatching {
+    fun resolveAppPackage(query: String): String? {
         val clean = query.trim().removePrefix("打开").trim().lowercase()
-        if (clean.isEmpty()) return@runCatching false
-        val pm = packageManager
-
-        // Dynamic PackageManager launcher-label index (zero per-app hardcoding)
+        if (clean.isEmpty()) return null
         val terms = buildAppSearchTerms(clean)
-        val entries = getCachedInstalledApps()
-
         var bestPkg: String? = null
         var bestScore = -1
-        for ((label, pkg) in entries) {
+        for ((label, pkg) in getCachedInstalledApps()) {
             val score = scoreAppMatch(label, pkg, terms)
             if (score > bestScore) {
                 bestScore = score
                 bestPkg = pkg
             }
         }
+        return if (bestPkg != null && bestScore >= 40) bestPkg else null
+    }
 
-        if (bestPkg != null && bestScore >= 40) {
+    suspend fun waitForPackageForeground(
+        targetPkg: String? = null,
+        beforePkg: String = "",
+        timeoutMs: Long = 2_400L
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val cur = currentPackageName()
+            if (cur.isNotBlank() && cur != packageName) {
+                if (targetPkg != null && cur == targetPkg) return true
+                if (targetPkg == null && cur != beforePkg) return true
+            }
+            kotlinx.coroutines.delay(120L)
+        }
+        val finalPkg = currentPackageName()
+        return if (targetPkg != null) finalPkg == targetPkg else (finalPkg.isNotBlank() && finalPkg != beforePkg)
+    }
+
+    fun openAppByName(query: String): Boolean = runCatching {
+        val clean = query.trim().removePrefix("打开").trim().lowercase()
+        val compact = clean.replace(" ", "")
+        if (compact.isEmpty()) return@runCatching false
+        val pm = packageManager
+
+        val bestPkg = resolveAppPackage(clean)
+        if (bestPkg != null) {
             val launch = pm.getLaunchIntentForPackage(bestPkg) ?: run {
                 val queryIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(bestPkg)
-                val ri = pm.queryIntentActivities(queryIntent, 0).firstOrNull()
+                val ri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.queryIntentActivities(queryIntent, PackageManager.ResolveInfoFlags.of(0)).firstOrNull()
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.queryIntentActivities(queryIntent, 0).firstOrNull()
+                }
                 ri?.activityInfo?.let {
                     Intent(Intent.ACTION_MAIN)
                         .addCategory(Intent.CATEGORY_LAUNCHER)
@@ -1231,16 +1513,17 @@ class OpenskyAccessibilityService : AccessibilityService() {
             return@runCatching true
         }
 
-        // Standard AOSP public system Intent fallback (locale-independent, zero 3rd-party hardcoding)
-        val systemIntent: Intent? = when (clean) {
+        // Standard AOSP public system Intent fallback (locale-independent, matched on compact)
+        val systemIntent: Intent? = when (compact) {
             "设置", "系统设置", "settings" -> Intent(android.provider.Settings.ACTION_SETTINGS)
             "wifi", "wi-fi", "无线网络", "无线网" -> Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
             "蓝牙", "bluetooth" -> Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
             "电池", "battery" -> Intent(Intent.ACTION_POWER_USAGE_SUMMARY)
             "电话", "拨号", "phone" -> Intent(Intent.ACTION_DIAL)
-            "短信", "信息", "messages" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING)
-            "浏览器", "browser" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)
+            "短信", "信息", "messages", "sms" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING)
+            "浏览器", "browser", "自带浏览器" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)
             "日历", "calendar" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALENDAR)
+            "计算器", "calculator", "calc" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALCULATOR)
             "闹钟", "时钟", "clock", "alarm" -> Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
             "相机", "拍照", "camera" -> Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
             "相册", "图库", "photos", "gallery" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_GALLERY)
@@ -1263,7 +1546,8 @@ class OpenskyAccessibilityService : AccessibilityService() {
         hideOverlayForDisplayFallback: (suspend () -> Unit)? = null,
         restoreOverlayAfterFallback: (() -> Unit)? = null,
         allowDisplayFallback: Boolean = true,
-        skipEncodeIfHashMatches: Long? = null
+        skipEncodeIfHashMatches: Long? = null,
+        skipWindowCapture: Boolean = false
     ): app.opensky.android.ScreenshotResult? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             app.opensky.android.agent.AgentTelemetryBus.recordCaptureChannel(CaptureChannel.TREE_ONLY_API26_29.name)
@@ -1280,12 +1564,12 @@ class OpenskyAccessibilityService : AccessibilityService() {
         if (sinceLast in 0L until minIntervalMs) {
             kotlinx.coroutines.delay(minIntervalMs - sinceLast)
         }
-        val targetWindowId = resolveZeroFlickerTargetWindowId()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && targetWindowId != null) {
-            var winShot = captureViaWindowApi34(targetWindowId, cropRegion, somControls, profile)
+        val targetWindowId = if (skipWindowCapture) null else resolveZeroFlickerTargetWindowId()
+        if (!skipWindowCapture && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && targetWindowId != null) {
+            var winShot = captureViaWindowApi34(targetWindowId, cropRegion, somControls, profile, skipEncodeIfHashMatches)
             if (winShot == null && lastWindowShotErrorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
                 kotlinx.coroutines.delay(450L)
-                winShot = captureViaWindowApi34(targetWindowId, cropRegion, somControls, profile)
+                winShot = captureViaWindowApi34(targetWindowId, cropRegion, somControls, profile, skipEncodeIfHashMatches)
             }
             if (winShot != null) {
                 app.opensky.android.agent.AgentTelemetryBus.recordCaptureChannel(CaptureChannel.WINDOW_API34_ZERO_FLICKER.name)
@@ -1373,7 +1657,11 @@ class OpenskyAccessibilityService : AccessibilityService() {
                                 sourceBmp = null
                             }
                             val (hash, isBlack) = computeFrameHashAndBlackCheck(scaled)
-                            val useSom = wantSom && !isBlack
+                            val hashUnchanged = !isBlack &&
+                                skipEncodeIfHashMatches != null &&
+                                skipEncodeIfHashMatches != 0L &&
+                                app.opensky.core.FrameDiffGate.hammingDistance(hash, skipEncodeIfHashMatches) <= 2
+                            val useSom = wantSom && !isBlack && !hashUnchanged
                             val quality = when {
                                 cropRegion != null -> maxOf(78, profile.jpegQuality)
                                 useSom -> profile.jpegQuality
@@ -1387,9 +1675,13 @@ class OpenskyAccessibilityService : AccessibilityService() {
                             }
                             val outW = finalBmp.width
                             val outH = finalBmp.height
-                            val baos = ByteArrayOutputStream()
-                            finalBmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-                            val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                            val b64 = if (isBlack || hashUnchanged) {
+                                ""
+                            } else {
+                                val baos = ByteArrayOutputStream(32 * 1024)
+                                finalBmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                                Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                            }
                             if (cont.isActive) {
                                 cont.resume(
                                     app.opensky.android.ScreenshotResult(
@@ -1397,7 +1689,8 @@ class OpenskyAccessibilityService : AccessibilityService() {
                                         frameHash = hash,
                                         width = outW,
                                         height = outH,
-                                        isLikelySecureBlack = isBlack
+                                        isLikelySecureBlack = isBlack,
+                                        skippedUnchanged = hashUnchanged
                                     )
                                 )
                             }
@@ -1480,6 +1773,16 @@ class OpenskyAccessibilityService : AccessibilityService() {
                             soft = hw.copy(Bitmap.Config.ARGB_8888, false)
                             hw.recycle(); hw = null
                             closeBufferOnce()
+                            val (fullW, fullH) = screenSize()
+                            if (kotlin.math.abs(soft.width - fullW) > 2 || kotlin.math.abs(soft.height - fullH) > 2) {
+                                app.opensky.android.agent.SoraLog.info(
+                                    "WIN_CAPTURE_INSET",
+                                    "win=${soft.width}x${soft.height} display=${fullW}x${fullH} -> fallback full display"
+                                )
+                                soft.recycle(); soft = null
+                                if (cont.isActive) cont.resume(null)
+                                return
+                            }
                             sourceBmp = if (cropRegion != null) {
                                 val cx = ActionValidator.toPixel(cropRegion.x, soft.width).coerceIn(0, (soft.width - 2).coerceAtLeast(0))
                                 val cy = ActionValidator.toPixel(cropRegion.y, soft.height).coerceIn(0, (soft.height - 2).coerceAtLeast(0))
@@ -1499,6 +1802,14 @@ class OpenskyAccessibilityService : AccessibilityService() {
                                 else -> (profile.jpegQuality - 5).coerceAtLeast(58)
                             }
                             scaled = scaleDownIfNeeded(sourceBmp!!, targetMaxEdge)
+                            if (sourceBmp !== soft) {
+                                runCatching { soft?.recycle() }
+                                soft = null
+                            } else if (scaled !== soft) {
+                                runCatching { soft?.recycle() }
+                                soft = null
+                                sourceBmp = null
+                            }
                             val (hash, isBlack) = computeFrameHashAndBlackCheck(scaled)
                             val hashUnchanged = !isBlack &&
                                 skipEncodeIfHashMatches != null &&
@@ -1511,7 +1822,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
                                     annotated = SoMRenderer.annotateCopy(scaled, somControls)
                                     annotated ?: scaled
                                 } else scaled
-                                val baos = ByteArrayOutputStream()
+                                val baos = ByteArrayOutputStream(32 * 1024)
                                 encodedBmp.compress(Bitmap.CompressFormat.JPEG, targetQuality, baos)
                                 Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                             }
@@ -1533,11 +1844,11 @@ class OpenskyAccessibilityService : AccessibilityService() {
                         } finally {
                             lastScreenshotAtMs = System.currentTimeMillis()
                             closeBufferOnce()
-                            if (annotated != null && annotated !== scaled) annotated.recycle()
-                            if (scaled != null && scaled !== sourceBmp) scaled.recycle()
-                            if (sourceBmp != null && sourceBmp !== soft) sourceBmp.recycle()
-                            soft?.recycle()
-                            hw?.recycle()
+                            if (annotated != null && annotated !== scaled) runCatching { annotated.recycle() }
+                            if (scaled != null && scaled !== sourceBmp) runCatching { scaled.recycle() }
+                            if (sourceBmp != null && sourceBmp !== soft) runCatching { sourceBmp.recycle() }
+                            runCatching { soft?.recycle() }
+                            runCatching { hw?.recycle() }
                         }
                     }
 
@@ -1583,12 +1894,18 @@ class OpenskyAccessibilityService : AccessibilityService() {
                                 if (cont.isActive) cont.resume(0L)
                             } finally {
                                 runCatching { res.hardwareBuffer.close() }
-                                soft?.recycle()
-                                hw?.recycle()
+                                runCatching { soft?.recycle() }
+                                runCatching { hw?.recycle() }
                             }
                         }
 
                         override fun onFailure(errorCode: Int) {
+                            if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) {
+                                humanPriorityArbiter.onSecurityBarrierDetected(
+                                    "ERROR_TAKE_SCREENSHOT_SECURE_WINDOW",
+                                    System.currentTimeMillis()
+                                )
+                            }
                             if (cont.isActive) cont.resume(0L)
                         }
                     }
@@ -1606,22 +1923,30 @@ class OpenskyAccessibilityService : AccessibilityService() {
 
     private fun computeFrameHashAndBlackCheck(bmp: Bitmap): Pair<Long, Boolean> {
         val small = Bitmap.createScaledBitmap(bmp, 9, 8, true)
-        var hash = 0L
-        var nonBlack = 0
-        var bit = 0
-        for (y in 0 until 8) {
-            for (x in 0 until 8) {
-                val p1 = small.getPixel(x, y)
-                val p2 = small.getPixel(x + 1, y)
-                val g1 = ((p1 shr 16 and 0xff) * 3 + (p1 shr 8 and 0xff) * 6 + (p1 and 0xff)) / 10
-                val g2 = ((p2 shr 16 and 0xff) * 3 + (p2 shr 8 and 0xff) * 6 + (p2 and 0xff)) / 10
-                if (g1 > 8) nonBlack++
-                if (g1 > g2) hash = hash or (1L shl bit)
-                bit++
+        return try {
+            var hash = 0L
+            var nonBlack = 0
+            var minG = 255
+            var maxG = 0
+            var bit = 0
+            for (y in 0 until 8) {
+                for (x in 0 until 8) {
+                    val p1 = small.getPixel(x, y)
+                    val p2 = small.getPixel(x + 1, y)
+                    val g1 = ((p1 shr 16 and 0xff) * 3 + (p1 shr 8 and 0xff) * 6 + (p1 and 0xff)) / 10
+                    val g2 = ((p2 shr 16 and 0xff) * 3 + (p2 shr 8 and 0xff) * 6 + (p2 and 0xff)) / 10
+                    if (g1 > 10) nonBlack++
+                    if (g1 < minG) minG = g1
+                    if (g1 > maxG) maxG = g1
+                    if (g1 > g2) hash = hash or (1L shl bit)
+                    bit++
+                }
             }
+            val lowEntropyUniform = (nonBlack <= 2) || (maxG - minG <= 3)
+            hash to lowEntropyUniform
+        } finally {
+            if (small !== bmp) runCatching { small.recycle() }
         }
-        if (small !== bmp) small.recycle()
-        return hash to (nonBlack == 0)
     }
 
     private suspend fun dispatch(gesture: GestureDescription, durationMs: Long = 300L): Boolean =

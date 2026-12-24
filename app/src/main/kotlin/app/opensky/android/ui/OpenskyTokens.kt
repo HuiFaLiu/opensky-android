@@ -76,7 +76,7 @@ val SoraLightPalette = SoraPalette(
     fill = Color(0x0F000000),
     textPrimary = Color(0xFF10131A),
     textSecondary = Color(0xFF525866),
-    textHint = Color(0xFF838996),
+    textHint = Color(0xFF5F6673),
     ctaBg = Color(0xFF141824),
     ctaTop = Color(0xFF22283A),
     ctaBottom = Color(0xFF10131C),
@@ -84,9 +84,9 @@ val SoraLightPalette = SoraPalette(
     disabledBg = Color(0xFFE0E4EC),
     switchUncheckedThumb = Color(0xFFFFFFFF),
     switchUncheckedTrack = Color(0xFFD6DBE6),
-    accent = Color(0xFF007AFF),
-    ok = Color(0xFF248A3D),
-    warn = Color(0xFFC99000),
+    accent = Color(0xFF0062CC),
+    ok = Color(0xFF1E7634),
+    warn = Color(0xFF8F6200),
     stop = Color(0xFFD70015)
 )
 
@@ -112,12 +112,12 @@ val SoraDarkPalette = SoraPalette(
     fill = Color(0x1AFFFFFF),
     textPrimary = Color(0xFFF5F7FB),
     textSecondary = Color(0xFFA0A7B8),
-    textHint = Color(0xFF697082),
+    textHint = Color(0xFF8E96A8),
     ctaBg = Color(0xFFF2F5FA),
     ctaTop = Color(0xFFFFFFFF),
     ctaBottom = Color(0xFFDCE3F0),
     ctaInk = Color(0xFF0D111A),
-    disabledBg = Color(0x80202634),
+    disabledBg = Color(0xCC283042),
     switchUncheckedThumb = Color(0xFFA0A7B8),
     switchUncheckedTrack = Color(0xFF2B3244),
     accent = Color(0xFF0A84FF),
@@ -263,24 +263,24 @@ object OpenskyTokens {
         sheetBgTop = 0xF0202636.toInt(),
         sheetBgBottom = 0xF5111521.toInt(),
         sheetStroke = 0x36FFFFFF,
-        inputWellBg = 0xCC191F2E.toInt(),
+        inputWellBg = 0xE6191F2E.toInt(),
         inputWellStroke = 0x2CFFFFFF,
-        chipBg = 0x22FFFFFF,
+        chipBg = 0x1AFFFFFF,
         chipStroke = 0x2EFFFFFF,
         iconPillBg = 0x24FFFFFF,
         textPrimary = 0xFFF5F7FB.toInt(),
-        textSecondary = 0xFFA0A7B8.toInt(),
-        textHint = 0xFF6E768A.toInt(),
+        textSecondary = 0xFFB8C0D0.toInt(),
+        textHint = 0xFFA0A7B8.toInt(),
         tentativeText = 0xFFA0A7B8.toInt(),
-        accent = 0xFF0A84FF.toInt(),
-        accentSoftBg = 0x2B0A84FF,
+        accent = 0xFF4DA3FF.toInt(),
+        accentSoftBg = 0x264DA3FF,
         ok = 0xFF30D158.toInt(),
         okSoftBg = 0x2830D158,
         warn = 0xFFFFD60A.toInt(),
         warnSoftBg = 0x28FFD60A,
-        stop = 0xFFFF453A.toInt(),
-        stopSoftBg = 0x2DFF453A,
-        onAccent = 0xFFFFFFFF.toInt()
+        stop = 0xFFFF6961.toInt(),
+        stopSoftBg = 0x26FF6961,
+        onAccent = 0xFF0A0E17.toInt()
     )
 
     val OVERLAY_LIGHT = OverlayPalette(
@@ -306,21 +306,24 @@ object OpenskyTokens {
         iconPillBg = 0x14000000,
         textPrimary = 0xFF10131A.toInt(),
         textSecondary = 0xFF525866.toInt(),
-        textHint = 0xFF838996.toInt(),
+        textHint = 0xFF5F6673.toInt(),
         tentativeText = 0xFF525866.toInt(),
-        accent = 0xFF007AFF.toInt(),
-        accentSoftBg = 0x1C007AFF,
-        ok = 0xFF248A3D.toInt(),
-        okSoftBg = 0x1C248A3D,
-        warn = 0xFFC99000.toInt(),
-        warnSoftBg = 0x20C99000,
-        stop = 0xFFD70015.toInt(),
-        stopSoftBg = 0x1CD70015,
+        accent = 0xFF0062CC.toInt(),
+        accentSoftBg = 0x1C0062CC,
+        ok = 0xFF1E7634.toInt(),
+        okSoftBg = 0x1C1E7634,
+        warn = 0xFF8F6200.toInt(),
+        warnSoftBg = 0x208F6200,
+        stop = 0xFFC40014.toInt(),
+        stopSoftBg = 0x1CC40014,
         onAccent = 0xFFFFFFFF.toInt()
     )
 
-    fun resolveOverlayPalette(context: Context): OverlayPalette {
-        val nightMask = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+    fun resolveOverlayPalette(
+        context: Context,
+        config: Configuration = context.resources.configuration
+    ): OverlayPalette {
+        val nightMask = config.uiMode and Configuration.UI_MODE_NIGHT_MASK
         return if (nightMask == Configuration.UI_MODE_NIGHT_NO) OVERLAY_LIGHT else OVERLAY_DARK
     }
 }

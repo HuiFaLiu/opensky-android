@@ -50,7 +50,7 @@ sealed interface RoutedVoiceOutcome {
 object VoiceFocusRouter {
 
     private val cancelCues = setOf(
-        "取消", "别买", "别发", "别点", "不要", "不要了", "算了", "停", "停下", "停止",
+        "取消", "别买", "别发", "别点", "别动", "换一个", "不要", "不要了", "算了", "停", "停下", "停止",
         "cancel", "stop", "no", "abort", "reject"
     )
 

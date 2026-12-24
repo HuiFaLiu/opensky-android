@@ -1,20 +1,121 @@
 package app.opensky.core
 
+data class CapturedFact(
+    val key: String,
+    val value: String,
+    val sourcePkg: String = "",
+    val turn: Int = 0
+)
+
 /**
- * Compact cross-app working memory & progress tracker (v2.6.0 structured upsert edition).
+ * Compact cross-app working memory & progress tracker (v3.12.0 active-capture edition).
  * - Supports key=value in-place upsert so updated metrics overwrite stale values without bloating slots.
- * - Protects critical user clarification slots (`user_reply=`) from FIFO eviction in long-horizon tasks.
+ * - Protects critical slots (`user_reply=`, `calc=`, `result=`, `copied=`, `answer=`, `user_pref=`) from FIFO eviction.
+ * - Tracks `visitedPackages` and structured `capturedFacts` automatically across app transitions so
+ *   CompletionGuard and the VLM never lose cross-app context (e.g. Calculator -> Notes).
  */
-class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int = 6) {
+class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int = 8) {
     private val notes = mutableListOf<String>()
     private val ledger = mutableListOf<String>()
+    private val visitedPackages = LinkedHashSet<String>()
+    private val capturedFacts = LinkedHashMap<String, CapturedFact>()
     var currentPlanStatus: String = ""
         private set
 
     fun reset() {
         notes.clear()
         ledger.clear()
+        visitedPackages.clear()
+        capturedFacts.clear()
         currentPlanStatus = ""
+    }
+
+    fun recordVisitedPackage(pkg: String?) {
+        val clean = pkg?.trim().orEmpty()
+        if (clean.isNotEmpty()) {
+            visitedPackages.add(clean)
+        }
+    }
+
+    fun visitedPackages(): Set<String> = visitedPackages.toSet()
+
+    fun captureFact(key: String, value: String, sourcePkg: String = "", turn: Int = 0) {
+        val k = key.trim().take(32)
+        val v = value.trim().take(120)
+        if (k.isEmpty() || v.isEmpty()) return
+        capturedFacts.remove(k)
+        capturedFacts[k] = CapturedFact(key = k, value = v, sourcePkg = sourcePkg, turn = turn)
+        while (capturedFacts.size > maxNotes) {
+            val oldest = capturedFacts.keys.firstOrNull { !isProtectedFactKey(it) }
+                ?: capturedFacts.keys.firstOrNull()
+                ?: break
+            capturedFacts.remove(oldest)
+        }
+        addNote("$k=$v")
+    }
+
+    fun capturedFacts(): Map<String, CapturedFact> = capturedFacts.toMap()
+
+    /**
+     * Automatically extracts and protects numeric calculation output when the agent is in a calculator app.
+     */
+    fun autoCaptureCalculatorResult(visibleText: String, pkg: String, turn: Int): String? {
+        val lowerPkg = pkg.lowercase()
+        if (!lowerPkg.contains("calc")) return null
+        val clean = visibleText.trim()
+        if (clean.isEmpty()) return null
+        // Prefer an explicit "= 4,608" result, otherwise the last standalone multi-digit number in display text
+        val eqMatch = CALC_EQUALS_REGEX.findAll(clean).lastOrNull()?.groupValues?.getOrNull(1)?.trim()
+        val candidate = eqMatch ?: CALC_NUMBER_REGEX.findAll(clean).lastOrNull()?.value?.trim()
+        if (candidate.isNullOrBlank()) return null
+        captureFact("calc", candidate, sourcePkg = pkg, turn = turn)
+        return candidate
+    }
+
+    /**
+     * Automatically snapshots a concise snippet when leaving a non-launcher source app so cross-app tasks
+     * retain extracted facts even if the model forgot to emit an explicit `note` field.
+     */
+    fun autoCapturePackageTransition(fromPkg: String, visibleText: String, turn: Int) {
+        val cleanPkg = fromPkg.trim()
+        if (cleanPkg.isEmpty()) return
+        val lower = cleanPkg.lowercase()
+        if (lower.contains("launcher") || lower.contains("miui.home") || lower.contains("systemui")) return
+        if (lower.contains("calc")) {
+            autoCaptureCalculatorResult(visibleText, cleanPkg, turn)
+            return
+        }
+        val normalized = visibleText.trim().replace(Regex("\\s+"), " ")
+        if (normalized.length < 4) return
+        val extractedTokens = STRUCTURED_FACT_REGEX.findAll(normalized)
+            .map { it.value.trim() }
+            .distinct()
+            .take(5)
+            .toList()
+        val compact = when {
+            normalized.length <= 96 -> normalized
+            extractedTokens.isNotEmpty() -> extractedTokens.joinToString(", ").take(120)
+            else -> normalized.take(96)
+        }
+        val pkgParts = cleanPkg.split('.').filter { it.isNotBlank() }
+        val genericTail = setOf("app", "android", "mobile", "client", "main", "lite", "hd", "pro")
+        val rawShort = when {
+            pkgParts.size >= 2 && pkgParts.last().lowercase() in genericTail ->
+                "${pkgParts[pkgParts.size - 2]}_${pkgParts.last()}"
+            pkgParts.isNotEmpty() -> pkgParts.last()
+            else -> cleanPkg
+        }
+        val shortPkg = rawShort.replace(Regex("[^A-Za-z0-9_]"), "").take(22)
+        if (shortPkg.isEmpty()) return
+        val key = "from_$shortPkg"
+        capturedFacts.remove(key)
+        capturedFacts[key] = CapturedFact(key = key, value = compact, sourcePkg = cleanPkg, turn = turn)
+        while (capturedFacts.size > maxNotes) {
+            val evictKey = capturedFacts.keys.firstOrNull { !isProtectedFactKey(it) }
+                ?: capturedFacts.keys.firstOrNull()
+                ?: break
+            capturedFacts.remove(evictKey)
+        }
     }
 
     fun addNote(note: String?) {
@@ -54,7 +155,12 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
         note.startsWith("user_pref=", ignoreCase = true)
 
     private fun isProtectedNote(note: String): Boolean =
-        note.startsWith("user_reply=", ignoreCase = true) || isProtectedPref(note)
+        note.startsWith("user_reply=", ignoreCase = true) ||
+            note.startsWith("result=", ignoreCase = true) ||
+            note.startsWith("calc=", ignoreCase = true) ||
+            note.startsWith("copied=", ignoreCase = true) ||
+            note.startsWith("answer=", ignoreCase = true) ||
+            isProtectedPref(note)
 
     fun updatePlanStatus(status: String?) {
         val clean = status?.trim().orEmpty()
@@ -64,6 +170,7 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
     }
 
     fun recordTurn(turn: Int, summary: String, foregroundPkg: String = "") {
+        recordVisitedPackage(foregroundPkg)
         val pkgTag = foregroundPkg.substringAfterLast('.').take(12).takeIf { it.isNotBlank() }?.let { "[$it]" } ?: ""
         ledger.add("T$turn$pkgTag:${summary.take(96)}")
         while (ledger.size > maxLedgerSize) ledger.removeAt(0)
@@ -77,10 +184,23 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
         if (currentPlanStatus.isNotBlank()) {
             sb.append("Plan: ").append(currentPlanStatus).append("\n")
         }
+        if (visitedPackages.isNotEmpty()) {
+            val pkgs = visitedPackages.map { it.substringAfterLast('.').ifBlank { it } }.distinct().takeLast(6)
+            sb.append("Visited: ").append(pkgs.joinToString("->")).append("\n")
+        }
         if (notes.isNotEmpty()) {
             sb.append("Mem:\n")
             notes.forEachIndexed { i, n ->
                 sb.append("M${i + 1}:").append(n).append("\n")
+            }
+        }
+        val extraFacts = capturedFacts.values.filter { f ->
+            notes.none { it.startsWith("${f.key}=", ignoreCase = true) }
+        }
+        if (extraFacts.isNotEmpty()) {
+            sb.append("Facts:\n")
+            extraFacts.takeLast(maxNotes).forEach { f ->
+                sb.append("-").append(f.key).append("=").append(f.value).append("\n")
             }
         }
         if (ledger.isNotEmpty()) {
@@ -93,6 +213,17 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
     }
 
     companion object {
-        private val KV_REGEX = Regex("""^([A-Za-z0-9_\u4e00-\u9fa5]{1,24})\s*=\s*(.+)$""")
+        private val KV_REGEX = Regex("""^([A-Za-z0-9_.\-\u4e00-\u9fa5]{1,32})\s*=\s*(.+)$""")
+        private val CALC_EQUALS_REGEX = Regex("""=\s*(-?\d[\d,]*(?:\.\d+)?)""")
+        private val CALC_NUMBER_REGEX = Regex("""-?\d[\d,]*(?:\.\d+)?""")
+        private val STRUCTURED_FACT_REGEX = Regex(
+            """(?:[¥￥$]\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:元|TB|GB|MB|Hz|GHz|mAh|%|℃|°C|W)|(?:Android|HyperOS|MIUI|OS)\s*\d+(?:\.\d+)*)""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private fun isProtectedFactKey(k: String): Boolean {
+            val lower = k.lowercase()
+            return lower == "calc" || lower == "copied" || lower == "result" || lower == "answer" || lower.startsWith("from_")
+        }
     }
 }

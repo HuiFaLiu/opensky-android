@@ -119,6 +119,26 @@ object CutoutDetector {
         }
 
         if (topRect.isEmpty) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val leftRect = cutout.boundingRectLeft
+                val rightRect = cutout.boundingRectRight
+                val sideRect = when {
+                    !leftRect.isEmpty -> leftRect
+                    !rightRect.isEmpty -> rightRect
+                    else -> Rect()
+                }
+                if (!sideRect.isEmpty) {
+                    val sidePos = if (!leftRect.isEmpty) CutoutPosition.LEFT else CutoutPosition.RIGHT
+                    return CutoutInfo(
+                        rect = Rect(sideRect),
+                        position = sidePos,
+                        safeInsetTop = safeTop,
+                        screenWidth = screenW,
+                        screenHeight = screenH,
+                        isEstimated = false
+                    )
+                }
+            }
             return CutoutInfo(
                 rect = Rect(),
                 position = CutoutPosition.NONE,
@@ -243,6 +263,63 @@ object CutoutDetector {
         val cutoutBottom = if (!info.rect.isEmpty) info.rect.bottom else 0
         val density = overlayContext.resources.displayMetrics.density
         return maxOf(info.safeInsetTop, cutoutBottom, statusBarH) + (gapDp * density).toInt()
+    }
+
+    /**
+     * Centers the Dynamic Island pill vertically over the physical camera punch-hole inside the status bar band
+     * (matching HyperOS Super Island / Apple Dynamic Island) so it NEVER drops down onto host app top tab bars.
+     * Returns (offsetXFromScreenCenter, topY).
+     */
+    internal fun computeIslandCenterOffset(
+        hasCutoutRect: Boolean,
+        cutoutCenterX: Int,
+        cutoutCenterY: Int,
+        position: CutoutPosition,
+        safeInsetTop: Int,
+        screenWidth: Int,
+        screenHeight: Int,
+        islandHeightPx: Int,
+        statusBarHeightPx: Int
+    ): Pair<Int, Int> {
+        val screenW = screenWidth.coerceAtLeast(1)
+        val isLandscape = screenWidth > screenHeight
+        val isSideCutoutInLandscape = isLandscape &&
+            (position == CutoutPosition.LEFT || position == CutoutPosition.RIGHT) &&
+            hasCutoutRect &&
+            cutoutCenterY > statusBarHeightPx * 2
+        if (hasCutoutRect && position != CutoutPosition.NONE && !isSideCutoutInLandscape) {
+            val offsetX = cutoutCenterX - (screenW / 2)
+            val topY = (cutoutCenterY - islandHeightPx / 2).coerceAtLeast(0)
+            return offsetX to topY
+        }
+        val statusH = maxOf(safeInsetTop, statusBarHeightPx)
+        val centeredY = ((statusH - islandHeightPx) / 2).coerceAtLeast(0)
+        return 0 to centeredY
+    }
+
+    internal fun computeIslandCenterOffset(
+        info: CutoutInfo,
+        islandHeightPx: Int,
+        statusBarHeightPx: Int
+    ): Pair<Int, Int> = computeIslandCenterOffset(
+        hasCutoutRect = !info.rect.isEmpty,
+        cutoutCenterX = info.rect.centerX(),
+        cutoutCenterY = info.rect.centerY(),
+        position = info.position,
+        safeInsetTop = info.safeInsetTop,
+        screenWidth = info.screenWidth,
+        screenHeight = info.screenHeight,
+        islandHeightPx = islandHeightPx,
+        statusBarHeightPx = statusBarHeightPx
+    )
+
+    fun islandCenteredOverCutout(
+        overlayContext: Context,
+        islandHeightPx: Int,
+        attachedView: View? = null
+    ): Pair<Int, Int> {
+        val info = detect(overlayContext, attachedView)
+        return computeIslandCenterOffset(info, islandHeightPx, getStatusBarHeight(overlayContext))
     }
 
     fun getStatusBarHeight(context: Context): Int {

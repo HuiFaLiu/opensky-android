@@ -31,11 +31,18 @@ object WakeWordMatcher {
             val aLow = alias.lowercase()
             val idx = lower.indexOf(aLow)
             // Accept wake word at start or after short filler (<= 4 chars like "喂，"/"那个")
+            // Enforce ASCII word boundary on Latin aliases so words like "soraia" never false-trigger
             if (idx in 0..4) {
-                val after = clean.substring(idx + alias.length)
-                    .trimStart(' ', ',', '，', '。', '!', '！', '?', '？', ':', '：', '、')
-                    .trim()
-                return WakeResult(matched = true, command = after)
+                val endIdx = idx + alias.length
+                val isAsciiWord = aLow.last().code < 128 && aLow.last().isLetterOrDigit()
+                val boundaryOk = !isAsciiWord || endIdx >= lower.length ||
+                    !(lower[endIdx].code < 128 && lower[endIdx].isLetterOrDigit())
+                if (boundaryOk) {
+                    val after = clean.substring(endIdx)
+                        .trimStart(' ', ',', '，', '。', '!', '！', '?', '？', ':', '：', '、')
+                        .trim()
+                    return WakeResult(matched = true, command = after)
+                }
             }
         }
 

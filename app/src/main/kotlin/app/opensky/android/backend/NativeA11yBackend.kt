@@ -31,10 +31,10 @@ class NativeA11yBackend(
         return acc.tapNormalized(nx, ny, durationMs)
     }
 
-    override suspend fun swipeNormalized(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean {
+    override suspend fun swipeNormalized(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long, holdAtEndMs: Long): Boolean {
         val acc = serviceProvider() ?: return false
-        ensureLease(acc, ActionLeaseKind.SWIPE, durationMs)
-        return acc.swipeNormalized(x1, y1, x2, y2, durationMs)
+        ensureLease(acc, ActionLeaseKind.SWIPE, durationMs + holdAtEndMs)
+        return acc.swipeNormalized(x1, y1, x2, y2, durationMs, holdAtEndMs)
     }
 
     override suspend fun scrollByDy(dy: Int): Boolean {

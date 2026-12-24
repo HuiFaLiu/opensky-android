@@ -327,7 +327,8 @@ class VoiceOutputManager(
             pendingText = null
             activeUtteranceId = null
             speaking = false
-            lastSpeechEndMs = if (clearCooldownForBargeIn) 0L else clockMs()
+            // Preserve a brief 180ms acoustic reverb tail on barge-in instead of 0ms instant open
+            lastSpeechEndMs = if (clearCooldownForBargeIn) (clockMs() - 370L).coerceAtLeast(0L) else clockMs()
             tts
         }
         notifySpeakingState(false)

@@ -561,7 +561,7 @@ class EndToEndAgentTest {
             adaptiveThink = false,
             profile = app.opensky.core.PerceptionProfile.FAST
         )
-        assertEquals(512, fastPayload.getInt("max_tokens"))
+        assertEquals(896, fastPayload.getInt("max_tokens"))
 
         val recPayload = client.buildOpenAiPayload(
             baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",

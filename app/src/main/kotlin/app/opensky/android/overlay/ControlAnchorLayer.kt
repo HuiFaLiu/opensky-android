@@ -16,8 +16,6 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.view.animation.OvershootInterpolator
-import android.view.animation.PathInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -35,7 +33,7 @@ import kotlin.math.abs
  *
  * v3.6.0 Apple / Nothing Minimalist Upgrade:
  *  - 3-state Dynamic Island spring morph (`MINIMAL` / `COMPACT` / `EXPANDED`) with concentric
- *    corner radii, `OvershootInterpolator(1.15f)` expand settle, and epoch-guarded cancellation
+ *    corner radii, `OvershootInterpolator(0.75f)` expand settle, and epoch-guarded cancellation
  *    on rapid state transitions & window detach.
  *  - 100% crisp VectorDrawable `ImageView` controls in L2B (zero emoji glyphs) with live
  *    `contentDescription` updates for accessibility.
@@ -66,17 +64,82 @@ class ControlAnchorLayer(
     private var pulseAnim: ObjectAnimator? = null
     private var islandMorphAnim: ValueAnimator? = null
     private var pendingOutsideTouchRunnable: Runnable? = null
-    private var liveCutoutSafeTopPx: Int = 0
     private var lastIslandOffsetXPx: Int = 0
     private var lastIslandOffsetYPx: Int = 0
-    private var lastIslandTopInsetPx: Int = 0
+    private var lastIdleStatusText: String = ""
     private val redundantStepPrefixRegex = Regex("""^第\s*\d+\s*/\s*\d+\s*步\s*""")
 
-    private val springInterpolator = OvershootInterpolator(1.15f)
-    private val settleInterpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+    private val springInterpolator = OverlayMotion.springSpatial(0.75f)
+    private val settleInterpolator = OverlayMotion.effectsEaseOut()
+    private val breathingInterpolator = OverlayMotion.breathingCurve()
 
     private val islandDotDrawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
     private var lastIslandDotColor: Int? = null
+    private var idleCollapsed: Boolean = false
+    private var lastModeForCollapse: OverlayMode? = null
+    private var idleCollapseEpoch: Int = 0
+    private val idleCollapseRunnable = Runnable {
+        if (idleCollapseEpoch == lifecycleEpoch.get() &&
+            lastModeForCollapse == OverlayMode.IDLE &&
+            host.isAttached(OverlayWindowHost.Layer.L2A_ISLAND)
+        ) {
+            idleCollapsed = true
+            transitionIslandTo(IslandState.MINIMAL, "", null)
+        }
+    }
+    private var thumbDocked: Boolean = false
+    private var thumbDockEpoch: Int = 0
+    private val thumbDockRunnable = Runnable {
+        if (thumbDockEpoch == lifecycleEpoch.get() &&
+            !draggingThumb &&
+            host.isAttached(OverlayWindowHost.Layer.L2B_THUMB)
+        ) {
+            setThumbDocked(true)
+        }
+    }
+    private fun currentWindowHeightPx(): Int {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val h = runCatching { wm.currentWindowMetrics.bounds.height() }.getOrDefault(0)
+            if (h > 100) return h
+        }
+        return context.resources.displayMetrics.heightPixels.coerceAtLeast(320)
+    }
+    private fun setThumbDocked(docked: Boolean) {
+        if (thumbDocked == docked) return
+        thumbDocked = docked
+        thumbRoot.animate().cancel()
+        val targetAlpha = if (docked) 0.56f else 1f
+        if (OverlayMotion.isReducedMotion(context)) {
+            thumbRoot.alpha = targetAlpha
+        } else {
+            thumbRoot.animate()
+                .alpha(targetAlpha)
+                .setDuration(200L)
+                .setInterpolator(settleInterpolator)
+                .start()
+        }
+        val iconAlpha = if (docked) 0f else 1f
+        thumbPrimaryBtn.visibility = if (docked) View.GONE else View.VISIBLE
+        thumbDivider.visibility = if (docked) View.GONE else View.VISIBLE
+        thumbSecondaryBtn.visibility = if (docked) View.GONE else View.VISIBLE
+        thumbPrimaryBtn.alpha = iconAlpha
+        thumbSecondaryBtn.alpha = iconAlpha
+        val screenH = currentWindowHeightPx()
+        if (host.isAttached(OverlayWindowHost.Layer.L2B_THUMB)) {
+            host.attachOrUpdate(
+                OverlayWindowHost.Layer.L2B_THUMB,
+                thumbRoot,
+                buildThumbLp(screenH, lastThumbSide, currentThumbYRatio),
+                preferA11yOverlay = true
+            )
+        }
+    }
+    private fun scheduleThumbAutoDock(delayMs: Long = 3_000L) {
+        mainHandler.removeCallbacks(thumbDockRunnable)
+        thumbDockEpoch = lifecycleEpoch.get()
+        mainHandler.postDelayed(thumbDockRunnable, delayMs)
+    }
     private val islandDot = View(context).apply { background = islandDotDrawable }
 
     private val islandBgDrawable = GradientDrawable(
@@ -122,17 +185,25 @@ class ControlAnchorLayer(
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
                 cancelPendingOutsideTouch()
                 arbiterProvider().onOwnOverlayTouchDown(ev.downTime)
-                animate().scaleX(0.96f).scaleY(0.96f).setDuration(90L).start()
+                animate().cancel()
+                if (!OverlayMotion.isReducedMotion(context)) {
+                    animate().scaleX(0.96f).scaleY(0.96f).setDuration(90L).setInterpolator(settleInterpolator).start()
+                }
             } else if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-                animate().scaleX(1f).scaleY(1f).setDuration(160L).setInterpolator(springInterpolator).start()
+                animate().cancel()
+                if (OverlayMotion.isReducedMotion(context)) {
+                    scaleX = 1f; scaleY = 1f
+                } else {
+                    animate().scaleX(1f).scaleY(1f).setDuration(160L).setInterpolator(springInterpolator).start()
+                }
             } else if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                if (touchYieldEnabledProvider()) {
+                if (touchYieldEnabledProvider() && pendingOutsideTouchRunnable == null) {
                     val downTime = ev.downTime
-                    pendingOutsideTouchRunnable?.let { removeCallbacks(it) }
+                    val eventWallMs = System.currentTimeMillis()
                     val r = Runnable {
                         pendingOutsideTouchRunnable = null
                         if (touchYieldEnabledProvider()) {
-                            arbiterProvider().onOutsideTouchDetected(downTime, System.currentTimeMillis())
+                            arbiterProvider().onOutsideTouchDetected(downTime, eventWallMs)
                         }
                     }
                     pendingOutsideTouchRunnable = r
@@ -143,6 +214,7 @@ class ControlAnchorLayer(
         }
 
         override fun onDetachedFromWindow() {
+            mainHandler.removeCallbacks(idleCollapseRunnable)
             pendingOutsideTouchRunnable?.let { removeCallbacks(it) }
             pendingOutsideTouchRunnable = null
             cancelIslandAnimations(resetScale = true)
@@ -172,30 +244,21 @@ class ControlAnchorLayer(
         setOnClickListener { onIslandTap() }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             setOnApplyWindowInsetsListener { v, insets ->
-                val cutout = insets.displayCutout
-                var safeTop = cutout?.safeInsetTop ?: 0
-                if (cutout != null) {
-                    for (r in cutout.boundingRects) {
-                        if (!r.isEmpty && r.top <= safeTop + (12 * dp).toInt()) {
-                            safeTop = maxOf(safeTop, r.bottom)
-                        }
-                    }
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val statusTop = insets.getInsets(android.view.WindowInsets.Type.statusBars()).top
-                    safeTop = maxOf(safeTop, statusTop)
-                }
-                if (safeTop > 0) {
-                    val desired = safeTop + (4 * dp).toInt()
-                    if (desired > liveCutoutSafeTopPx) {
-                        liveCutoutSafeTopPx = desired
-                        val targetY = maxOf(lastIslandTopInsetPx, liveCutoutSafeTopPx) + lastIslandOffsetYPx
-                        val curLp = v.layoutParams as? WindowManager.LayoutParams
-                        if (curLp != null && curLp.y < targetY) {
-                            curLp.y = targetY
-                            v.post {
-                                host.attachOrUpdate(OverlayWindowHost.Layer.L2A_ISLAND, v, curLp, preferA11yOverlay = false)
-                            }
+                val (cxOff, cyTop) = app.opensky.android.CutoutDetector.islandCenteredOverCutout(
+                    context,
+                    (32 * dp).toInt(),
+                    v
+                )
+                val targetX = cxOff + lastIslandOffsetXPx
+                val targetY = (cyTop + lastIslandOffsetYPx).coerceAtLeast(0)
+                val curLp = v.layoutParams as? WindowManager.LayoutParams
+                if (curLp != null && (curLp.x != targetX || curLp.y != targetY)) {
+                    curLp.x = targetX
+                    curLp.y = targetY
+                    val postEpoch = lifecycleEpoch.get()
+                    v.post {
+                        if (postEpoch == lifecycleEpoch.get() && v.isAttachedToWindow) {
+                            host.attachOrUpdate(OverlayWindowHost.Layer.L2A_ISLAND, v, curLp, preferA11yOverlay = true)
                         }
                     }
                 }
@@ -214,7 +277,7 @@ class ControlAnchorLayer(
 
     private val thumbPrimaryBtn = ImageView(context).apply {
         scaleType = ImageView.ScaleType.CENTER_INSIDE
-        val pad = (9 * dp).toInt()
+        val pad = (12 * dp).toInt()
         setPadding(pad, pad, pad, pad)
         setImageResource(R.drawable.ic_sora_mic)
         ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(currentPalette.textPrimary))
@@ -231,7 +294,7 @@ class ControlAnchorLayer(
 
     private val thumbSecondaryBtn = ImageView(context).apply {
         scaleType = ImageView.ScaleType.CENTER_INSIDE
-        val pad = (9 * dp).toInt()
+        val pad = (12 * dp).toInt()
         setPadding(pad, pad, pad, pad)
         setImageResource(R.drawable.ic_sora_keyboard)
         ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(currentPalette.textSecondary))
@@ -250,37 +313,73 @@ class ControlAnchorLayer(
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
                 cancelPendingOutsideTouch()
+                mainHandler.removeCallbacks(thumbDockRunnable)
                 arbiterProvider().onOwnOverlayTouchDown(ev.downTime)
                 dragStartRawY = ev.rawY
-                val screenH = context.resources.displayMetrics.heightPixels.coerceAtLeast(800)
+                val screenH = currentWindowHeightPx()
                 dragStartY = (screenH * currentThumbYRatio).toInt()
                 draggingThumb = false
-                animate().scaleX(0.94f).scaleY(0.94f).setDuration(90L).start()
+                animate().cancel()
+                if (!OverlayMotion.isReducedMotion(context)) {
+                    animate().scaleX(0.94f).scaleY(0.94f).setDuration(90L).setInterpolator(settleInterpolator).start()
+                }
+                if (thumbDocked) return true
             } else if (ev.actionMasked == MotionEvent.ACTION_MOVE) {
                 val dy = ev.rawY - dragStartRawY
                 if (abs(dy) > 10 * dp) {
                     if (!draggingThumb) {
                         draggingThumb = true
+                        if (thumbDocked) setThumbDocked(false)
                         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         elevation = 12f * dp
-                        animate().scaleX(1.06f).scaleY(1.06f).setDuration(110L).start()
+                        animate().cancel()
+                        if (!OverlayMotion.isReducedMotion(context)) {
+                            animate().scaleX(1.06f).scaleY(1.06f).setDuration(110L).setInterpolator(springInterpolator).start()
+                        }
                     }
-                    val screenH = context.resources.displayMetrics.heightPixels.coerceAtLeast(800)
-                    val newY = (dragStartY + dy.toInt()).coerceIn((screenH * 0.18f).toInt(), (screenH * 0.82f).toInt())
+                    val screenH = currentWindowHeightPx()
+                    val h = (110 * dp).toInt()
+                    val minY = (screenH * 0.12f).toInt().coerceAtLeast((24 * dp).toInt())
+                    val maxY = (screenH - h - (16 * dp).toInt()).coerceAtLeast(minY)
+                    val newY = (dragStartY + dy.toInt()).coerceIn(minY, maxY)
                     currentThumbYRatio = newY.toFloat() / screenH.toFloat()
                     updateThumbPositionOnly()
                     return true
                 }
             } else if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
                 elevation = 8f * dp
-                animate().scaleX(1f).scaleY(1f).setDuration(180L).setInterpolator(springInterpolator).start()
+                animate().cancel()
+                if (OverlayMotion.isReducedMotion(context)) {
+                    scaleX = 1f; scaleY = 1f
+                } else {
+                    animate().scaleX(1f).scaleY(1f).setDuration(180L).setInterpolator(springInterpolator).start()
+                }
                 if (draggingThumb) {
                     draggingThumb = false
                     onThumbDragEnd(currentThumbYRatio)
+                    scheduleThumbAutoDock(3_000L)
+                    return true
+                }
+                if (thumbDocked && ev.actionMasked == MotionEvent.ACTION_UP) {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    setThumbDocked(false)
+                    scheduleThumbAutoDock(3_000L)
                     return true
                 }
             }
             return super.dispatchTouchEvent(ev)
+        }
+
+        override fun onDetachedFromWindow() {
+            mainHandler.removeCallbacks(thumbDockRunnable)
+            animate().cancel()
+            scaleX = 1f
+            scaleY = 1f
+            elevation = 8f * dp
+            alpha = 1f
+            draggingThumb = false
+            thumbDocked = false
+            super.onDetachedFromWindow()
         }
     }.apply {
         orientation = LinearLayout.VERTICAL
@@ -288,9 +387,9 @@ class ControlAnchorLayer(
         elevation = 8f * dp
         setPadding((3 * dp).toInt(), (6 * dp).toInt(), (3 * dp).toInt(), (6 * dp).toInt())
         background = thumbBgDrawable
-        addView(thumbPrimaryBtn, LinearLayout.LayoutParams((36 * dp).toInt(), (40 * dp).toInt()))
-        addView(thumbDivider, LinearLayout.LayoutParams((18 * dp).toInt(), (0.5f * dp).toInt().coerceAtLeast(1)))
-        addView(thumbSecondaryBtn, LinearLayout.LayoutParams((36 * dp).toInt(), (40 * dp).toInt()))
+        addView(thumbPrimaryBtn, LinearLayout.LayoutParams((48 * dp).toInt(), (48 * dp).toInt()))
+        addView(thumbDivider, LinearLayout.LayoutParams((22 * dp).toInt(), (0.5f * dp).toInt().coerceAtLeast(1)))
+        addView(thumbSecondaryBtn, LinearLayout.LayoutParams((48 * dp).toInt(), (48 * dp).toInt()))
     }
 
     private fun setThumbIcon(btn: ImageView, @DrawableRes iconRes: Int, tintColor: Int, desc: String) {
@@ -312,6 +411,8 @@ class ControlAnchorLayer(
     }
 
     private fun resolveIslandState(snapshot: OverlayUiSnapshot): IslandState = when {
+        snapshot.mode == OverlayMode.IDLE && idleCollapsed ->
+            IslandState.MINIMAL
         snapshot.systemIslandPromoted && (snapshot.mode == OverlayMode.THINKING || snapshot.mode == OverlayMode.ACTING) ->
             IslandState.MINIMAL
         snapshot.mode == OverlayMode.CLARIFY || snapshot.mode == OverlayMode.APPROVAL ||
@@ -364,17 +465,28 @@ class ControlAnchorLayer(
         val prev = currentIslandState
         if (prev == target) {
             if (target != IslandState.MINIMAL) {
+                val reduced = OverlayMotion.isReducedMotion(context)
                 if (islandText.text?.toString() != labelText) {
                     islandText.animate().cancel()
-                    islandText.alpha = 0.4f
                     islandText.text = labelText
-                    islandText.animate().alpha(1f).setDuration(140L).setInterpolator(settleInterpolator).start()
+                    if (reduced) {
+                        islandText.alpha = 1f
+                    } else {
+                        islandText.alpha = 0.4f
+                        islandText.animate().alpha(1f).setDuration(140L).setInterpolator(settleInterpolator).start()
+                    }
                 }
+                islandStepPill.animate().cancel()
                 if (stepText != null) {
                     islandStepPill.text = stepText
                     if (islandStepPill.visibility != View.VISIBLE) {
                         islandStepPill.visibility = View.VISIBLE
-                        islandStepPill.alpha = 1f
+                        if (reduced) {
+                            islandStepPill.alpha = 1f
+                        } else {
+                            islandStepPill.alpha = 0f
+                            islandStepPill.animate().alpha(1f).setDuration(140L).setInterpolator(settleInterpolator).start()
+                        }
                     }
                 } else {
                     islandStepPill.visibility = View.GONE
@@ -388,7 +500,8 @@ class ControlAnchorLayer(
         val dst = metricsFor(target)
         currentIslandState = target
 
-        if (prev == null) {
+        val reduced = OverlayMotion.isReducedMotion(context)
+        if (prev == null || reduced) {
             applyIslandGeometry(dst[0], dst[1], dst[2], dst[3])
             islandText.text = labelText
             islandText.visibility = if (target == IslandState.MINIMAL) View.GONE else View.VISIBLE
@@ -402,16 +515,22 @@ class ControlAnchorLayer(
             } else {
                 islandStepPill.visibility = View.GONE
             }
-            islandRoot.scaleX = 0.88f
-            islandRoot.scaleY = 0.88f
-            islandRoot.alpha = 0f
-            islandRoot.animate()
-                .scaleX(1f)
-                .scaleY(1f)
-                .alpha(1f)
-                .setDuration(260L)
-                .setInterpolator(springInterpolator)
-                .start()
+            if (reduced) {
+                islandRoot.scaleX = 1f
+                islandRoot.scaleY = 1f
+                islandRoot.alpha = 1f
+            } else {
+                islandRoot.scaleX = 0.90f
+                islandRoot.scaleY = 0.90f
+                islandRoot.alpha = 0f
+                islandRoot.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(240L)
+                    .setInterpolator(settleInterpolator)
+                    .start()
+            }
             return
         }
 
@@ -422,7 +541,7 @@ class ControlAnchorLayer(
             interpolator = if (expanding) springInterpolator else settleInterpolator
             addUpdateListener { anim ->
                 if (epoch != transitionEpoch) return@addUpdateListener
-                val f = (anim.animatedValue as Float).coerceIn(0f, 1.15f)
+                val f = (anim.animatedValue as Float).coerceAtLeast(0f)
                 val pH = (src[0] + (dst[0] - src[0]) * f).coerceAtLeast(3f)
                 val pV = (src[1] + (dst[1] - src[1]) * f).coerceAtLeast(3f)
                 val dM = (src[2] + (dst[2] - src[2]) * f).coerceAtLeast(0f)
@@ -512,15 +631,33 @@ class ControlAnchorLayer(
     }
 
     private fun updateThumbPositionOnly() {
-        val screenH = context.resources.displayMetrics.heightPixels.coerceAtLeast(800)
+        val screenH = currentWindowHeightPx()
         val thumbLp = buildThumbLp(screenH, lastThumbSide, currentThumbYRatio)
-        host.attachOrUpdate(OverlayWindowHost.Layer.L2B_THUMB, thumbRoot, thumbLp, preferA11yOverlay = false)
+        host.attachOrUpdate(OverlayWindowHost.Layer.L2B_THUMB, thumbRoot, thumbLp, preferA11yOverlay = true)
     }
 
-    private fun buildThumbLp(screenH: Int, thumbSide: String, yRatio: Float): WindowManager.LayoutParams =
-        WindowManager.LayoutParams(
-            (42 * dp).toInt(),
-            (94 * dp).toInt(),
+    private fun buildThumbLp(screenH: Int, thumbSide: String, yRatio: Float): WindowManager.LayoutParams {
+        val w = if (thumbDocked) (16 * dp).toInt() else (54 * dp).toInt()
+        val h = if (thumbDocked) (64 * dp).toInt() else (110 * dp).toInt()
+        val minY = (screenH * 0.12f).toInt().coerceAtLeast((24 * dp).toInt())
+        val maxY = (screenH - h - (16 * dp).toInt()).coerceAtLeast(minY)
+        val clampedY = (screenH * yRatio).toInt().coerceIn(minY, maxY)
+        val isLeft = thumbSide.equals("LEFT", ignoreCase = true)
+        var edgeInset = 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            val ins = runCatching {
+                wm?.currentWindowMetrics?.windowInsets?.getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.displayCutout() or android.view.WindowInsets.Type.navigationBars()
+                )
+            }.getOrNull()
+            if (ins != null) {
+                edgeInset = if (isLeft) ins.left else ins.right
+            }
+        }
+        return WindowManager.LayoutParams(
+            w,
+            h,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -528,13 +665,17 @@ class ControlAnchorLayer(
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or if (thumbSide.equals("LEFT", ignoreCase = true)) Gravity.START else Gravity.END
-            x = (6 * dp).toInt()
-            y = (screenH * yRatio.coerceIn(0.18f, 0.82f)).toInt()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            gravity = Gravity.TOP or if (isLeft) Gravity.START else Gravity.END
+            x = edgeInset + if (thumbDocked) 0 else (6 * dp).toInt()
+            y = clampedY
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                fitInsetsTypes = 0
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+    }
 
     fun attachOrUpdate(
         snapshot: OverlayUiSnapshot,
@@ -542,13 +683,14 @@ class ControlAnchorLayer(
         offsetXPx: Int = 0,
         offsetYPx: Int = 0,
         thumbSide: String = "RIGHT",
-        thumbYRatio: Float = 0.65f
+        thumbYRatio: Float = 0.65f,
+        config: android.content.res.Configuration = context.resources.configuration
     ) {
         val epoch = lifecycleEpoch.get()
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post {
                 if (epoch == lifecycleEpoch.get()) {
-                    attachOrUpdate(snapshot, topInsetPx, offsetXPx, offsetYPx, thumbSide, thumbYRatio)
+                    attachOrUpdate(snapshot, topInsetPx, offsetXPx, offsetYPx, thumbSide, thumbYRatio, config)
                 }
             }
             return
@@ -556,12 +698,13 @@ class ControlAnchorLayer(
         lastThumbSide = thumbSide
         if (!draggingThumb) currentThumbYRatio = thumbYRatio
 
-        val p = OpenskyTokens.resolveOverlayPalette(context)
+        val p = OpenskyTokens.resolveOverlayPalette(context, config)
         val (dotColor, strokeColor) = when (snapshot.mode) {
             OverlayMode.LISTENING -> p.accent to p.accent
             OverlayMode.THINKING, OverlayMode.ACTING -> p.accent to p.islandStroke
             OverlayMode.CLARIFY, OverlayMode.APPROVAL -> p.warn to p.warn
             OverlayMode.HUMAN_YIELDED -> p.ok to p.ok
+            OverlayMode.STALL_PAUSED -> p.warn to p.warn
             OverlayMode.IDLE -> p.textSecondary to p.islandStroke
         }
         if (lastIslandDotColor != dotColor) {
@@ -573,12 +716,13 @@ class ControlAnchorLayer(
         val isActiveMode = snapshot.mode == OverlayMode.LISTENING ||
             snapshot.mode == OverlayMode.THINKING ||
             snapshot.mode == OverlayMode.ACTING
-        if (isActiveMode) {
+        if (isActiveMode && !OverlayMotion.isReducedMotion(context)) {
             if (pulseAnim?.isRunning != true) {
                 pulseAnim?.cancel()
                 pulseAnim = ObjectAnimator.ofFloat(islandDot, View.ALPHA, 1f, 0.35f, 1f).apply {
                     duration = 1_100L
                     repeatCount = ValueAnimator.INFINITE
+                    interpolator = breathingInterpolator
                     start()
                 }
             }
@@ -587,6 +731,22 @@ class ControlAnchorLayer(
             pulseAnim = null
             islandDot.alpha = 1f
         }
+
+        if (snapshot.mode == OverlayMode.IDLE) {
+            val statusChangedInIdle = snapshot.statusText != lastIdleStatusText
+            if (lastModeForCollapse != OverlayMode.IDLE || statusChangedInIdle) {
+                idleCollapsed = false
+                lastIdleStatusText = snapshot.statusText
+                mainHandler.removeCallbacks(idleCollapseRunnable)
+                idleCollapseEpoch = lifecycleEpoch.get()
+                mainHandler.postDelayed(idleCollapseRunnable, 4_000L)
+            }
+        } else {
+            idleCollapsed = false
+            lastIdleStatusText = ""
+            mainHandler.removeCallbacks(idleCollapseRunnable)
+        }
+        lastModeForCollapse = snapshot.mode
 
         val targetState = resolveIslandState(snapshot)
         val stepText = if ((snapshot.mode == OverlayMode.ACTING || snapshot.mode == OverlayMode.THINKING) &&
@@ -598,20 +758,25 @@ class ControlAnchorLayer(
         }
         val rawLabel = when {
             snapshot.mode == OverlayMode.HUMAN_YIELDED -> "点击恢复"
+            snapshot.mode == OverlayMode.STALL_PAUSED -> "无响应 · 重试"
             snapshot.statusText.isNotBlank() -> snapshot.statusText
             else -> "Sora"
         }
         val labelText = if (stepText != null) {
-            rawLabel.replace(redundantStepPrefixRegex, "").trim().ifBlank { "执行中…" }.take(16)
+            rawLabel.replace(redundantStepPrefixRegex, "").trim().ifBlank { "执行中…" }
         } else {
-            rawLabel.take(18)
+            rawLabel
         }
         transitionIslandTo(targetState, labelText, stepText)
 
-        lastIslandTopInsetPx = topInsetPx
         lastIslandOffsetXPx = offsetXPx
         lastIslandOffsetYPx = offsetYPx
-        val effectiveTopY = maxOf(topInsetPx, liveCutoutSafeTopPx) + offsetYPx
+        val (cutoutCenterOffX, cutoutTopY) = app.opensky.android.CutoutDetector.islandCenteredOverCutout(
+            context,
+            (32 * dp).toInt(),
+            islandRoot
+        )
+        val effectiveTopY = (cutoutTopY + offsetYPx).coerceAtLeast(0)
 
         val islandLp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -621,20 +786,21 @@ class ControlAnchorLayer(
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = offsetXPx
+            x = cutoutCenterOffX + offsetXPx
             y = effectiveTopY
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                fitInsetsTypes = 0
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                fitInsetsTypes = 0
-            }
         }
-        host.attachOrUpdate(OverlayWindowHost.Layer.L2A_ISLAND, islandRoot, islandLp, preferA11yOverlay = false)
+        host.attachOrUpdate(OverlayWindowHost.Layer.L2A_ISLAND, islandRoot, islandLp, preferA11yOverlay = true)
 
         // Update L2B dual-action vector icons & accessibility labels based on mode
         when (snapshot.mode) {
@@ -644,6 +810,10 @@ class ControlAnchorLayer(
             }
             OverlayMode.HUMAN_YIELDED -> {
                 setThumbIcon(thumbPrimaryBtn, R.drawable.ic_sora_play, p.ok, "恢复任务")
+                setThumbIcon(thumbSecondaryBtn, R.drawable.ic_sora_close, p.textSecondary, "结束任务")
+            }
+            OverlayMode.STALL_PAUSED -> {
+                setThumbIcon(thumbPrimaryBtn, R.drawable.ic_sora_play, p.warn, "重试任务")
                 setThumbIcon(thumbSecondaryBtn, R.drawable.ic_sora_close, p.textSecondary, "结束任务")
             }
             OverlayMode.LISTENING -> {
@@ -656,12 +826,26 @@ class ControlAnchorLayer(
             }
         }
 
-        val screenH = context.resources.displayMetrics.heightPixels.coerceAtLeast(800)
+        if (snapshot.ownAppForeground && snapshot.mode == OverlayMode.IDLE) {
+            mainHandler.removeCallbacks(thumbDockRunnable)
+            thumbDocked = false
+            draggingThumb = false
+            host.removeLayer(OverlayWindowHost.Layer.L2B_THUMB)
+            return
+        }
+        if (snapshot.mode == OverlayMode.LISTENING || snapshot.mode == OverlayMode.HUMAN_YIELDED || snapshot.mode == OverlayMode.STALL_PAUSED) {
+            mainHandler.removeCallbacks(thumbDockRunnable)
+            if (thumbDocked) setThumbDocked(false)
+        } else if (!draggingThumb && !thumbDocked) {
+            scheduleThumbAutoDock(3_000L)
+        }
+
+        val screenH = currentWindowHeightPx()
         host.attachOrUpdate(
             OverlayWindowHost.Layer.L2B_THUMB,
             thumbRoot,
             buildThumbLp(screenH, thumbSide, currentThumbYRatio),
-            preferA11yOverlay = false
+            preferA11yOverlay = true
         )
     }
 
@@ -680,6 +864,21 @@ class ControlAnchorLayer(
         pendingOutsideTouchRunnable = null
         cancelIslandAnimations(resetScale = true)
         currentIslandState = null
+        idleCollapsed = false
+        lastModeForCollapse = null
+        lastIdleStatusText = ""
+        thumbDocked = false
+        draggingThumb = false
+        thumbRoot.animate().cancel()
+        thumbRoot.scaleX = 1f
+        thumbRoot.scaleY = 1f
+        thumbRoot.elevation = 8f * dp
+        thumbRoot.alpha = 1f
+        thumbPrimaryBtn.visibility = View.VISIBLE
+        thumbDivider.visibility = View.VISIBLE
+        thumbSecondaryBtn.visibility = View.VISIBLE
+        thumbPrimaryBtn.alpha = 1f
+        thumbSecondaryBtn.alpha = 1f
         pulseAnim?.cancel()
         pulseAnim = null
         islandDot.alpha = 1f

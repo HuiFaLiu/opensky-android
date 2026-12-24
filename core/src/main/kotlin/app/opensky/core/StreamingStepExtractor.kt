@@ -209,8 +209,8 @@ class StreamingStepExtractor {
                     return out.toString()
                 }
             } else {
-                val openIdx = src.indexOf(OPEN_THINK, idx, ignoreCase = true)
-                if (openIdx >= 0) {
+                val openIdx = if (keyDepth == 0) src.indexOf(OPEN_THINK, idx, ignoreCase = true) else -1
+                if (openIdx >= 0 && src.indexOf('{', idx).let { brace -> brace < 0 || openIdx < brace }) {
                     out.append(src, idx, openIdx)
                     inThinkBlock = true
                     idx = openIdx + OPEN_THINK.length

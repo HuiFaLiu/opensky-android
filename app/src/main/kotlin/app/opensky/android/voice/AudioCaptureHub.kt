@@ -515,7 +515,11 @@ class AudioCaptureHub(
         if (destroyed.get()) return
         enterCommunicationModeIfNeeded(profile)
         val frameSamples = vadEngine.frameSamples
-        val rawRec = recorderFactory.open(profile, sampleRateHz, frameSamples) ?: return
+        val rawRec = recorderFactory.open(profile, sampleRateHz, frameSamples)
+        if (rawRec == null) {
+            restoreCommunicationModeIfNeeded()
+            return
+        }
         if (destroyed.get()) {
             runCatching { rawRec.stopAndRelease() }
             return
@@ -536,7 +540,7 @@ class AudioCaptureHub(
                 currentRec.startRecording()
                 while (isActive && _pumpEpoch.get() == myPumpEpoch && currentMode != CaptureMode.IDLE_OFF) {
                     if (currentMode == CaptureMode.STANDBY_WAKE && !isScreenInteractive()) {
-                        delay(250L)
+                        delay(1_000L)
                         continue
                     }
 

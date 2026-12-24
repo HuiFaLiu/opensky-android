@@ -61,7 +61,9 @@ data class StateKey(
  * - Detects repeated identical actions when EITHER visual hash OR deep UI fingerprint is unchanged
  * - Detects state-based oscillation cycles (period-2 A↔B↔A↔B, period-3 A→B→C→A→B→C, frequent revisits)
  *   even when screen hashes change between states (stagnantStreak == 0)
- * - Falls back to action-signature oscillation when state fingerprints are unavailable
+ * - Falls back to action-signature oscillation ONLY when state history is absent or screen is unchanged
+ *   (preventing false positives on alternating keypad taps like Calculator "1-2-1-2")
+ * - Avoids false oscillation triggers on intentional cross-app OPEN_APP switches
  * - Detects unexpected app exits back to the home launcher
  * - Tracks consecutive stagnant turns (3+ triggers CRITICAL escalation)
  */
@@ -161,8 +163,13 @@ class ActionGuard {
         }
 
         // 2. State-based oscillation (period-2, period-3, or frequent revisit) & signature period-2 fallback
-        val stateOscillating = detectStateOscillation(screenUnchanged)
-        val sigOscillating = recentSignatures.size >= 4 && run {
+        val intentionalCrossAppSwitch = steps.any { it.action == MobileAction.OPEN_APP } &&
+            afterPkg.isNotBlank() && afterPkg != beforePkg
+        val stateOscillating = !intentionalCrossAppSwitch && detectStateOscillation(screenUnchanged)
+        // Gate signature-only A-B-A-B fallback: if we have meaningful state fingerprints and the screen
+        // genuinely progressed to new states (e.g., typing "1-2-1-2" on a calculator), do NOT false-positive.
+        val allowSigFallback = recentStates.size < 4 || screenUnchanged
+        val sigOscillating = allowSigFallback && !intentionalCrossAppSwitch && recentSignatures.size >= 4 && run {
             val list = recentSignatures.toList()
             val n = list.size
             list[n - 1] == list[n - 3] && list[n - 2] == list[n - 4] && list[n - 1] != list[n - 2]
@@ -251,13 +258,21 @@ class ActionGuard {
         ) {
             return true
         }
-        // Frequent revisit (>= 3 matches in last 6 states) when screen actually transitioned
+        // Frequent revisit (>= 3 matches in last 6 states) when screen actually transitioned,
+        // exempting legitimate hub-and-spoke multi-entity inspection (e.g. A->B->A->C->A->D where spokes are distinct)
         if (!screenUnchanged && n >= 5) {
             val window = list.takeLast(6)
             val latest = window.last()
             val matches = window.count { it.matches(latest) }
-            val hasOtherState = window.any { !it.matches(latest) }
-            if (matches >= 3 && hasOtherState) {
+            val otherStates = window.filter { !it.matches(latest) }
+            var uniqueOtherCount = 0
+            for (i in otherStates.indices) {
+                if ((0 until i).none { j -> otherStates[j].matches(otherStates[i]) }) {
+                    uniqueOtherCount++
+                }
+            }
+            val isHubAndSpokeProgress = otherStates.size >= 2 && uniqueOtherCount == otherStates.size
+            if (matches >= 3 && otherStates.isNotEmpty() && !isHubAndSpokeProgress) {
                 return true
             }
         }

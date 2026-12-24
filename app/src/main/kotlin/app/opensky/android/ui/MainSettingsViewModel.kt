@@ -51,7 +51,12 @@ data class MainUiState(
     val commandHistory: List<String> = emptyList(),
     val connectionStatus: String = "",
     val testingConnection: Boolean = false
-)
+) {
+    override fun toString(): String =
+        "MainUiState(preset=$selectedPreset, model=$modelName, apiKey=${if (apiKey.isBlank()) "<empty>" else "<redacted:${apiKey.length}>"}, " +
+            "approval=$approvalMode, voiceReply=$voiceReplyMode, maxTurns=$maxAgentTurns, shizuku=$shizukuBackendEnabled, " +
+            "userPreferences=<redacted:${userPreferences.length}>, mcpServers=<redacted:${mcpServersJson.length}>)"
+}
 
 /**
  * Instant-apply + 200ms debounced sync ViewModel (v3.0 M4).

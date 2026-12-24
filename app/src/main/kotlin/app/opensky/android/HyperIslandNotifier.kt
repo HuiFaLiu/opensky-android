@@ -57,12 +57,31 @@ class HyperIslandNotifier(private val context: Context) {
             Settings.System.getInt(ctx.contentResolver, "notification_focus_protocol", 0)
         }.getOrDefault(0)
 
-        fun canShowFocus(ctx: Context): Boolean = runCatching {
-            val uri = Uri.parse("content://miui.statusbar.notification.public")
-            val extras = Bundle().apply { putString("package", ctx.packageName) }
-            ctx.contentResolver.call(uri, "canShowFocus", null, extras)
-                ?.getBoolean("canShowFocus", false) ?: false
-        }.getOrDefault(false)
+        @Volatile private var cachedCanShowFocus: Boolean? = null
+        @Volatile private var cachedCanShowFocusAtMs: Long = 0L
+
+        fun canShowFocus(ctx: Context): Boolean {
+            val now = System.currentTimeMillis()
+            val cached = cachedCanShowFocus
+            if (cached != null && (now - cachedCanShowFocusAtMs) < 30_000L) return cached
+            val result = runCatching {
+                val uri = Uri.parse("content://miui.statusbar.notification.public")
+                val extras = Bundle().apply { putString("package", ctx.packageName) }
+                ctx.contentResolver.call(uri, "canShowFocus", null, extras)
+                    ?.getBoolean("canShowFocus", false) ?: false
+            }.getOrDefault(false)
+            cachedCanShowFocus = result
+            cachedCanShowFocusAtMs = now
+            return result
+        }
+
+        fun canPostPromoted(ctx: Context): Boolean {
+            if (Build.VERSION.SDK_INT < 36) return false
+            val mgr = ctx.getSystemService(NotificationManager::class.java) ?: return false
+            return runCatching {
+                mgr.javaClass.getMethod("canPostPromotedNotifications").invoke(mgr) as? Boolean ?: false
+            }.getOrDefault(false)
+        }
 
         fun buildShortCriticalText(step: Int, totalSteps: Int, isCompleted: Boolean): String = when {
             isCompleted -> "Sora · 已完成"
@@ -101,11 +120,9 @@ class HyperIslandNotifier(private val context: Context) {
 
             val bigIsland = JSONObject()
                 .put("imageTextInfoLeft", JSONObject().put("type", 1).put("picInfo", picRef).put("textInfo", textInfo))
-                .put("textInfo", textInfo)
 
             val smallIsland = JSONObject()
                 .put("picInfo", picRef)
-                .put("title", if (isCompleted) "已完成" else if (totalSteps > 0) "$step/$totalSteps" else "执行中")
 
             val paramIsland = JSONObject()
                 .put("islandProperty", 1)
@@ -123,7 +140,7 @@ class HyperIslandNotifier(private val context: Context) {
                 .put("picInfo", picRef)
 
             val paramV2 = JSONObject()
-                .put("protocol", 3)
+                .put("protocol", 1)
                 .put("business", "opensky_agent")
                 .put("ticker", safeTitle)
                 .put("aodTitle", safeTitle)
@@ -131,10 +148,17 @@ class HyperIslandNotifier(private val context: Context) {
                 .put("enableFloat", enableFloat)
                 .put("islandFirstFloat", enableFloat)
                 .put("reopen", "reopen")
+                .put("filterWhenNoPermission", false)
                 .put("timeout", if (isCompleted) 1 else 15)
                 .put("cancel", cancel)
                 .put("baseInfo", baseInfo)
                 .put("param_island", paramIsland)
+            if (!isCompleted && !cancel) {
+                paramV2.put(
+                    "actions",
+                    org.json.JSONArray().put(JSONObject().put("action", "miui.focus.action_stop"))
+                )
+            }
 
             if (totalSteps > 0 && !isCompleted) {
                 paramV2.put(
@@ -150,7 +174,7 @@ class HyperIslandNotifier(private val context: Context) {
             else JSONObject().put(
                 "param_v2",
                 JSONObject()
-                    .put("protocol", 3)
+                    .put("protocol", 1)
                     .put("business", "opensky_agent")
                     .put("ticker", safeTitle.take(16))
                     .put("cancel", cancel)
@@ -161,17 +185,26 @@ class HyperIslandNotifier(private val context: Context) {
         fun buildPromotedExtras(
             shortCriticalText: String,
             focusJson: String? = null,
-            picIcon: Icon? = null
+            picIcon: Icon? = null,
+            isOngoing: Boolean = true,
+            stopAction: Notification.Action? = null
         ): Bundle = Bundle().apply {
-            // Tier 1: AOSP Android 16+ / HyperOS 4 zero-whitelist Live Update promotion
-            putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
-            putCharSequence(EXTRA_SHORT_CRITICAL_TEXT, shortCriticalText.take(14))
+            // Tier 1: AOSP Android 16+ / HyperOS 4 zero-whitelist Live Update promotion (ongoing only)
+            if (isOngoing) {
+                putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
+                putCharSequence(EXTRA_SHORT_CRITICAL_TEXT, shortCriticalText.take(14))
+            }
             // Tier 2: Optional HyperOS Focus Notification payload
             if (!focusJson.isNullOrBlank()) {
                 putString("miui.focus.param", focusJson)
                 if (picIcon != null) {
-                    putParcelable("miui.focus.pics", Bundle().apply {
+                    putBundle("miui.focus.pics", Bundle().apply {
                         putParcelable("miui.focus.pic_opensky", picIcon)
+                    })
+                }
+                if (stopAction != null) {
+                    putBundle("miui.focus.actions", Bundle().apply {
+                        putParcelable("miui.focus.action_stop", stopAction)
                     })
                 }
             }
@@ -203,6 +236,7 @@ class HyperIslandNotifier(private val context: Context) {
         context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private var autoDismissRunnable: Runnable? = null
+    private var pendingPromotedRefreshRunnable: Runnable? = null
 
     init {
         ensureChannel()
@@ -210,6 +244,11 @@ class HyperIslandNotifier(private val context: Context) {
 
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                nm?.notificationChannels
+                    ?.filter { it.id != CHANNEL_ID && it.name?.toString()?.contains("浮光") == true }
+                    ?.forEach { nm.deleteNotificationChannel(it.id) }
+            }
             val ch = NotificationChannel(
                 CHANNEL_ID,
                 "Sora 实时动态（超级岛）",
@@ -237,6 +276,8 @@ class HyperIslandNotifier(private val context: Context) {
     private fun clearAutoDismiss() {
         autoDismissRunnable?.let { mainHandler.removeCallbacks(it) }
         autoDismissRunnable = null
+        pendingPromotedRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingPromotedRefreshRunnable = null
     }
 
     fun showExecuting(statusText: String, suppressFloat: Boolean = false) = showExecuting(0, 0, statusText, suppressFloat)
@@ -261,15 +302,24 @@ class HyperIslandNotifier(private val context: Context) {
             )
         } else null
 
-        val picIcon = runCatching { Icon.createWithResource(context, R.drawable.ic_launcher_fg) }.getOrNull()
-        val extras = buildPromotedExtras(shortChip, focusJson, picIcon)
-
         val stopIntent = Intent(context, OverlayService::class.java).apply {
             action = ACTION_STOP_TASK
         }
         val stopPending = PendingIntent.getService(
             context, 2027, stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopIcon = runCatching {
+            Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel)
+        }.getOrNull()
+        val stopAction = Notification.Action.Builder(stopIcon, "停止", stopPending).build()
+        val picIcon = runCatching { Icon.createWithResource(context, R.drawable.ic_launcher_fg) }.getOrNull()
+        val extras = buildPromotedExtras(
+            shortCriticalText = shortChip,
+            focusJson = focusJson,
+            picIcon = picIcon,
+            isOngoing = true,
+            stopAction = if (focusJson != null) stopAction else null
         )
         val openPending = PendingIntent.getActivity(
             context, 2028,
@@ -290,7 +340,7 @@ class HyperIslandNotifier(private val context: Context) {
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_PROGRESS)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .addAction(Notification.Action.Builder(null, "停止", stopPending).build())
+            .addAction(stopAction)
             .addExtras(extras)
 
         // Classic setProgress() works cleanly in HyperOS 4 drawer without ProgressStyle visual glitches
@@ -319,7 +369,7 @@ class HyperIslandNotifier(private val context: Context) {
         } else null
 
         val picIcon = runCatching { Icon.createWithResource(context, R.drawable.ic_launcher_fg) }.getOrNull()
-        val extras = buildPromotedExtras(shortChip, focusJson, picIcon)
+        val extras = buildPromotedExtras(shortChip, focusJson, picIcon, isOngoing = false)
         val openPending = PendingIntent.getActivity(
             context, 2029,
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -359,6 +409,7 @@ class HyperIslandNotifier(private val context: Context) {
     fun cancel() {
         clearAutoDismiss()
         runCatching { nm?.cancel(NOTIFICATION_ID) }
+        _isPromotedActive.value = false
     }
 
     private val _isPromotedActive = kotlinx.coroutines.flow.MutableStateFlow(false)
@@ -367,23 +418,32 @@ class HyperIslandNotifier(private val context: Context) {
     fun showProgress(step: Int, totalSteps: Int, statusText: String) {
         showExecuting(step, totalSteps, statusText)
         refreshPromotedFlag()
+        pendingPromotedRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable { refreshPromotedFlag() }
+        pendingPromotedRefreshRunnable = r
+        mainHandler.postDelayed(r, 150L)
     }
 
     fun clear() {
         cancel()
-        _isPromotedActive.value = false
+    }
+
+    fun destroy() {
+        clearAutoDismiss()
+        mainHandler.removeCallbacksAndMessages(null)
     }
 
     private fun refreshPromotedFlag() {
         val flagPromoted = 0x00008000 // Notification.FLAG_PROMOTED_ONGOING (API 36)
         val active = runCatching {
-            val nm = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-            nm.activeNotifications.firstOrNull { it.id == NOTIFICATION_ID }?.notification
+            nm?.activeNotifications?.firstOrNull { it.id == NOTIFICATION_ID }?.notification
         }.getOrNull()
-        val promoted = if (android.os.Build.VERSION.SDK_INT >= 36 && active != null) {
-            (active.flags and flagPromoted) != 0
-        } else {
-            false
+        val promoted = when {
+            active == null -> false
+            Build.VERSION.SDK_INT >= 36 -> (active.flags and flagPromoted) != 0
+            isXiaomiDevice() && supportsHyperIsland() && canShowFocus(context) ->
+                active.extras?.getString("miui.focus.param")?.isNotBlank() == true
+            else -> false
         }
         _isPromotedActive.value = promoted
     }
