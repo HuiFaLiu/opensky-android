@@ -16,6 +16,8 @@ object OverlayMotion {
     const val ISLAND_EXPAND_MS = 280L
     const val ISLAND_COLLAPSE_MS = 220L
     const val ISLAND_SWIPE_DISMISS_MS = 190L
+    const val DELTA_SHIMMER_DURATION_MS = 1200L
+    const val DELTA_BANNER_HOLD_MS = 2200L
 
     /** HyperOS 4 / iOS-style smooth morph curve for Super Island expand/collapse. */
     fun islandMorphSpring(): TimeInterpolator = PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)

@@ -75,7 +75,9 @@ data class OverlayUiSnapshot(
     val yieldReason: TakeoverReason? = null,
     val isSecurityBarrier: Boolean = false,
     val somControls: List<NormalizedControl> = emptyList(),
-    val ownAppForeground: Boolean = false
+    val ownAppForeground: Boolean = false,
+    val deltaBannerText: String? = null,
+    val deltaBannerEpoch: Long = 0L
 ) {
     fun toVoiceOverlayState(): VoiceOverlayState = when (mode) {
         OverlayMode.IDLE -> if (sheet is SheetContent.CompletionToast) {

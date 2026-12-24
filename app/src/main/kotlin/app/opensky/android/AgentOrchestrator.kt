@@ -9,10 +9,12 @@ import app.opensky.android.agent.TurnObservationManager
 import app.opensky.android.backend.ActionBackend
 import app.opensky.android.backend.NativeA11yBackend
 import app.opensky.android.backend.ShizukuActionBackend
+import app.opensky.core.ActionJournal
 import app.opensky.core.ActionStep
 import app.opensky.core.ArbiterState
 import app.opensky.core.BargeInController
 import app.opensky.core.ConversationMemory
+import app.opensky.core.DeltaFeedbackFormatter
 import app.opensky.core.GuardSeverity
 import app.opensky.core.HumanPriorityArbiter
 import app.opensky.core.HumanYieldListener
@@ -54,6 +56,7 @@ class AgentOrchestrator(
     private val protocolRouter = ProtocolFirstRouter(router, prefs, McpJsonRpcClient())
     private val conversationMemory = ConversationMemory(maxTurns = 12)
     private val sessionGuard = SessionGuard()
+    private val actionJournal = ActionJournal()
     private val fallbackArbiter = HumanPriorityArbiter()
     private val observationManager = TurnObservationManager(prefs, callbacks)
 
@@ -179,6 +182,7 @@ class AgentOrchestrator(
         activePlanJob?.cancel()
         activeSpeculativeJob?.cancel()
         sessionGuard.cancel()
+        actionJournal.clear()
         humanPriorityArbiter.forceIdle()
         callbacks.hideNumberBadges()
         callbacks.setExecutionCompactMode(false)
@@ -196,13 +200,33 @@ class AgentOrchestrator(
             BargeInController.Action.HARD_STOP -> cancelActiveTask()
             BargeInController.Action.STEER_IN_PLACE -> {
                 val patchText = decision.cleanedText.ifBlank { decision.cleanedDirective }
-                sessionState.applyGoalPatch(
+                val staleEpoch = sessionState.steerEpoch
+                val newEpoch = sessionState.applyGoalPatch(
                     kind = decision.patchKind,
                     rawText = rawUtterance.ifBlank { patchText },
                     cleanedText = patchText
                 )
+                val rollback = actionJournal.planRollbackOnSteer(
+                    staleEpoch = staleEpoch,
+                    newEpoch = newEpoch,
+                    patchKind = decision.patchKind,
+                    replacementTarget = patchText
+                )
                 sessionState.pendingBargeInHint = patchText
-                pendingBargeInInjection = decision.promptInjection.takeIf { it.isNotBlank() }
+                val baseInjection = decision.promptInjection.takeIf { it.isNotBlank() }
+                pendingBargeInInjection = if (rollback.supersededEntries.isNotEmpty()) {
+                    val rollbackTag = "[ROLLBACK_CONTEXT: superseded=${rollback.supersededEntries.size}, compensations=${rollback.compensations.joinToString { "${it.op.name}:${it.target}" }}]"
+                    if (baseInjection != null) "$baseInjection\n$rollbackTag" else rollbackTag
+                } else {
+                    baseInjection
+                }
+                val delta = DeltaFeedbackFormatter.format(decision.patchKind, patchText)
+                if (delta.islandBadgeText.isNotBlank()) {
+                    callbacks.updateStatus(delta.islandBadgeText, isWorking = true)
+                }
+                if (delta.shouldSpeak && delta.shortSpokenEcho.isNotBlank()) {
+                    voiceOutput?.speakMilestone(delta.shortSpokenEcho)
+                }
                 sessionState.prefixCache.setSemiStaticContext(
                     goal = sessionState.effectiveGoal(),
                     customInstructions = prefs.userPreferences
@@ -497,6 +521,7 @@ class AgentOrchestrator(
             sessionState.stepHistory.add("[人工接管恢复] 已保留先前任务记忆与上下文，重新观察屏幕继续执行")
         } else {
             sessionState = TaskSessionState(goal = goal, maxTurns = maxTurns)
+            actionJournal.clear()
             observationManager.reset()
             pipeline.resetTaskState()
             sessionState.actionGuard.reset()
@@ -806,11 +831,16 @@ class AgentOrchestrator(
                                             ) {
                                                 callbacks.updateStatus(StepDescriber.describe(previewStep), isWorking = true)
                                                 speculativeStep = previewStep
-                                                speculativeJob = async {
+                                                actionJournal.record(
+                                                    epoch = planningEpoch,
+                                                    actionName = previewStep.action.name,
+                                                    target = previewStep.text.orEmpty().ifBlank { previewStep.reason.orEmpty() }
+                                                )
+                                                speculativeJob = async specAsync@{
                                                     if (!sessionState.isEpochCurrent(planningEpoch) ||
                                                         sessionState.pendingBargeInHint != null
                                                     ) {
-                                                        return@async app.opensky.android.agent.StepExecResult(
+                                                        return@specAsync app.opensky.android.agent.StepExecResult(
                                                             ok = false,
                                                             summary = "已跳过过期预执行步骤（用户已插话转向）",
                                                             abortedByUser = true
@@ -1369,6 +1399,13 @@ class AgentOrchestrator(
                     sessionState.executedActionsCount++
                     sessionState.lastActionSummary = res.summary
                     sessionState.lastExecutedAction = step.action
+                    if (!specMatch) {
+                        actionJournal.record(
+                            epoch = planningEpoch,
+                            actionName = step.action.name,
+                            target = step.text.orEmpty().ifBlank { step.reason.orEmpty() }
+                        )
+                    }
                     sessionState.completionGuard.onActionExecuted()
                     if (res.ok && stepIdx == 0 && turn <= 3 && step.action == MobileAction.OPEN_APP) {
                         voiceOutput?.speakMilestone(res.summary.substringBefore(" · "))

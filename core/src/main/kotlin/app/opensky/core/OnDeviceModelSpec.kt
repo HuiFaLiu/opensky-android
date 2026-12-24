@@ -20,7 +20,8 @@ data class OnDeviceModelSpec(
     val id: String,
     val fileName: String,
     val approxSizeBytes: Long,
-    val expectedSha256: String? = null
+    val expectedSha256: String? = null,
+    val optional: Boolean = false
 ) {
     val relativePath: String
         get() = "$id/$fileName"
@@ -52,6 +53,15 @@ data class OnDeviceModelSpec(
             fileName = "bge-small-zh-v1.5-int8.onnx",
             approxSizeBytes = 24L * 1024L * 1024L,
             expectedSha256 = null
+        )
+
+        /** Optional pluggable semantic turn detector (not included in [ALL] default list). */
+        val SMART_TURN_V3_2_INT8 = OnDeviceModelSpec(
+            id = "smart-turn-v3.2-int8",
+            fileName = "smart-turn-v3.2-int8.onnx",
+            approxSizeBytes = 8L * 1024L * 1024L,
+            expectedSha256 = null,
+            optional = true
         )
 
         val ALL: List<OnDeviceModelSpec> = listOf(
