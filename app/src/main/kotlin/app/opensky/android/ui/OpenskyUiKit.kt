@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -55,42 +55,33 @@ fun LiquidGlassBackdrop(
     content: @Composable BoxScope.() -> Unit
 ) {
     val palette = LocalSoraPalette.current
+    val bgBrush = remember(palette.bgGradient) { Brush.verticalGradient(palette.bgGradient) }
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(palette.bgGradient))
+            .background(bgBrush)
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val c1 = Offset(w * 0.16f, h * 0.10f)
+                val r1 = (w * 0.78f).coerceAtLeast(1f)
+                val b1 = Brush.radialGradient(listOf(palette.orbPrimary, Color.Transparent), center = c1, radius = r1)
+
+                val c2 = Offset(w * 0.88f, h * 0.28f)
+                val r2 = (w * 0.72f).coerceAtLeast(1f)
+                val b2 = Brush.radialGradient(listOf(palette.orbSecondary, Color.Transparent), center = c2, radius = r2)
+
+                val c3 = Offset(w * 0.24f, h * 0.82f)
+                val r3 = (w * 0.66f).coerceAtLeast(1f)
+                val b3 = Brush.radialGradient(listOf(palette.orbTertiary, Color.Transparent), center = c3, radius = r3)
+
+                onDrawBehind {
+                    drawCircle(brush = b1, radius = r1, center = c1)
+                    drawCircle(brush = b2, radius = r2, center = c2)
+                    drawCircle(brush = b3, radius = r3, center = c3)
+                }
+            }
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(palette.orbPrimary, Color.Transparent),
-                    center = Offset(w * 0.16f, h * 0.10f),
-                    radius = w * 0.78f
-                ),
-                radius = w * 0.78f,
-                center = Offset(w * 0.16f, h * 0.10f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(palette.orbSecondary, Color.Transparent),
-                    center = Offset(w * 0.88f, h * 0.28f),
-                    radius = w * 0.72f
-                ),
-                radius = w * 0.72f,
-                center = Offset(w * 0.88f, h * 0.28f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(palette.orbTertiary, Color.Transparent),
-                    center = Offset(w * 0.24f, h * 0.82f),
-                    radius = w * 0.66f
-                ),
-                radius = w * 0.66f,
-                center = Offset(w * 0.24f, h * 0.82f)
-            )
-        }
         content()
     }
 }
@@ -105,24 +96,29 @@ fun GlassCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val palette = LocalSoraPalette.current
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (onClick != null && pressed) 0.985f else 1f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
         label = "glassCardScale"
     )
-    val borderBrush = if (accentBorder != null) {
-        Brush.verticalGradient(listOf(accentBorder, accentBorder.copy(alpha = accentBorder.alpha * 0.55f)))
-    } else {
-        Brush.verticalGradient(listOf(palette.specularTop, palette.line, palette.specularBottom))
+    val surfaceBrush = remember(palette.surfaceTop, palette.surfaceBottom) {
+        Brush.verticalGradient(listOf(palette.surfaceTop, palette.surfaceBottom))
+    }
+    val borderBrush = remember(accentBorder, palette.specularTop, palette.line, palette.specularBottom) {
+        if (accentBorder != null) {
+            Brush.verticalGradient(listOf(accentBorder, accentBorder.copy(alpha = accentBorder.alpha * 0.55f)))
+        } else {
+            Brush.verticalGradient(listOf(palette.specularTop, palette.line, palette.specularBottom))
+        }
     }
     val baseMod = modifier
         .fillMaxWidth()
         .scale(scale)
         .clip(shape)
-        .background(Brush.verticalGradient(listOf(palette.surfaceTop, palette.surfaceBottom)))
+        .background(surfaceBrush)
         .border(BorderStroke(0.75.dp, borderBrush), shape)
     val clickableMod = if (onClick != null) {
         baseMod.clickable(interactionSource = interactionSource, indication = null, onClick = onClick)

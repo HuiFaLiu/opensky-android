@@ -94,8 +94,11 @@ class OverlayWindowHost(
             val existingView = views[layer]
             val existingOwner = owners[layer]
             if (existingView === view && existingOwner === targetWm) {
-                params[layer] = lp
-                runCatching { targetWm.updateViewLayout(view, lp) }
+                val prevLp = params[layer]
+                if (!layoutParamsEqual(prevLp, lp)) {
+                    params[layer] = lp
+                    runCatching { targetWm.updateViewLayout(view, lp) }
+                }
                 return@runOnMain
             }
             if (existingView != null) {
@@ -124,6 +127,26 @@ class OverlayWindowHost(
                 }
             }
         }
+    }
+
+
+    internal fun layoutParamsEqual(a: WindowManager.LayoutParams?, b: WindowManager.LayoutParams): Boolean {
+        if (a == null) return false
+        if (a.x != b.x || a.y != b.y || a.width != b.width || a.height != b.height ||
+            a.flags != b.flags || a.alpha != b.alpha || a.gravity != b.gravity ||
+            a.type != b.type || a.softInputMode != b.softInputMode || a.format != b.format
+        ) {
+            return false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            a.layoutInDisplayCutoutMode != b.layoutInDisplayCutoutMode
+        ) {
+            return false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && a.fitInsetsTypes != b.fitInsetsTypes) {
+            return false
+        }
+        return true
     }
 
     private fun removeLayerImmediate(layer: Layer) {

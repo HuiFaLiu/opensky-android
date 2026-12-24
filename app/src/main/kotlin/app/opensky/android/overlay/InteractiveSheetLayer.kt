@@ -323,15 +323,22 @@ class InteractiveSheetLayer(
         if (!wasAttached && !OverlayMotion.isReducedMotion(context)) {
             rootContainer.animate().cancel()
             rootContainer.alpha = 0f
-            rootContainer.translationY = if (isToast) (-10f * dp) else (12f * dp)
+            rootContainer.scaleX = 0.97f
+            rootContainer.scaleY = 0.97f
+            rootContainer.translationY = if (isToast) (-10f * dp) else (14f * dp)
             rootContainer.animate()
                 .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
                 .translationY(0f)
-                .setDuration(190L)
+                .setDuration(200L)
                 .setInterpolator(OverlayMotion.emphasizedDecelerate())
+                .withLayer()
                 .start()
         } else {
             rootContainer.alpha = 1f
+            rootContainer.scaleX = 1f
+            rootContainer.scaleY = 1f
             rootContainer.translationY = 0f
         }
     }

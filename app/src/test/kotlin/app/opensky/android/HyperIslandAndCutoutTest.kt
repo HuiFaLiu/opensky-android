@@ -1,6 +1,8 @@
 package app.opensky.android
 
 import org.json.JSONObject
+import app.opensky.android.overlay.ControlAnchorLayer
+import app.opensky.android.ui.OpenskyTokens
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -111,5 +113,35 @@ class HyperIslandAndCutoutTest {
         assertEquals("Sora · 已完成", done)
         assertTrue(active.length <= 14 && running.length <= 14 && done.length <= 14)
         assertFalse(active.contains("浮光") || running.contains("浮光") || done.contains("浮光"))
+    }
+
+    @Test
+    fun `R-21 Dynamic Island cutout bridge exceeds punch-hole width and uses obsidian-black fusion palette in both themes`() {
+        // Xiaomi 14 style 72x72px centered top punch-hole at density 3.0
+        val metrics = ControlAnchorLayer.computeIslandCutoutMetrics(
+            cutoutWidthPx = 72,
+            cutoutHeightPx = 72,
+            isCenterTopCutout = true,
+            density = 3.0f
+        )
+        assertTrue("bridge must exceed physical punch-hole width", metrics.bridgeWidthPx > 72)
+        assertTrue("island height must wrap punch-hole vertically", metrics.minHeightPx >= 102)
+        assertTrue("minimal idle width must remain clearly visible around punch-hole", metrics.minimalMinWidthPx >= 340)
+
+        // No center cutout (e.g. non-cutout or landscape)
+        val noCutout = ControlAnchorLayer.computeIslandCutoutMetrics(
+            cutoutWidthPx = 0,
+            cutoutHeightPx = 0,
+            isCenterTopCutout = false,
+            density = 3.0f
+        )
+        assertEquals(0, noCutout.bridgeWidthPx)
+        assertTrue(noCutout.minHeightPx >= 108)
+
+        // Both light & dark overlay palettes fuse island with pure black punch-hole and white text
+        assertEquals(0xFFF5F7FB.toInt(), OpenskyTokens.OVERLAY_LIGHT.islandText)
+        assertEquals(0xFFF5F7FB.toInt(), OpenskyTokens.OVERLAY_DARK.islandText)
+        assertEquals(0xFF0A0C12.toInt(), OpenskyTokens.OVERLAY_LIGHT.islandBg)
+        assertEquals(0xFF0A0C12.toInt(), OpenskyTokens.OVERLAY_DARK.islandBg)
     }
 }
