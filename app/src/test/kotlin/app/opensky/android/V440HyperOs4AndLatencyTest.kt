@@ -189,4 +189,16 @@ class V440HyperOs4AndLatencyTest {
         val snap = OverlayUiSnapshot(preferNativeIsland = true)
         assertTrue(snap.preferNativeIsland)
     }
+
+    @Test
+    fun shortCriticalText_prefersActionLabelAndFallsBackToStepFraction() {
+        val withAction = HyperIslandNotifier.buildShortCriticalText(3, 10, "正在点击搜索")
+        assertTrue(
+            "Expected concise action text (<= 7 chars), got '$withAction'",
+            withAction.length <= 7 && withAction.contains("点击搜索")
+        )
+        assertEquals("3·点击搜索", withAction)
+        assertEquals("3/10", HyperIslandNotifier.buildShortCriticalText(3, 10, ""))
+        assertEquals("3/10", HyperIslandNotifier.buildShortCriticalText(3, 10, "   "))
+    }
 }

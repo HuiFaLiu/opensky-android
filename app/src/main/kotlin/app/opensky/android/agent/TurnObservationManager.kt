@@ -68,6 +68,33 @@ class TurnObservationManager(
 
     companion object {
         internal const val BLANK_TRANSITIONAL_JPEG_BYTES = 14_336
+        internal const val LOW_CONTROL_FORCE_SCREENSHOT_THRESHOLD = 6
+
+        /**
+         * Visual grounding gate: never skip screenshot capture (`img=NONE`) on step failure,
+         * DETAILED/RECOVERY tiers, sparse trees (controls <= 6), visual media apps, or IME states.
+         */
+        internal fun shouldForceFreshScreenshot(
+            forceScreenshot: Boolean,
+            hasZoomRegion: Boolean,
+            tier: PerceptionTier,
+            isVisualMedia: Boolean,
+            treeShouldForceScreenshot: Boolean,
+            imeVisible: Boolean,
+            controlCount: Int,
+            isStepFailed: Boolean = false,
+            turnIndex: Int = 0,
+            treeHealthScore: Float = 1f
+        ): Boolean =
+            forceScreenshot ||
+                isStepFailed ||
+                hasZoomRegion ||
+                tier != PerceptionTier.FAST ||
+                isVisualMedia ||
+                treeShouldForceScreenshot ||
+                controlCount <= LOW_CONTROL_FORCE_SCREENSHOT_THRESHOLD ||
+                imeVisible ||
+                (turnIndex == 1 && treeHealthScore < 0.72f)
 
         /**
          * Detects ultra-small (<14KB) non-secure transitional blank/loading JPEGs (e.g., Douyin search
@@ -175,7 +202,8 @@ class TurnObservationManager(
         lastSettledFp: Long = 0L,
         lastSettledAtMs: Long = 0L,
         lastSettledControls: List<NormalizedControl> = emptyList(),
-        goalHint: String = ""
+        goalHint: String = "",
+        isStepFailed: Boolean = false
     ): TurnObservation {
         val profile = when (tier) {
             PerceptionTier.FAST -> PerceptionProfile.FAST
@@ -185,7 +213,9 @@ class TurnObservationManager(
         val arbiter = svc.humanPriorityArbiter
 
         // 1. Skip redundant quiet wait if post-action settle just completed on the same UI state
-        val recentlySettled = lastSettledAtMs > 0L &&
+        val recentlySettled = !isStepFailed &&
+            !forceScreenshot &&
+            lastSettledAtMs > 0L &&
             (System.currentTimeMillis() - lastSettledAtMs) < 600L &&
             lastSettledFp != 0L &&
             svc.currentPackageName() == lastSettledPkg &&
@@ -257,14 +287,25 @@ class TurnObservationManager(
             )
         }
 
-        // 5. Visual grounding gate: NEVER run blind on visual/social/e-commerce apps or DETAILED/RECOVERY turns!
-        val needScreenshot = forceScreenshot ||
+        // 5. Visual grounding gate: NEVER run blind on visual/social/e-commerce apps, step failure, sparse trees (<=6), or DETAILED/RECOVERY turns!
+        val isImeVisible = svc.isSoftKeyboardVisible()
+        val mustCaptureFresh = forceScreenshot ||
+            isStepFailed ||
             zoomRegion != null ||
             tier != PerceptionTier.FAST ||
-            isVisualMediaPackage(pkg) ||
-            health.shouldForceScreenshot ||
-            svc.isSoftKeyboardVisible() ||
-            (turnIndex == 1 && health.score < 0.72f)
+            controls.size <= LOW_CONTROL_FORCE_SCREENSHOT_THRESHOLD
+        val needScreenshot = shouldForceFreshScreenshot(
+            forceScreenshot = forceScreenshot,
+            hasZoomRegion = zoomRegion != null,
+            tier = tier,
+            isVisualMedia = isVisualMediaPackage(pkg),
+            treeShouldForceScreenshot = health.shouldForceScreenshot,
+            imeVisible = isImeVisible,
+            controlCount = controls.size,
+            isStepFailed = isStepFailed,
+            turnIndex = turnIndex,
+            treeHealthScore = health.score
+        )
         var shotB64: String? = null
         var frameHash = 0L
         var channel = CaptureChannel.TREE_ONLY_API26_29
@@ -272,7 +313,7 @@ class TurnObservationManager(
         if (needScreenshot) {
             val somList = if (prefs.somVisualEnabled && zoomRegion == null) controls else emptyList()
             val reqEdge = if (somList.isNotEmpty()) profile.maxEdgePx else profile.maxEdgeNoSomPx
-            val preHit = if (!forceScreenshot && zoomRegion == null && tier != PerceptionTier.RECOVERY) {
+            val preHit = if (!mustCaptureFresh) {
                 preCaptureBuffer.consumeIfValid(
                     arbiter = arbiter,
                     packageName = pkg,
@@ -283,9 +324,7 @@ class TurnObservationManager(
             } else null
 
             val somSignature = computeSomSignature(somList)
-            val canSkipEncodeHash = if (!forceScreenshot &&
-                zoomRegion == null &&
-                tier != PerceptionTier.RECOVERY &&
+            val canSkipEncodeHash = if (!mustCaptureFresh &&
                 lastSentPkg == pkg &&
                 lastSentUiFp == fp &&
                 lastSentMaxEdgePx == reqEdge &&
@@ -367,6 +406,34 @@ class TurnObservationManager(
                     yieldReason = "当前页面受系统隐私保护，已自动隐藏悬浮窗并交由你手动操作。",
                     takeoverReason = TakeoverReason.SECURITY_OR_PRIVACY_BARRIER
                 )
+            }
+            if (shot == null && arbiter.isScreenshotAllowed && mustCaptureFresh) {
+                svc.waitForUiQuiet(quietMs = 150L, maxWaitMs = 450L)
+                shot = callbacks.withOverlayHiddenForCapture {
+                    svc.takeScreenJpeg(
+                        somControls = somList,
+                        cropRegion = zoomRegion,
+                        profile = profile,
+                        allowDisplayFallback = true,
+                        skipEncodeIfHashMatches = null,
+                        skipWindowCapture = true
+                    )
+                }
+                if (shot == null && !arbiter.isScreenshotAllowed) {
+                    return TurnObservation(
+                        packageName = pkg,
+                        controls = emptyList(),
+                        visibleText = "",
+                        uiFingerprint = fp,
+                        treeHealth = health,
+                        screenshotBase64 = null,
+                        frameHash = 0L,
+                        captureChannel = CaptureChannel.DISPLAY_FALLBACK_ALPHA_ZERO,
+                        requiresHumanYield = true,
+                        yieldReason = "当前页面受系统隐私保护，已自动隐藏悬浮窗并交由你手动操作。",
+                        takeoverReason = TakeoverReason.SECURITY_OR_PRIVACY_BARRIER
+                    )
+                }
             }
             if (shot != null && arbiter.isScreenshotAllowed &&
                 isLikelyBlankTransitionalFrame(

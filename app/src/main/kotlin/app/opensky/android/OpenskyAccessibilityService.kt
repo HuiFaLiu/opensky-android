@@ -125,6 +125,27 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 combined.startsWith("Sora ") || combined.startsWith("Sora·")
         }
 
+        internal val SUBMIT_BUTTON_LABELS = setOf("搜索", "发送", "search", "send", "确定", "完成", "前往")
+
+        internal fun isSubmitButtonLabel(raw: String?): Boolean {
+            val norm = raw?.trim()?.lowercase().orEmpty()
+            return norm.isNotEmpty() && norm in SUBMIT_BUTTON_LABELS
+        }
+
+        internal fun isTransientSystemUiPackage(pkg: String?): Boolean {
+            val p = pkg?.trim()?.lowercase().orEmpty()
+            if (p.isEmpty()) return false
+            return p == "com.android.systemui" ||
+                p.startsWith("miui.systemui") ||
+                p.startsWith("com.miui.systemui") ||
+                p.startsWith("com.xiaomi.xmsf") ||
+                p.startsWith("com.sohu.inputmethod") ||
+                p.startsWith("com.baidu.input") ||
+                p.startsWith("com.iflytek.inputmethod") ||
+                p.startsWith("com.google.android.inputmethod") ||
+                p.startsWith("com.tencent.wetype")
+        }
+
     }
 
     @Volatile private var cachedNodes: Map<String, AccessibilityNodeInfo> = emptyMap()
@@ -133,6 +154,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
 
     fun isDominantNonNativeSurface(): Boolean = lastSawDominantWebView || lastSawDominantSurfaceView
     private val ignoredTransientOverlayPkgs = setOf("com.miui.screenshot")
+    @Volatile private var lastKnownAppPackage: String = ""
     @Volatile var lastCaptureRawCount: Int = 0
         private set
     @Volatile var lastCaptureTruncated: Boolean = false
@@ -484,11 +506,43 @@ class OpenskyAccessibilityService : AccessibilityService() {
     }
 
     fun currentPackageName(): String {
+        val ownPkg = packageName
         val activePkg = rootInActiveWindow?.packageName?.toString().orEmpty()
-        if (activePkg.isNotEmpty() && activePkg != packageName && activePkg !in ignoredTransientOverlayPkgs) {
+        if (activePkg.isNotEmpty() &&
+            activePkg != ownPkg &&
+            activePkg !in ignoredTransientOverlayPkgs &&
+            !isTransientSystemUiPackage(activePkg)
+        ) {
+            lastKnownAppPackage = activePkg
             return activePkg
         }
-        return orderedInteractiveRoots().firstOrNull()?.packageName?.toString().orEmpty()
+        val appWinPkg = runCatching { windows }.getOrNull().orEmpty()
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { it.layer }
+            .mapNotNull { it.root?.packageName?.toString() }
+            .firstOrNull {
+                it.isNotEmpty() &&
+                    it != ownPkg &&
+                    it !in ignoredTransientOverlayPkgs &&
+                    !isTransientSystemUiPackage(it)
+            }
+        if (!appWinPkg.isNullOrEmpty()) {
+            lastKnownAppPackage = appWinPkg
+            return appWinPkg
+        }
+        val nonTransientRootPkg = orderedInteractiveRoots()
+            .mapNotNull { it.packageName?.toString() }
+            .firstOrNull {
+                it.isNotEmpty() &&
+                    it != ownPkg &&
+                    it !in ignoredTransientOverlayPkgs &&
+                    !isTransientSystemUiPackage(it)
+            }
+        if (!nonTransientRootPkg.isNullOrEmpty()) {
+            lastKnownAppPackage = nonTransientRootPkg
+            return nonTransientRootPkg
+        }
+        return lastKnownAppPackage
     }
 
     /**
@@ -1246,29 +1300,55 @@ class OpenskyAccessibilityService : AccessibilityService() {
         }.getOrDefault(false)
     }
 
+    private fun dispatchTapAtPx(cx: Int, cy: Int): Boolean {
+        val path = Path().apply { moveTo(cx.toFloat(), cy.toFloat()) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 48L))
+            .build()
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    }
+
     private fun clickSubmitFallbackButton(roots: List<AccessibilityNodeInfo>): Boolean {
-        val exactTargets = setOf("搜索", "发送", "search", "send", "确定", "完成")
-        var fallback: AccessibilityNodeInfo? = null
+        val (sw, sh) = screenSize()
+        val rect = Rect()
+
+        fun tryClickOrTapSubmitNode(node: AccessibilityNodeInfo): Boolean {
+            if (runCatching { node.isClickable }.getOrDefault(false) &&
+                runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+            ) {
+                return true
+            }
+            var parent = runCatching { node.parent }.getOrNull()
+            var hops = 0
+            while (parent != null && hops < 3) {
+                val curParent = parent
+                if (runCatching { curParent.isClickable }.getOrDefault(false) &&
+                    runCatching { curParent.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+                ) {
+                    return true
+                }
+                parent = runCatching { curParent.parent }.getOrNull()
+                hops++
+            }
+            runCatching { node.getBoundsInScreen(rect) }
+            if (!rect.isEmpty) {
+                val cx = rect.centerX()
+                val cy = rect.centerY()
+                if (cx in 1 until sw && cy in 1 until sh) {
+                    return dispatchTapAtPx(cx, cy)
+                }
+            }
+            return false
+        }
+
         fun walk(node: AccessibilityNodeInfo?, depth: Int): Boolean {
             if (node == null || depth > 28) return false
             val visible = runCatching { node.isVisibleToUser }.getOrDefault(false)
             if (!visible) return false
-            val clickable = runCatching { node.isClickable }.getOrDefault(false)
             val text = runCatching { node.text?.toString()?.trim() }.getOrNull().orEmpty()
             val desc = runCatching { node.contentDescription?.toString()?.trim() }.getOrNull().orEmpty()
-            val normText = text.lowercase()
-            val normDesc = desc.lowercase()
-            if (clickable && (normText in exactTargets || normDesc in exactTargets)) {
-                return runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
-            }
-            if (fallback == null && clickable && exactTargets.any { t ->
-                    normText.startsWith(t) || normDesc.startsWith(t)
-                }
-            ) {
-                val cls = runCatching { node.className?.toString().orEmpty().lowercase() }.getOrDefault("")
-                if (cls.contains("button") || cls.contains("textview") || cls.contains("imageview")) {
-                    fallback = node
-                }
+            if (isSubmitButtonLabel(text) || isSubmitButtonLabel(desc)) {
+                if (tryClickOrTapSubmitNode(node)) return true
             }
             val count = runCatching { node.childCount }.getOrDefault(0)
             for (i in 0 until minOf(count, 24)) {
@@ -1279,9 +1359,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
         for (r in roots.take(3)) {
             if (walk(r, 0)) return true
         }
-        return fallback?.let {
-            runCatching { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
-        } ?: false
+        return false
     }
 
     fun runSystemAction(name: String, number: Int? = null): Boolean {

@@ -45,6 +45,15 @@ class StepExecutionPipeline(
     private var lastScreenshotPkg: String = ""
     private var lastScreenshotAtMs: Long = 0L
 
+    companion object {
+        internal const val MIN_WAIT_MS = 250L
+        internal const val MAX_WAIT_MS = 1_200L
+        internal const val DEFAULT_WAIT_MS = 600L
+
+        internal fun clampWaitDurationMs(durationMs: Int?): Long =
+            (durationMs?.toLong() ?: DEFAULT_WAIT_MS).coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)
+    }
+
     fun resetTaskState() {
         lastScreenshotFp = 0L
         lastScreenshotFrameHash = 0L
@@ -76,8 +85,8 @@ class StepExecutionPipeline(
         priorResult: StepExecResult
     ): StepExecResult {
         if (!priorResult.ok || priorResult.afterControls != null) return priorResult
-        val quietMs = if (step.action == MobileAction.TYPE) 120L else 180L
-        svc.waitForUiQuiet(quietMs = quietMs, maxWaitMs = 550L)
+        val quietMs = if (step.action == MobileAction.TYPE) 90L else 130L
+        svc.waitForUiQuiet(quietMs = quietMs, maxWaitMs = 400L)
         val afterPkg = svc.currentPackageName()
         val afterFp = svc.fastUiFingerprint()
         val afterControls = svc.captureControls(maxNodesOverride = 120)
@@ -135,7 +144,7 @@ class StepExecutionPipeline(
         } else 0L
         if (step.action == MobileAction.TYPE) {
             // Short settle if IME is already open, else allow focus animation to settle
-            delay(if (svc.isSoftKeyboardVisible()) 50L else 130L)
+            delay(if (svc.isSoftKeyboardVisible()) 35L else 95L)
             if (arbiter.state != ArbiterState.AGENT_ACTIVE) {
                 return StepExecResult(false, "已让权给人工操作", yieldedToHuman = true, yieldReason = "人工介入中")
             }
@@ -260,11 +269,13 @@ class StepExecutionPipeline(
         if (isTapLike) {
             if (!isLastInBatch) {
                 // Guarantee minimum inter-tap cadence on dense keypads (e.g. Xiaomi Calculator) so synthetic taps never coalesce/drop
-                delay(180L)
+                delay(130L)
             } else if (settle.maxSettleMs > 0L) {
+                val tightenedQuietMs = ((settle.noChangeTimeoutMs * 3L) / 4L).coerceIn(80L, 190L)
+                val tightenedMaxWaitMs = ((settle.maxSettleMs * 3L) / 4L).coerceAtLeast(350L)
                 svc.waitForUiQuiet(
-                    quietMs = settle.noChangeTimeoutMs.coerceIn(100L, 260L),
-                    maxWaitMs = settle.maxSettleMs
+                    quietMs = tightenedQuietMs,
+                    maxWaitMs = tightenedMaxWaitMs
                 )
             }
             val afterPkg = svc.currentPackageName()
@@ -401,9 +412,11 @@ class StepExecutionPipeline(
         }
 
         if (step.action == MobileAction.TYPE && isLastInBatch && settle.maxSettleMs > 0L) {
+            val tightenedQuietMs = ((settle.noChangeTimeoutMs * 3L) / 4L).coerceIn(80L, 190L)
+            val tightenedMaxWaitMs = ((settle.maxSettleMs * 3L) / 4L).coerceAtLeast(280L)
             svc.waitForUiQuiet(
-                quietMs = settle.noChangeTimeoutMs.coerceIn(100L, 260L),
-                maxWaitMs = settle.maxSettleMs
+                quietMs = tightenedQuietMs,
+                maxWaitMs = tightenedMaxWaitMs
             )
         }
         var summary = StepDescriber.describe(step, controls)
@@ -529,7 +542,7 @@ class StepExecutionPipeline(
             MobileAction.SHOW_NUMBERS -> { callbacks.showNumberBadges(controls); true }
             MobileAction.HIDE_NUMBERS -> { callbacks.hideNumberBadges(); true }
             MobileAction.LABEL -> { callbacks.showVisualLabel(step.text.orEmpty(), step.x ?: 500, step.y ?: 500); true }
-            MobileAction.WAIT -> { delay((step.durationMs ?: 700).toLong().coerceIn(100L, 4_000L)); true }
+            MobileAction.WAIT -> { delay(clampWaitDurationMs(step.durationMs)); true }
             MobileAction.ZOOM, MobileAction.ASK_USER, MobileAction.RECALL_SCREEN, MobileAction.DONE -> true
         }
     }

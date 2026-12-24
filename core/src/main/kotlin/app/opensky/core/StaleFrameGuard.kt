@@ -30,6 +30,35 @@ object StaleFrameGuard {
         MobileAction.TYPE
     )
 
+    private val TRANSIENT_EXACT_PACKAGES = setOf(
+        "com.android.systemui",
+        "com.xiaomi.xmsf"
+    )
+
+    private val TRANSIENT_PREFIX_PACKAGES = listOf(
+        "miui.systemui",
+        "com.miui.systemui",
+        "com.sohu.inputmethod",
+        "com.baidu.input",
+        "com.iflytek.inputmethod",
+        "com.google.android.inputmethod",
+        "com.tencent.wetype"
+    )
+
+    internal fun isTransientOverlayPackage(pkg: String): Boolean {
+        val normalized = pkg.trim().lowercase()
+        if (normalized.isEmpty()) return false
+        return normalized in TRANSIENT_EXACT_PACKAGES ||
+            TRANSIENT_PREFIX_PACKAGES.any { normalized.startsWith(it) }
+    }
+
+    private fun isRealPackageChange(beforePkg: String, currentPkg: String): Boolean =
+        beforePkg.isNotBlank() &&
+            currentPkg.isNotBlank() &&
+            beforePkg != currentPkg &&
+            !isTransientOverlayPackage(beforePkg) &&
+            !isTransientOverlayPackage(currentPkg)
+
     fun requiresFreshFrame(steps: List<ActionStep>): Boolean =
         steps.any { it.action in UI_DEPENDENT_ACTIONS }
 
@@ -43,7 +72,7 @@ object StaleFrameGuard {
         if (!requiresFreshFrame(steps)) {
             return StaleFrameVerdict(StaleFrameStatus.FRESH)
         }
-        if (plannedPkg.isNotBlank() && livePkg.isNotBlank() && plannedPkg != livePkg) {
+        if (isRealPackageChange(plannedPkg, livePkg)) {
             return StaleFrameVerdict(
                 status = StaleFrameStatus.STALE_PACKAGE_CHANGED,
                 reason = "STALE_FRAME: Foreground app switched from $plannedPkg to $livePkg during model thinking. Aborted stale click; re-observe the current screen."
@@ -80,7 +109,7 @@ object StaleFrameGuard {
         if (nextStep.action !in UI_DEPENDENT_ACTIONS) {
             return StaleFrameVerdict(StaleFrameStatus.FRESH)
         }
-        if (prevPkg.isNotBlank() && livePkg.isNotBlank() && prevPkg != livePkg) {
+        if (isRealPackageChange(prevPkg, livePkg)) {
             return StaleFrameVerdict(
                 status = StaleFrameStatus.STALE_PACKAGE_CHANGED,
                 reason = "MID_BATCH_ABORT: Foreground app switched from $prevPkg to $livePkg after ${lastExecuted.action.wire}. Skipped remaining batch steps; re-observe."

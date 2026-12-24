@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import app.opensky.core.IslandStatusSanitizer
 import org.json.JSONObject
 
 /**
@@ -95,6 +96,51 @@ class HyperIslandNotifier(private val context: Context) {
             }.getOrDefault(false)
         }
 
+        private val stepPrefixRegex = Regex("""^第\s*\d+(?:\s*/\s*\d+)?\s*步\s*[·:：\-]?\s*""")
+        private val soraPrefixRegex = Regex("""^Sora\s*[·:：\-]?\s*""", RegexOption.IGNORE_CASE)
+        private val ongoingPrefixRegex = Regex("""^正在\s*""")
+
+        /**
+         * Strips boilerplate prefixes and sanitizes raw step status into a concise action label
+         * suitable for HyperOS 4 Super Island and Android 16 status-bar chips.
+         */
+        internal fun compactActionLabel(rawStatus: String, maxChars: Int = 6): String {
+            var cleaned = rawStatus.trim()
+            if (cleaned.isEmpty() || cleaned.equals("Sora", ignoreCase = true)) return ""
+            repeat(2) {
+                cleaned = cleaned
+                    .replace(stepPrefixRegex, "")
+                    .replace(soraPrefixRegex, "")
+                    .replace(ongoingPrefixRegex, "")
+                    .trim()
+            }
+            if (cleaned.isEmpty() || cleaned.equals("Sora", ignoreCase = true)) return ""
+            val sanitized = IslandStatusSanitizer.sanitize(cleaned, isWorking = true, maxChars = maxChars + 2)
+                .trim()
+                .trimEnd('…')
+                .replace(ongoingPrefixRegex, "")
+                .trim()
+            if (sanitized.isEmpty() || sanitized.equals("Sora", ignoreCase = true)) return ""
+            return sanitized.take(maxChars)
+        }
+
+        /**
+         * Android 16 / HyperOS 4 status-bar chip recommends <= 7 characters (max 96dp) to avoid truncation/drop.
+         * Prefers the concise real action label over a bare step fraction like "4/60".
+         */
+        fun buildShortCriticalText(step: Int, totalSteps: Int, statusText: String): String {
+            val label = compactActionLabel(statusText, maxChars = 6)
+            if (label.isNotBlank()) {
+                return if (step > 0 && label.length <= 4) {
+                    val prefix = "$step·"
+                    if (prefix.length + label.length <= 7) "$prefix$label" else label.take(6)
+                } else {
+                    label.take(6)
+                }
+            }
+            return if (totalSteps > 0) "$step/$totalSteps" else "执行中"
+        }
+
         /** Android 16 status-bar chip recommends < 7 characters (max 96dp) to avoid truncation/drop. */
         fun buildShortCriticalText(step: Int, totalSteps: Int, isCompleted: Boolean): String = when {
             isCompleted -> "已完成"
@@ -118,6 +164,7 @@ class HyperIslandNotifier(private val context: Context) {
         ): String {
             val safeProtocol = protocolVersion.coerceIn(1, 3)
             val progressPct = if (totalSteps > 0) ((step.coerceAtLeast(0) * 100) / totalSteps).coerceIn(0, 100) else 0
+            val compactAction = if (!isCompleted && !cancel) compactActionLabel(content, maxChars = 6) else ""
             val rightChip = when {
                 isCompleted -> "完成"
                 totalSteps > 0 -> "$step/$totalSteps"
@@ -126,13 +173,14 @@ class HyperIslandNotifier(private val context: Context) {
 
             fun assemble(tLimit: Int, cLimit: Int): String {
                 val safeTitle = title.trim().take(tLimit).ifBlank { "Sora" }
+                val islandLeftTitle = compactAction.ifBlank { safeTitle }.take(tLimit)
                 val safeContent = content.trim().take(cLimit).ifBlank { "正在执行操作" }
                 val picRef = JSONObject()
                     .put("type", 1)
                     .put("pic", "miui.focus.pic_opensky")
 
                 val textInfo = JSONObject()
-                    .put("title", safeTitle)
+                    .put("title", islandLeftTitle)
                     .put("content", safeContent)
                     .put("colorTitle", "#111827")
                     .put("colorTitleDark", "#FFFFFF")
@@ -398,9 +446,15 @@ class HyperIslandNotifier(private val context: Context) {
         clearAutoDismiss()
         if (sessionStartMs == 0L || step <= 1) sessionStartMs = System.currentTimeMillis()
         val tierSuffix = if (tierTag.isNotBlank()) " · $tierTag" else ""
-        val title = if (totalSteps > 0) "Sora · $step/$totalSteps$tierSuffix" else "Sora 正在执行$tierSuffix"
         val cleanStatus = statusText.trim().ifBlank { "正在观察并规划..." }
-        val shortChip = buildShortCriticalText(step, totalSteps, isCompleted = false)
+        val compactAction = compactActionLabel(cleanStatus, maxChars = 6)
+        val title = when {
+            compactAction.isNotBlank() && totalSteps > 0 -> "$compactAction · $step/$totalSteps$tierSuffix"
+            compactAction.isNotBlank() -> "$compactAction$tierSuffix"
+            totalSteps > 0 -> "Sora · $step/$totalSteps$tierSuffix"
+            else -> "Sora 正在执行$tierSuffix"
+        }
+        val shortChip = buildShortCriticalText(step, totalSteps, cleanStatus)
         val protoVer = focusProtocolVersion(context)
         val xiaomiFocusAllowed = isXiaomiDevice() &&
             (supportsHyperIsland() || protoVer >= 2) &&

@@ -80,6 +80,7 @@ class ActionGuard {
     private var lastTypedPkg: String = ""
     private var lastTypedTextNormalized: String = ""
     private var consecutiveSamePkgTypes: Int = 0
+    private var consecutiveFailedEnterTurns: Int = 0
     private val recentSignatures = ArrayDeque<String>()
     private val recentStates = ArrayDeque<StateKey>()
 
@@ -93,6 +94,7 @@ class ActionGuard {
         lastTypedPkg = ""
         lastTypedTextNormalized = ""
         consecutiveSamePkgTypes = 0
+        consecutiveFailedEnterTurns = 0
         recentSignatures.clear()
         recentStates.clear()
     }
@@ -119,7 +121,8 @@ class ActionGuard {
         afterUiFp: Long = 0L,
         beforePkg: String = "",
         afterPkg: String = "",
-        isLauncherAfter: Boolean = false
+        isLauncherAfter: Boolean = false,
+        stepFailed: Boolean = false
     ): GuardVerdict {
         val sig = signatureOf(steps)
         val hasBothHashes = beforeHash != 0L && afterHash != 0L
@@ -193,6 +196,16 @@ class ActionGuard {
             }
         }
 
+        val hasEnterSubmitAction = steps.any {
+            it.action == MobileAction.SYSTEM_ACTION &&
+                it.text.orEmpty().trim().lowercase() in SUBMIT_SYSTEM_ACTIONS
+        }
+        if (hasEnterSubmitAction && (stepFailed || screenUnchanged)) {
+            consecutiveFailedEnterTurns += 1
+        } else {
+            consecutiveFailedEnterTurns = 0
+        }
+
         // 1. Unexpected app exit back to launcher (crash or inadvertent Back-out)
         val intentionalHomeOrSwitch = steps.any {
             (it.action == MobileAction.SYSTEM_ACTION && it.text.orEmpty().trim().lowercase() in setOf("home", "recents")) ||
@@ -239,6 +252,16 @@ class ActionGuard {
                 kind = GuardKind.STAGNANT_LOOP,
                 severity = GuardSeverity.CRITICAL,
                 message = "CRITICAL INPUT-SUBMIT CHURN DETECTED: You have typed into the same app (${afterPkg.ifBlank { beforePkg }}) $consecutiveSamePkgTypes turns in a row without submitting or advancing. Do NOT call type again! Dismiss the soft keyboard with system_action(\"back\") if it covers the Send/Search button, or click the Send/Search icon directly."
+            )
+        }
+
+        // 2c. Enter/submit circuit breaker: stop wasting turns repeating failed system_action("enter")
+        if ((consecutiveFailedEnterTurns >= 1 && screenUnchanged) || consecutiveFailedEnterTurns >= 2) {
+            val severity = if (consecutiveFailedEnterTurns >= 2) GuardSeverity.CRITICAL else GuardSeverity.WARNING
+            return GuardVerdict(
+                kind = GuardKind.STAGNANT_LOOP,
+                severity = severity,
+                message = "ENTER/SUBMIT FAILED: system_action(\"enter\") did not submit on this app. Do NOT call system_action(\"enter\") again! Directly TAP or CLICK_NUMBER the visible '搜索'/'发送' button in the top-right or bottom-right."
             )
         }
 
@@ -340,6 +363,6 @@ class ActionGuard {
 
     companion object {
         private val SUBMIT_LABELS = setOf("发送", "搜索", "确定", "send", "search")
-        private val SUBMIT_SYSTEM_ACTIONS = setOf("enter", "search", "send")
+        private val SUBMIT_SYSTEM_ACTIONS = setOf("enter", "search", "submit", "send")
     }
 }

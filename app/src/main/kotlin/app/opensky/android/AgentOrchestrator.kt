@@ -98,6 +98,7 @@ class AgentOrchestrator(
     @Volatile private var lastPausedGoal: String? = null
     @Volatile private var lastTaskContext: app.opensky.core.LastTaskContext? = null
     @Volatile private var lastTaskSessionState: TaskSessionState? = null
+    @Volatile private var lastCompletedTaskContext: String = ""
     @Volatile private var activePlanJob: Job? = null
     @Volatile private var activeSpeculativeJob: Job? = null
 
@@ -483,6 +484,7 @@ class AgentOrchestrator(
                         }
                     }
                     if (allLocalOk) {
+                        lastCompletedTaskContext = "上次任务目标: $input\n执行结果: ${route.summary.take(260)}"
                         finishSuccess("本地直达完成", route.summary, "极速本地直达", t0, pills)
                     } else if (prefs.apiKey.isNotBlank() || prefs.apiBaseUrl.contains("127.0.0.1")) {
                         runVisionAgentLoop(input, token, t0)
@@ -517,14 +519,18 @@ class AgentOrchestrator(
                 is ProtocolRouteDecision.PureChat -> {
                     app.opensky.android.agent.SoraLog.info(
                         "INTENT_GATE_CHAT",
-                        "voice=$fromVoice noScreenshot=true"
+                        "voice=$fromVoice noScreenshot=true hasRecentTask=${lastCompletedTaskContext.isNotBlank()}"
                     )
                     if (prefs.apiKey.isBlank() && !prefs.apiBaseUrl.contains("127.0.0.1") && !prefs.apiBaseUrl.contains("localhost")) {
                         finishError("尚未配置 API Key", "请前往「设置」页填写模型 API Key（或配置本地 Ollama 地址）后再使用 AI 对话与规划。")
                         return
                     }
                     callbacks.updateStatus("思考中…", isWorking = true)
-                    val reply = aiClient.answerConversationOnly(input, conversationMemory.history())
+                    val reply = aiClient.answerConversationOnly(
+                        userRequest = input,
+                        history = conversationMemory.history(),
+                        recentTaskContext = lastCompletedTaskContext
+                    )
                     conversationMemory.recordUser(input)
                     conversationMemory.recordAssistant(reply)
                     finishSuccess("Sora 回复", reply, "纯文本对话", t0)
@@ -776,7 +782,8 @@ class AgentOrchestrator(
                     lastSettledFp = sessionState.lastSettledFp,
                     lastSettledAtMs = sessionState.lastSettledAtMs,
                     lastSettledControls = sessionState.lastSettledControls,
-                    goalHint = sessionState.effectiveGoal()
+                    goalHint = sessionState.effectiveGoal(),
+                    isStepFailed = (tierDecision.reason == "step_failed" || sessionState.lastTurnFailed)
                 )
                 forceScreenshotNextTurn = false
                 val shotB64ForTrace = obs.screenshotBase64
@@ -925,7 +932,7 @@ class AgentOrchestrator(
                                 onStreamText = { partial ->
                                     if (sessionGuard.isActive(token) && partial.isNotBlank()) {
                                         val clean = app.opensky.core.IslandStatusSanitizer.sanitize(partial, isWorking = true)
-                                        callbacks.updateStatus(clean, isWorking = true)
+                                        callbacks.updateStatus(clean.ifBlank { "执行第 ${turn} 步" }, isWorking = true)
                                     }
                                 },
                                 onStepPreview = { previewStep ->
@@ -952,7 +959,10 @@ class AgentOrchestrator(
                                                 sessionState.isEpochCurrent(planningEpoch) &&
                                                 sessionState.pendingBargeInHint == null
                                             ) {
-                                                callbacks.updateStatus(StepDescriber.describe(previewStep), isWorking = true)
+                                                callbacks.updateStatus(
+                                                    StepDescriber.describe(previewStep).ifBlank { "执行第 ${turn} 步" },
+                                                    isWorking = true
+                                                )
                                                 speculativeStep = previewStep
                                                 actionJournal.record(
                                                     epoch = planningEpoch,
@@ -1479,7 +1489,7 @@ class AgentOrchestrator(
                         progressText,
                         isWorking = true
                     )
-                    callbacks.updateStatus(cleanStep, isWorking = true)
+                    callbacks.updateStatus(cleanStep.ifBlank { "执行第 ${turn} 步" }, isWorking = true)
                     val specMatch = stepIdx == 0 && speculativeResult != null && speculativeStep != null &&
                         speculativeStep!!.action == step.action &&
                         speculativeStep!!.number == step.number &&
@@ -1613,7 +1623,8 @@ class AgentOrchestrator(
                         afterUiFp = afterFp,
                         beforePkg = obs.packageName,
                         afterPkg = afterPkg,
-                        isLauncherAfter = isLauncherAfter
+                        isLauncherAfter = isLauncherAfter,
+                        stepFailed = (turnFailed || sessionState.lastTurnFailed)
                     )
                     if (verdict.severity != GuardSeverity.NONE) {
                         lastGuardHint = listOfNotNull(lastGuardHint, verdict.message).joinToString("\n")
@@ -1742,6 +1753,7 @@ class AgentOrchestrator(
                 lastTaskSessionState = null
                 lastPausedGoal = null
                 val reply = out.plan.spokenReply.ifBlank { out.plan.doneEvidence.ifBlank { "已完成" } }
+                lastCompletedTaskContext = "上次任务目标: $goal\n执行结果: ${reply.take(260)}"
                 app.opensky.android.agent.TaskTraceRecorder.finishSession("COMPLETED", reply)
                 app.opensky.android.agent.AgentTelemetryBus.recordPlanOutcome("done")
                 conversationMemory.recordUser(goal)
@@ -1767,10 +1779,12 @@ class AgentOrchestrator(
                 callbacks.updateStatus("已取消任务", isWorking = false)
             }
             is PlanOutcome.Failed -> {
-                app.opensky.android.agent.TaskTraceRecorder.finishSession("FAILED", out.error.message ?: "达到最大步数")
+                val failDetail = out.error.message ?: "达到最大步数"
+                lastCompletedTaskContext = "上次任务目标: $goal\n执行结果: 任务未完成（${failDetail.take(220)}）"
+                app.opensky.android.agent.TaskTraceRecorder.finishSession("FAILED", failDetail)
                 app.opensky.android.agent.AgentTelemetryBus.recordPlanOutcome("failed")
-                saveResumableContext(goal, app.opensky.core.TaskTerminationReason.FAILED, out.error.message ?: "达到最大步数")
-                finishError("任务未完成", out.error.message ?: "达到最大步数")
+                saveResumableContext(goal, app.opensky.core.TaskTerminationReason.FAILED, failDetail)
+                finishError("任务未完成", failDetail)
             }
         }
     }
