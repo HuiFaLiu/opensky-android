@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 560" width="1160" height="560" role="img" aria-label="Sora v5.0 Overlay and Multi-OEM Dynamic Island Anatomy">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B101D"/>
+      <stop offset="50%" stop-color="#0A0E19"/>
+      <stop offset="100%" stop-color="#131024"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="24%" cy="52%" r="36%">
+      <stop offset="0%" stop-color="#0A84FF" stop-opacity="0.28"/>
+      <stop offset="65%" stop-color="#6366F1" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#0A84FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edgeGlow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#28334E" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#141A2A" stop-opacity="0.94"/>
+    </linearGradient>
+    <linearGradient id="spec" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+    </linearGradient>
+    <style>
+      .f { font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
+      .h1 { font-size: 20px; font-weight: 700; fill: #F8FAFC; }
+      .sub { font-size: 12px; fill: #94A3B8; }
+      .ct { font-size: 13.5px; font-weight: 700; fill: #F8FAFC; }
+      .cs { font-size: 11.5px; fill: #94A3B8; }
+      .tag { font-size: 11px; font-weight: 700; fill: #E2E8F0; }
+      .som { font-size: 10px; font-weight: 700; fill: #FFFFFF; }
+    </style>
+  </defs>
+
+  <rect width="1160" height="560" rx="22" fill="url(#bg)"/>
+  <rect width="1160" height="560" rx="22" fill="url(#glow)"/>
+  <rect x="0.75" y="0.75" width="1158.5" height="558.5" rx="21.5" fill="none" stroke="url(#spec)" stroke-width="1.2"/>
+
+  <text x="34" y="42" class="f h1">三层悬浮交互 × 状态栏灵动岛 / HyperOS 4.0 超级岛适配 (v5.0)</text>
+  <text x="34" y="62" class="f sub">多 OEM 挖孔融合与状态栏单行约束 · 半透明侧边手势条 · 不透明防透底抽屉 · 隐私页 0ms 强拆</text>
+
+  <!-- LEFT: PHONE MOCKUP -->
+  <g transform="translate(88, 92)">
+    <rect x="0" y="0" width="236" height="438" rx="34" fill="#090D16" stroke="#334155" stroke-width="2.5"/>
+    <!-- L1 Edge Glow -->
+    <rect x="7" y="7" width="222" height="424" rx="28" fill="#101727" stroke="url(#edgeGlow)" stroke-width="3"/>
+
+    <!-- Status-bar confined single-row island fusing with punch-hole -->
+    <text x="20" y="25" class="f" font-size="9.5" fill="#94A3B8">19:00</text>
+    <rect x="52" y="11" width="132" height="22" rx="11" fill="#020617" stroke="url(#spec)" stroke-width="1"/>
+    <circle cx="64" cy="22" r="3.5" fill="#0A84FF"/>
+    <text x="72" y="25.5" class="f" font-size="8.5" font-weight="600" fill="#E2E8F0">搜索</text>
+    <circle cx="118" cy="22" r="5" fill="#0F172A" stroke="#334155" stroke-width="1"/>
+    <text x="132" y="25.5" class="f" font-size="8.5" font-weight="700" fill="#93C5FD">2/12</text>
+    <text x="196" y="25" class="f" font-size="9.5" fill="#94A3B8">5G</text>
+
+    <!-- Mock App Content + SoM -->
+    <rect x="20" y="54" width="196" height="42" rx="11" fill="#1B2336" stroke="#2D3A54"/>
+    <text x="32" y="79" class="f" font-size="10.5" fill="#94A3B8">搜索商品或内容…</text>
+    <rect x="192" y="49" width="20" height="16" rx="5" fill="#0A84FF"/>
+    <text x="202" y="60" class="f som" text-anchor="middle">1</text>
+
+    <rect x="20" y="110" width="92" height="72" rx="11" fill="#1B2336" stroke="#2D3A54"/>
+    <rect x="124" y="110" width="92" height="72" rx="11" fill="#1B2336" stroke="#2D3A54"/>
+    <rect x="94" y="105" width="20" height="16" rx="5" fill="#6366F1"/>
+    <text x="104" y="116" class="f som" text-anchor="middle">2</text>
+    <rect x="198" y="105" width="20" height="16" rx="5" fill="#6366F1"/>
+    <text x="208" y="116" class="f som" text-anchor="middle">3</text>
+
+    <rect x="20" y="196" width="150" height="44" rx="11" fill="#1B2336" stroke="#2D3A54"/>
+    <rect x="152" y="191" width="20" height="16" rx="5" fill="#30D158"/>
+    <text x="162" y="202" class="f som" text-anchor="middle">4</text>
+
+    <!-- L2B Translucent Edge Handle -->
+    <rect x="194" y="220" width="30" height="76" rx="15" fill="url(#glass)" stroke="url(#spec)" stroke-width="1.1"/>
+    <circle cx="209" cy="240" r="10" fill="#0A84FF" fill-opacity="0.22"/>
+    <rect x="205.5" y="235.5" width="2.5" height="9" rx="1" fill="#F8FAFC"/>
+    <rect x="210" y="235.5" width="2.5" height="9" rx="1" fill="#F8FAFC"/>
+    <line x1="201" y1="258" x2="217" y2="258" stroke="#FFFFFF" stroke-opacity="0.16"/>
+    <rect x="204.5" y="271" width="9" height="9" rx="2" fill="#FF453A"/>
+
+    <!-- L3 Opaque Bottom Sheet -->
+    <rect x="14" y="324" width="208" height="96" rx="18" fill="#121826" stroke="url(#spec)" stroke-width="1.2"/>
+    <text x="26" y="347" class="f" font-size="10.5" font-weight="700" fill="#F8FAFC">改成去冰少糖</text>
+    <text x="98" y="347" class="f" font-size="10" fill="#86EFAC">已调整目标</text>
+    <g transform="translate(26, 360)" fill="#38BDF8">
+      <rect x="0" y="6" width="3" height="10" rx="1.5"/>
+      <rect x="7" y="2" width="3" height="18" rx="1.5" fill="#60A5FA"/>
+      <rect x="14" y="0" width="3" height="22" rx="1.5" fill="#818CF8"/>
+      <rect x="21" y="4" width="3" height="14" rx="1.5" fill="#34D399"/>
+      <rect x="28" y="6" width="3" height="10" rx="1.5"/>
+    </g>
+    <rect x="150" y="360" width="60" height="24" rx="12" fill="#0A84FF"/>
+    <text x="180" y="376" class="f" font-size="10" font-weight="700" fill="#FFFFFF" text-anchor="middle">发送 ↑</text>
+    <text x="26" y="408" class="f" font-size="9" fill="#94A3B8">不透明防透底 · IME 自适应抬升</text>
+  </g>
+
+  <!-- Callout Lines -->
+  <line x1="272" y1="114" x2="394" y2="138" stroke="#818CF8" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <circle cx="272" cy="114" r="3.5" fill="#818CF8"/>
+  <line x1="312" y1="164" x2="394" y2="246" stroke="#38BDF8" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <circle cx="312" cy="164" r="3.5" fill="#38BDF8"/>
+  <line x1="312" y1="350" x2="394" y2="356" stroke="#34D399" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <circle cx="312" cy="350" r="3.5" fill="#34D399"/>
+  <line x1="310" y1="464" x2="394" y2="464" stroke="#FBBF24" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <circle cx="310" cy="464" r="3.5" fill="#FBBF24"/>
+
+  <!-- RIGHT: 4 LAYER DETAIL CARDS -->
+  <g transform="translate(400, 92)">
+    <rect width="726" height="96" rx="15" fill="url(#glass)" stroke="#818CF8" stroke-opacity="0.55"/>
+    <rect x="16" y="14" width="104" height="22" rx="11" fill="#6366F1" fill-opacity="0.24"/>
+    <text x="68" y="29" class="f tag" text-anchor="middle" fill="#C7D2FE">L2A 灵动岛</text>
+    <text x="134" y="30" class="f ct">状态栏单行灵动岛 × HyperOS 4.0 原生超级岛协同</text>
+    <text x="16" y="54" class="f cs">• 自动检测各厂商挖孔位置与状态栏高度，将单行精简岛严格限定在状态栏内零遮挡正文</text>
+    <text x="16" y="76" class="f cs">• 接入 IslandStatusSanitizer 清洗冗余文案；小米 HyperOS 4.0 启用原生超级岛时自动抑制重复浮窗</text>
+  </g>
+
+  <g transform="translate(400, 202)">
+    <rect width="726" height="96" rx="15" fill="url(#glass)" stroke="#38BDF8" stroke-opacity="0.5"/>
+    <rect x="16" y="14" width="104" height="22" rx="11" fill="#0A84FF" fill-opacity="0.22"/>
+    <text x="68" y="29" class="f tag" text-anchor="middle" fill="#7DD3FC">L1 氛围画布</text>
+    <text x="134" y="30" class="f ct">AmbientCanvasLayer · 边缘微光与 SoM 编号透传</text>
+    <text x="16" y="54" class="f cs">• 全程 FLAG_NOT_TOUCHABLE 零拦截触摸，符合 Android 12+ Untrusted Touch 不透明度规范</text>
+    <text x="16" y="76" class="f cs">• API 34+ 优先 takeScreenshotOfWindow 零闪烁直截；低版本通过 alpha=0f 隐身保活热区</text>
+  </g>
+
+  <g transform="translate(400, 312)">
+    <rect width="726" height="96" rx="15" fill="url(#glass)" stroke="#34D399" stroke-opacity="0.5"/>
+    <rect x="16" y="14" width="104" height="22" rx="11" fill="#30D158" fill-opacity="0.22"/>
+    <text x="68" y="29" class="f tag" text-anchor="middle" fill="#86EFAC">L2B 侧边条</text>
+    <text x="134" y="30" class="f ct">半透明单手侧边胶囊 · 左右拖拽吸边</text>
+    <text x="16" y="54" class="f cs">• 停靠屏幕 65% 黄金单手区，支持垂直拖拽持久化与左/右换边，全 24dp 矢量图标随状态动态切换</text>
+    <text x="16" y="76" class="f cs">• 待机（语音/键盘）· 执行（暂停/终止）· 让权（恢复/结束），与合成手势重叠时自动穿透</text>
+  </g>
+
+  <g transform="translate(400, 422)">
+    <rect width="726" height="106" rx="15" fill="url(#glass)" stroke="#FBBF24" stroke-opacity="0.5"/>
+    <rect x="16" y="14" width="104" height="22" rx="11" fill="#F59E0B" fill-opacity="0.22"/>
+    <text x="68" y="29" class="f tag" text-anchor="middle" fill="#FDE68A">L3 交互底栏</text>
+    <text x="134" y="30" class="f ct">InteractiveSheetLayer · 不透明防透底交互抽屉</text>
+    <text x="16" y="54" class="f cs">• 承载双色语音字幕、键盘直输（IME 回车直发防遮挡）、反问选择、高危/不可逆确认卡与完成摘要</text>
+    <text x="16" y="74" class="f cs">• 支持执行期改口微反馈（DeltaFeedback）低侵入提示，避免打断当前视觉焦点</text>
+    <text x="16" y="94" class="f cs">• 命中隐私黑名单应用或密码/支付安全页，postAtFrontOfQueue 0ms 强拆全部 4 层浮窗</text>
+  </g>
+</svg>

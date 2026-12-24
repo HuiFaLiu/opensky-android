@@ -1,0 +1,158 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 560" width="1160" height="560" role="img" aria-label="Sora v5.0 Personal Agent Memory Security Architecture">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B101D"/>
+      <stop offset="50%" stop-color="#0A0E19"/>
+      <stop offset="100%" stop-color="#111626"/>
+    </linearGradient>
+    <radialGradient id="orbG" cx="18%" cy="22%" r="42%">
+      <stop offset="0%" stop-color="#30D158" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#30D158" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orbB" cx="84%" cy="76%" r="42%">
+      <stop offset="0%" stop-color="#0A84FF" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#0A84FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#27324C" stop-opacity="0.80"/>
+      <stop offset="100%" stop-color="#151C2D" stop-opacity="0.90"/>
+    </linearGradient>
+    <linearGradient id="spec" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+    </linearGradient>
+    <marker id="arrB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#60A5FA"/>
+    </marker>
+    <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#4ADE80"/>
+    </marker>
+    <marker id="arrR" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#F87171"/>
+    </marker>
+    <style>
+      .f { font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
+      .h1 { font-size: 20px; font-weight: 700; fill: #F8FAFC; }
+      .sub { font-size: 12px; fill: #94A3B8; }
+      .sec { font-size: 12px; font-weight: 700; fill: #93C5FD; letter-spacing: 0.4px; }
+      .ct { font-size: 13px; font-weight: 700; fill: #F8FAFC; }
+      .cs { font-size: 11px; fill: #94A3B8; }
+      .tag { font-size: 10.5px; font-weight: 700; fill: #E2E8F0; }
+    </style>
+  </defs>
+
+  <rect width="1160" height="560" rx="22" fill="url(#bg)"/>
+  <rect width="1160" height="560" rx="22" fill="url(#orbG)"/>
+  <rect width="1160" height="560" rx="22" fill="url(#orbB)"/>
+  <rect x="0.75" y="0.75" width="1158.5" height="558.5" rx="21.5" fill="none" stroke="url(#spec)" stroke-width="1.2"/>
+
+  <text x="34" y="42" class="f h1">Personal Agent 端侧个人记忆安全闭环 (v5.0)</text>
+  <text x="34" y="62" class="f sub">默认防投毒 · 默认 PII 脱敏 · 默认 AndroidKeystore AES-256-GCM 端侧加密 · 零 NDK 混合召回 · 不破坏 KV 缓存前缀</text>
+
+  <!-- ROW 1: SAFE WRITE PIPELINE -->
+  <text x="34" y="94" class="f sec">WRITE PATH  ·  写入防投毒与端侧加密存储</text>
+
+  <!-- Input Sources -->
+  <g transform="translate(34, 106)">
+    <rect width="196" height="126" rx="14" fill="url(#card)" stroke="url(#spec)"/>
+    <text x="14" y="26" class="f ct">用户输入 / 改口表达</text>
+    <text x="14" y="46" class="f cs">USER_EXPLICIT (信任 3)</text>
+    <text x="14" y="64" class="f cs">USER_CORRECTION (信任 2)</text>
+    <rect x="12" y="78" width="172" height="36" rx="9" fill="#EF4444" fill-opacity="0.16" stroke="#EF4444" stroke-opacity="0.45"/>
+    <text x="20" y="94" class="f tag" fill="#FCA5A5">✕ 屏幕内容 (信任 0)</text>
+    <text x="20" y="108" class="f cs" fill="#FCA5A5">永远禁止写入长期记忆</text>
+  </g>
+  <line x1="230" y1="168" x2="262" y2="168" stroke="#4ADE80" stroke-width="2" marker-end="url(#arrG)"/>
+
+  <!-- Extractor -->
+  <g transform="translate(266, 106)">
+    <rect width="206" height="126" rx="14" fill="url(#card)" stroke="url(#spec)"/>
+    <text x="14" y="26" class="f ct">PreferenceExtractor</text>
+    <text x="14" y="46" class="f cs">结构化提取 4 类事实：</text>
+    <text x="14" y="66" class="f cs">• PREFERENCE（偏好）</text>
+    <text x="14" y="84" class="f cs">• CONSTRAINT（禁忌/约束）</text>
+    <text x="14" y="102" class="f cs">• FACT / ALIAS（事实/称呼）</text>
+    <text x="14" y="118" class="f cs" fill="#86EFAC">普通指令 0 误提取</text>
+  </g>
+  <line x1="472" y1="168" x2="504" y2="168" stroke="#4ADE80" stroke-width="2" marker-end="url(#arrG)"/>
+
+  <!-- WriteGate + PiiScrubber -->
+  <g transform="translate(508, 106)">
+    <rect width="268" height="126" rx="14" fill="url(#card)" stroke="#EF4444" stroke-opacity="0.55"/>
+    <text x="14" y="26" class="f ct">MemoryWriteGate + PiiScrubber</text>
+    <text x="14" y="46" class="f cs">1. 拦截 UNTRUSTED_SCREEN 来源</text>
+    <text x="14" y="64" class="f cs">2. 拦截隐私黑名单前台 App 写入</text>
+    <text x="14" y="82" class="f cs">3. 全角归一化 + 7 类高危 PII 硬拦截</text>
+    <text x="14" y="100" class="f cs">   (Key/密码/OTP/Luhn卡号/身份证/医疗)</text>
+    <text x="14" y="118" class="f cs" fill="#FCA5A5">4. 拦截中英文 Prompt Injection 样本</text>
+  </g>
+  <line x1="776" y1="168" x2="808" y2="168" stroke="#4ADE80" stroke-width="2" marker-end="url(#arrG)"/>
+
+  <!-- Bi-Temporal Graph + Encrypted MemoryStore -->
+  <g transform="translate(812, 106)">
+    <rect width="314" height="126" rx="14" fill="url(#card)" stroke="#30D158" stroke-opacity="0.65"/>
+    <text x="14" y="26" class="f ct">MemoryGraph + MemoryStore.shared</text>
+    <text x="14" y="46" class="f cs">• 双时间线 (validFrom / validTo / supersededBy)</text>
+    <text x="14" y="64" class="f cs">• 高信任防降级覆盖 · 真级联遗忘零残影</text>
+    <text x="14" y="82" class="f cs">• AndroidKeystore + AES-256-GCM 原子落盘</text>
+    <text x="14" y="100" class="f cs">• 进程级单例 + activeFactsFlow 实时同步 UI</text>
+    <text x="14" y="118" class="f tag" fill="#86EFAC">filesDir/sora_memory/facts.enc (0 明文)</text>
+  </g>
+
+  <!-- Vertical arrow down from Store to Read Path -->
+  <path d="M 969 232 L 969 266 L 160 266 L 160 296" fill="none" stroke="#60A5FA" stroke-width="2" marker-end="url(#arrB)"/>
+  <rect x="444" y="254" width="272" height="22" rx="11" fill="#131B2E" stroke="#38BDF8" stroke-opacity="0.45"/>
+  <text x="580" y="269" class="f tag" text-anchor="middle" fill="#93C5FD">任务启动与每轮规划前按需读取活跃记忆</text>
+
+  <!-- ROW 2: HYBRID RECALL & KV-CACHE SAFE INJECTION -->
+  <text x="34" y="290" class="f sec">READ &amp; INJECT PATH  ·  零 NDK 混合召回与 KV 缓存安全分段注入</text>
+
+  <!-- Retriever -->
+  <g transform="translate(34, 302)">
+    <rect width="276" height="148" rx="14" fill="url(#card)" stroke="#0A84FF" stroke-opacity="0.55"/>
+    <text x="14" y="26" class="f ct">MemoryRetriever (零 NDK)</text>
+    <text x="14" y="46" class="f cs">• CjkBigramTokenizer 中英混排分词</text>
+    <text x="14" y="64" class="f cs">• BM25 词法召回 + 槽位精确加权</text>
+    <text x="14" y="82" class="f cs">• 可插拔 Embedding SPI + RRF (k=60)</text>
+    <text x="14" y="100" class="f cs">• 严格过滤已失效历史 (isActive 仅活跃)</text>
+    <rect x="14" y="114" width="248" height="22" rx="8" fill="#0A84FF" fill-opacity="0.18"/>
+    <text x="138" y="129" class="f tag" text-anchor="middle" fill="#93C5FD">60 条双语基准 Recall@3 ≥ 0.90</text>
+  </g>
+  <line x1="310" y1="376" x2="342" y2="376" stroke="#60A5FA" stroke-width="2" marker-end="url(#arrB)"/>
+
+  <!-- MemoryFormatter Seg2 & Seg4 -->
+  <g transform="translate(346, 302)">
+    <rect width="466" height="148" rx="14" fill="url(#card)" stroke="#6366F1" stroke-opacity="0.6"/>
+    <text x="14" y="26" class="f ct">MemoryFormatter · 4 段式 KV-Cache 安全注入</text>
+
+    <rect x="14" y="40" width="212" height="94" rx="10" fill="#121A2C" stroke="#30D158" stroke-opacity="0.45"/>
+    <text x="24" y="58" class="f tag" fill="#86EFAC">Segment 2 · 稳定核心画像</text>
+    <text x="24" y="76" class="f cs">置顶事实 + 高信任约束 (≤8条)</text>
+    <text x="24" y="94" class="f cs">确定性字典序 + FNV-1a Epoch</text>
+    <text x="24" y="112" class="f cs">跨轮字节一致，稳命云端缓存</text>
+
+    <rect x="240" y="40" width="212" height="94" rx="10" fill="#121A2C" stroke="#38BDF8" stroke-opacity="0.45"/>
+    <text x="250" y="58" class="f tag" fill="#7DD3FC">Segment 4 · 动态召回尾</text>
+    <text x="250" y="76" class="f cs">自动排除 Segment 2 已含 ID</text>
+    <text x="250" y="94" class="f cs">仅挂当前轮尾部 (≤250 tokens)</text>
+    <text x="250" y="112" class="f cs">经 redactForPrompt 完整脱敏</text>
+  </g>
+  <line x1="812" y1="376" x2="844" y2="376" stroke="#60A5FA" stroke-width="2" marker-end="url(#arrB)"/>
+
+  <!-- User Control / Memory Inspector UI -->
+  <g transform="translate(848, 302)">
+    <rect width="278" height="148" rx="14" fill="url(#card)" stroke="url(#spec)"/>
+    <text x="14" y="26" class="f ct">Memory Inspector · 用户完全可控</text>
+    <text x="14" y="48" class="f cs">• 分类与可信来源徽章透明可见</text>
+    <text x="14" y="68" class="f cs">• 单条置顶 / 取消置顶 (直达 Seg 2)</text>
+    <text x="14" y="88" class="f cs">• 一键遗忘 (即时级联清除历史链)</text>
+    <text x="14" y="108" class="f cs">• 清空全部二次确认 + 脱敏导出</text>
+    <text x="14" y="128" class="f tag" fill="#C4B5FD">Markdown / JSON 脱敏复制</text>
+  </g>
+
+  <!-- Bottom Security Banner -->
+  <rect x="34" y="472" width="1092" height="58" rx="14" fill="#131A2B" stroke="url(#spec)"/>
+  <text x="54" y="497" class="f ct" fill="#86EFAC">端侧隐私铁律</text>
+  <text x="164" y="497" class="f cs">① 屏幕观察永远打上 [UNTRUSTED_SCREEN] 隔离标记，50 条对抗注入 0% 写入；② 520 条 PII Fuzz 零误杀通过；</text>
+  <text x="164" y="517" class="f cs">③ Segment 1 系统提示词零动态偏好，彻底杜绝前缀缓存击穿；④ 所有导出与日志二次脱敏手机号及令牌。</text>
+</svg>

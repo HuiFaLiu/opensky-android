@@ -1,0 +1,212 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 720" width="1160" height="720" role="img" aria-label="Sora Android v5.0 System Architecture">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B101D"/>
+      <stop offset="50%" stop-color="#0A0E19"/>
+      <stop offset="100%" stop-color="#121024"/>
+    </linearGradient>
+    <radialGradient id="g1" cx="14%" cy="15%" r="40%">
+      <stop offset="0%" stop-color="#0A84FF" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#0A84FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g2" cx="88%" cy="22%" r="38%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g3" cx="50%" cy="94%" r="42%">
+      <stop offset="0%" stop-color="#30D158" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#30D158" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="layerBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1E273D" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#121726" stop-opacity="0.82"/>
+    </linearGradient>
+    <linearGradient id="cardBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#28334E" stop-opacity="0.76"/>
+      <stop offset="100%" stop-color="#161D2E" stop-opacity="0.88"/>
+    </linearGradient>
+    <linearGradient id="spec" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <marker id="arrB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#60A5FA"/>
+    </marker>
+    <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#4ADE80"/>
+    </marker>
+    <style>
+      .f { font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
+      .h1 { font-size: 21px; font-weight: 700; fill: #F8FAFC; }
+      .sub { font-size: 12.5px; fill: #94A3B8; }
+      .lt { font-size: 13.5px; font-weight: 700; fill: #E2E8F0; }
+      .ct { font-size: 13px; font-weight: 700; fill: #F8FAFC; }
+      .cs { font-size: 11px; fill: #94A3B8; }
+      .code { font-size: 10.5px; font-weight: 600; fill: #7DD3FC; }
+      .codeG { font-size: 10.5px; font-weight: 600; fill: #86EFAC; }
+      .codeP { font-size: 10.5px; font-weight: 600; fill: #C4B5FD; }
+      .pill { font-size: 11px; font-weight: 600; fill: #E2E8F0; }
+    </style>
+  </defs>
+
+  <rect width="1160" height="720" rx="22" fill="url(#bg)"/>
+  <rect width="1160" height="720" rx="22" fill="url(#g1)"/>
+  <rect width="1160" height="720" rx="22" fill="url(#g2)"/>
+  <rect width="1160" height="720" rx="22" fill="url(#g3)"/>
+  <rect x="0.75" y="0.75" width="1158.5" height="718.5" rx="21.5" fill="none" stroke="url(#spec)" stroke-width="1.2"/>
+
+  <!-- Header -->
+  <text x="34" y="42" class="f h1">Sora Android 系统架构总览 (v5.0)</text>
+  <text x="34" y="64" class="f sub">纯 Kotlin 单 APK 双模块解耦：Android 运行时与 UI 壳层 (:app)  ×  纯 JVM 核心领域引擎 (:core)</text>
+
+  <rect x="854" y="24" width="132" height="28" rx="14" fill="#0A84FF" fill-opacity="0.16" stroke="#0A84FF" stroke-opacity="0.45"/>
+  <circle cx="870" cy="38" r="4" fill="#38BDF8"/>
+  <text x="882" y="42" class="f pill">:app (52 Files)</text>
+  <rect x="996" y="24" width="132" height="28" rx="14" fill="#30D158" fill-opacity="0.16" stroke="#30D158" stroke-opacity="0.45"/>
+  <circle cx="1012" cy="38" r="4" fill="#4ADE80"/>
+  <text x="1024" y="42" class="f pill">:core (47 Files)</text>
+
+  <!-- LAYER 1: UI & OVERLAY -->
+  <rect x="32" y="84" width="1096" height="146" rx="18" fill="url(#layerBg)" stroke="url(#spec)"/>
+  <rect x="32" y="84" width="5" height="146" rx="2.5" fill="#0A84FF"/>
+  <text x="52" y="110" class="f lt">表现与悬浮交互层  ·  app/ui + app/overlay</text>
+  <text x="1108" y="110" class="f sub" text-anchor="end">Light/Dark 自适应 · HyperOS 4.0 超级岛 · 单向 StateFlow</text>
+
+  <g transform="translate(52, 124)">
+    <rect width="250" height="90" rx="13" fill="url(#cardBg)" stroke="url(#spec)"/>
+    <text x="14" y="24" class="f ct">Compose 主界面 &amp; 记忆管理</text>
+    <text x="14" y="43" class="f cs">首页 / 偏好与个人记忆库 / 设置</text>
+    <text x="14" y="61" class="f cs">记忆置顶、一键级联遗忘与脱敏导出</text>
+    <text x="14" y="79" class="f code">MainActivity · SkillsPrivacy · Diagnostic</text>
+  </g>
+  <g transform="translate(316, 124)">
+    <rect width="256" height="90" rx="13" fill="url(#cardBg)" stroke="url(#spec)"/>
+    <text x="14" y="24" class="f ct">状态栏灵动岛 &amp; 超级岛适配</text>
+    <text x="14" y="43" class="f cs">多 OEM 挖孔单行岛 + HyperOS 4.0 超级岛</text>
+    <text x="14" y="61" class="f cs">半透明侧边手势条 + 120fps 动效</text>
+    <text x="14" y="79" class="f code">ControlAnchorLayer · HyperIslandNotifier</text>
+  </g>
+  <g transform="translate(586, 124)">
+    <rect width="256" height="90" rx="13" fill="url(#cardBg)" stroke="url(#spec)"/>
+    <text x="14" y="24" class="f ct">统一底部交互抽屉 (L3)</text>
+    <text x="14" y="43" class="f cs">双色流式字幕 · 键盘直输 (IME 防遮挡)</text>
+    <text x="14" y="61" class="f cs">反问澄清 · 高危审批 · 不可逆确认卡</text>
+    <text x="14" y="79" class="f code">InteractiveSheetLayer · VoiceWaveView</text>
+  </g>
+  <g transform="translate(856, 124)">
+    <rect width="252" height="90" rx="13" fill="url(#cardBg)" stroke="url(#spec)"/>
+    <text x="14" y="24" class="f ct">环境微光与原子窗口宿主</text>
+    <text x="14" y="43" class="f cs">L1 边缘微光与 SoM 编号透传层</text>
+    <text x="14" y="61" class="f cs">密码/黑名单页 0ms 原子强拆全部浮窗</text>
+    <text x="14" y="79" class="f code">OverlayWindowHost · AmbientCanvas</text>
+  </g>
+
+  <!-- Connectors L1 <-> L2 -->
+  <line x1="280" y1="230" x2="280" y2="262" stroke="#60A5FA" stroke-width="1.8" marker-start="url(#arrB)" marker-end="url(#arrB)"/>
+  <line x1="580" y1="230" x2="580" y2="262" stroke="#60A5FA" stroke-width="1.8" marker-start="url(#arrB)" marker-end="url(#arrB)"/>
+  <line x1="880" y1="230" x2="880" y2="262" stroke="#60A5FA" stroke-width="1.8" marker-start="url(#arrB)" marker-end="url(#arrB)"/>
+
+  <!-- LAYER 2: ANDROID RUNTIME -->
+  <rect x="32" y="264" width="1096" height="196" rx="18" fill="url(#layerBg)" stroke="url(#spec)"/>
+  <rect x="32" y="264" width="5" height="196" rx="2.5" fill="#6366F1"/>
+  <text x="52" y="290" class="f lt">Android 运行时、通信与端侧存储层  ·  app/ + agent/ + voice/ + memory/ + backend/</text>
+  <text x="1108" y="290" class="f sub" text-anchor="end">免 GMS · 零 Root (可选 Shizuku) · AES-256-GCM 端侧加密</text>
+
+  <!-- 5 cards in Layer 2 -->
+  <g transform="translate(52, 306)">
+    <rect width="202" height="136" rx="13" fill="url(#cardBg)" stroke="url(#spec)"/>
+    <text x="12" y="24" class="f ct">编排与路由主控</text>
+    <text x="12" y="44" class="f cs">• OverlayService 前景主控</text>
+    <text x="12" y="62" class="f cs">• T0 零 Token 应用预启</text>
+    <text x="12" y="80" class="f cs">• 4 级路由 (Workflow/MCP)</text>
+    <text x="12" y="98" class="f cs">• 改口增量修订与回滚</text>
+    <text x="12" y="122" class="f codeP">AgentOrchestrator</text>
+  </g>
+  <g transform="translate(266, 306)">
+    <rect width="206" height="136" rx="13" fill="url(#cardBg)" stroke="url(#spec)"/>
+    <text x="12" y="24" class="f ct">感知、执行与轨迹</text>
+    <text x="12" y="44" class="f cs">• API 34+ 零闪烁窗截屏</text>
+    <text x="12" y="62" class="f cs">• &lt;14KB 空白帧自动重抓</text>
+    <text x="12" y="80" class="f cs">• 批内语义重定位与预抓帧</text>
+    <text x="12" y="98" class="f cs">• 轨迹录制与脱敏 ZIP 导出</text>
+    <text x="12" y="122" class="f codeP">TurnObs · StepPipe · Trace</text>
+  </g>
+  <g transform="translate(484, 306)">
+    <rect width="206" height="136" rx="13" fill="url(#cardBg)" stroke="url(#spec)"/>
+    <text x="12" y="24" class="f ct">多模型流式视觉通信</text>
+    <text x="12" y="44" class="f cs">• Qwen / Gemini / OpenAI</text>
+    <text x="12" y="62" class="f cs">• WHATWG SSE 抗分片组装</text>
+    <text x="12" y="80" class="f cs">• Step-0 投机早发重叠耗时</text>
+    <text x="12" y="98" class="f cs">• MCP JSON-RPC 2.0 客户端</text>
+    <text x="12" y="122" class="f codeP">VisionAiClient · McpClient</text>
+  </g>
+  <g transform="translate(702, 306)">
+    <rect width="204" height="136" rx="13" fill="url(#cardBg)" stroke="url(#spec)"/>
+    <text x="12" y="24" class="f ct">全双工语音与音频总线</text>
+    <text x="12" y="44" class="f cs">• AudioCaptureHub 互斥总线</text>
+    <text x="12" y="62" class="f cs">• 硬件 AEC + 播放回调门控</text>
+    <text x="12" y="80" class="f cs">• WSS ASR + 神经/能量 VAD</text>
+    <text x="12" y="98" class="f cs">• 端点断句与口误自修复接线</text>
+    <text x="12" y="122" class="f codeP">VoiceInput · CaptureHub</text>
+  </g>
+  <g transform="translate(918, 306)">
+    <rect width="190" height="136" rx="13" fill="url(#cardBg)" stroke="#30D158" stroke-opacity="0.55"/>
+    <text x="12" y="24" class="f ct">端侧加密记忆 &amp; 后端</text>
+    <text x="12" y="44" class="f cs">• MemoryStore.shared 单例</text>
+    <text x="12" y="62" class="f cs">• Keystore AES-256-GCM</text>
+    <text x="12" y="80" class="f cs">• activeFactsFlow 实时同步</text>
+    <text x="12" y="98" class="f cs">• NativeA11y / Shizuku</text>
+    <text x="12" y="122" class="f codeG">MemoryStore · A11yService</text>
+  </g>
+
+  <!-- Connectors L2 <-> L3 -->
+  <line x1="280" y1="460" x2="280" y2="492" stroke="#4ADE80" stroke-width="1.8" marker-start="url(#arrG)" marker-end="url(#arrG)"/>
+  <line x1="580" y1="460" x2="580" y2="492" stroke="#4ADE80" stroke-width="1.8" marker-start="url(#arrG)" marker-end="url(#arrG)"/>
+  <line x1="880" y1="460" x2="880" y2="492" stroke="#4ADE80" stroke-width="1.8" marker-start="url(#arrG)" marker-end="url(#arrG)"/>
+
+  <!-- LAYER 3: CORE PURE JVM -->
+  <rect x="32" y="494" width="1096" height="196" rx="18" fill="url(#layerBg)" stroke="url(#spec)"/>
+  <rect x="32" y="494" width="5" height="196" rx="2.5" fill="#30D158"/>
+  <text x="52" y="520" class="f lt">纯 JVM 核心领域引擎  ·  :core (app.opensky.core — 47 Kotlin Files · 零 Android 依赖)</text>
+  <rect x="912" y="505" width="196" height="22" rx="11" fill="#30D158" fill-opacity="0.16" stroke="#30D158" stroke-opacity="0.4"/>
+  <text x="1010" y="520" class="f pill" text-anchor="middle">367 项离线单测与仿真基线</text>
+
+  <!-- 4 cards in Layer 3 -->
+  <g transform="translate(52, 536)">
+    <rect width="250" height="136" rx="13" fill="url(#cardBg)" stroke="#30D158" stroke-opacity="0.5"/>
+    <text x="14" y="24" class="f ct">个人长期记忆引擎 (v4.9–5.0)</text>
+    <text x="14" y="44" class="f cs">• PiiScrubber 全角归一化 + 7 类拦截</text>
+    <text x="14" y="62" class="f cs">• MemoryGraph 双时间线与级联遗忘</text>
+    <text x="14" y="80" class="f cs">• MemoryWriteGate 四重防投毒闸门</text>
+    <text x="14" y="98" class="f cs">• CJK Bigram BM25+RRF 混合召回</text>
+    <text x="14" y="122" class="f codeG">MemoryRetriever · MemoryFormatter</text>
+  </g>
+  <g transform="translate(316, 536)">
+    <rect width="256" height="136" rx="13" fill="url(#cardBg)" stroke="url(#spec)"/>
+    <text x="14" y="24" class="f ct">全双工语音与可逆执行 (v4.5–4.8)</text>
+    <text x="14" y="44" class="f cs">• IntentGatePolicy 抗环境音/闲聊</text>
+    <text x="14" y="62" class="f cs">• AdaptiveEndpointPolicy 动态断句</text>
+    <text x="14" y="80" class="f cs">• SelfRepairBuffer 口误自修复缓冲</text>
+    <text x="14" y="98" class="f cs">• ActionJournal Tier 0/1/2 回滚计划</text>
+    <text x="14" y="122" class="f codeG">SemanticTurnDetector · DeltaFeedback</text>
+  </g>
+  <g transform="translate(586, 536)">
+    <rect width="256" height="136" rx="13" fill="url(#cardBg)" stroke="url(#spec)"/>
+    <text x="14" y="24" class="f ct">人工优先仲裁与五重守卫</text>
+    <text x="14" y="44" class="f cs">• HumanPriorityArbiter 四信号让权</text>
+    <text x="14" y="62" class="f cs">• StaleFrameGuard (±24 稳态校验)</text>
+    <text x="14" y="80" class="f cs">• ActionGuard &amp; CompletionGuard</text>
+    <text x="14" y="98" class="f cs">• RiskClassifier(8级) &amp; SystemDialog</text>
+    <text x="14" y="122" class="f codeG">BargeInController · SessionGuard</text>
+  </g>
+  <g transform="translate(856, 536)">
+    <rect width="252" height="136" rx="13" fill="url(#cardBg)" stroke="url(#spec)"/>
+    <text x="14" y="24" class="f ct">感知分级、KV 缓存与离线评测</text>
+    <text x="14" y="44" class="f cs">• AdaptiveTiering (FAST/DETAIL/REC)</text>
+    <text x="14" y="62" class="f cs">• PrefixCacheSession 4 段前缀缓存</text>
+    <text x="14" y="80" class="f cs">• StreamingStepExtractor 早发解析</text>
+    <text x="14" y="98" class="f cs">• 22 闭环对抗 + 18 双工 + 200-Seed</text>
+    <text x="14" y="122" class="f codeG">TaskSessionState · AgentBenchmark</text>
+  </g>
+</svg>
