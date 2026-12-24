@@ -68,6 +68,11 @@ object VoiceFocusRouter {
         "继续", "好了", "接着做", "继续吧", "搞定了", "resume", "continue", "done"
     )
 
+    private val urgentPartialCues = listOf(
+        "停", "别点", "别买", "别发", "别动", "取消", "算了", "不要", "不对", "不是", "换成", "改成", "换一个",
+        "stop", "cancel", "abort", "wait"
+    )
+
     fun targetFor(state: VoiceOverlayState): VoiceFocusTarget = when (state) {
         VoiceOverlayState.IDLE_ISLAND,
         VoiceOverlayState.LISTENING_STREAM,
@@ -134,7 +139,9 @@ object VoiceFocusRouter {
             }
 
             VoiceFocusTarget.TASK_BARGE_IN -> {
-                if (!isFinal) return RoutedVoiceOutcome.Ignored
+                if (!isFinal && urgentPartialCues.none { lower.contains(it) }) {
+                    return RoutedVoiceOutcome.Ignored
+                }
                 val dec = BargeInController.classifyInterrupt(
                     utterance = cleaned,
                     activeGoal = activeGoal,

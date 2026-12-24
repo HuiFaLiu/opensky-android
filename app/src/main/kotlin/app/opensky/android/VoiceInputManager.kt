@@ -92,6 +92,9 @@ class VoiceInputManager(
 
     @Volatile private var activeBargeInToken: Long = 0L
     @Volatile private var activeBargeInCallback: ((String) -> Unit)? = null
+    @Volatile private var activeBargeInPartialCallback: ((String) -> Unit)? = null
+    @Volatile private var lastUrgentPartialDispatched: String = ""
+    @Volatile private var lastUrgentPartialUtteranceId: Long = -1L
     @Volatile private var followUpUntilMs: Long = 0L
     @Volatile private var nativeBrokenInSession = false
     @Volatile private var utteranceStartMs: Long = 0L
@@ -121,6 +124,11 @@ class VoiceInputManager(
             "帮我", "打开", "查一下", "点一杯", "不对", "不是", "换成", "改成"
         )
 
+        val URGENT_BARGE_IN_PARTIAL_CUES = listOf(
+            "停", "别点", "别买", "别发", "别动", "取消", "算了", "不要", "不对", "不是", "换成", "改成", "换一个",
+            "stop", "cancel", "abort", "wait"
+        )
+
         fun encodePcm16ToWav(pcm: ByteArray, sampleRate: Int = 16_000, channels: Int = 1): ByteArray {
             val byteRate = sampleRate * channels * 2
             val totalDataLen = pcm.size + 36
@@ -145,6 +153,7 @@ class VoiceInputManager(
 
     fun isListening(): Boolean = listening.get()
     fun isStandbyActive(): Boolean = standbyActive.get()
+    fun isCaptureActive(): Boolean = captureHub.currentMode != CaptureMode.IDLE_OFF
     fun getLastSpeechSnrDb(): Float = captureHub.getLastSpeechSnrDb()
     fun isExternalMediaPlaying(): Boolean = captureHub.isExternalMediaPlaying()
 
@@ -211,19 +220,42 @@ class VoiceInputManager(
     }
 
     fun startActiveTaskBargeInMonitor(token: Long, onInterruptTranscript: (String) -> Unit) {
-        if (destroyed.get() || !hasMicPermission()) return
-        if (prefs?.cloudAsrEnabled == false || prefs?.apiKey.isNullOrBlank() || aiClient == null) return
+        transitionToTaskBargeIn(token, onInterruptTranscript, onPartialInterrupt = null)
+    }
+
+    /**
+     * Zero-deaf-window hot-mic handoff from ACTIVE_DICTATION (or any already-capturing mode)
+     * directly into TASK_BARGE_IN without tearing down AudioRecord (IDLE_OFF).
+     * Returns true if an active capture stream was handed off in-place; false if a cold start was needed.
+     */
+    fun transitionToTaskBargeIn(
+        token: Long,
+        onInterruptTranscript: (String) -> Unit,
+        onPartialInterrupt: ((String) -> Unit)? = null
+    ): Boolean {
+        if (destroyed.get() || !hasMicPermission()) return false
+        if (prefs?.cloudAsrEnabled == false || prefs?.apiKey.isNullOrBlank() || aiClient == null) return false
+        val alreadyCapturing = captureHub.currentMode != CaptureMode.IDLE_OFF
         activeBargeInToken = token
         activeBargeInCallback = onInterruptTranscript
+        activeBargeInPartialCallback = onPartialInterrupt
         bargeInActive.set(true)
         standbyActive.set(false)
+        listening.set(false)
+        wssFallbackJob?.cancel()
+        lastUrgentPartialDispatched = ""
+        lastUrgentPartialUtteranceId = -1L
         startHubCapture(CaptureMode.TASK_BARGE_IN)
+        return alreadyCapturing
     }
 
     fun stopActiveTaskBargeInMonitor(token: Long? = null) {
         if (token != null && activeBargeInToken != token) return
         bargeInActive.set(false)
         activeBargeInCallback = null
+        activeBargeInPartialCallback = null
+        lastUrgentPartialDispatched = ""
+        lastUrgentPartialUtteranceId = -1L
         asrClient?.abortSession()
         if (!listening.get() && !standbyActive.get()) {
             ioScope.launch { captureHub.switchMode(CaptureMode.IDLE_OFF, null) }
@@ -254,6 +286,9 @@ class VoiceInputManager(
         standbyActive.set(false)
         bargeInActive.set(false)
         activeBargeInCallback = null
+        activeBargeInPartialCallback = null
+        lastUrgentPartialDispatched = ""
+        lastUrgentPartialUtteranceId = -1L
         if (cancel) asrClient?.abortSession() else asrClient?.finishUtterance()
         clearUtteranceBuffers()
         captureHub.stopAndAwaitRelease()
@@ -465,10 +500,27 @@ class VoiceInputManager(
                 val elapsed = (System.currentTimeMillis() - utteranceStartMs).coerceAtLeast(0L)
                 mainHandler.post { onSpeculativePartial?.invoke(combined, elapsed) }
             }
+        } else if (mode == CaptureMode.TASK_BARGE_IN && !ev.isFinal && combined.isNotEmpty()) {
+            if (isUrgentBargeInPartial(combined) &&
+                (uttId != lastUrgentPartialUtteranceId || combined != lastUrgentPartialDispatched)
+            ) {
+                lastUrgentPartialUtteranceId = uttId
+                lastUrgentPartialDispatched = combined
+                val partialCb = activeBargeInPartialCallback
+                if (partialCb != null) {
+                    mainHandler.post { partialCb(combined) }
+                }
+            }
         }
         if (ev.isFinal) {
             dispatchFinalTranscriptOnce(mode, uttId, combined)
         }
+    }
+
+    private fun isUrgentBargeInPartial(text: String): Boolean {
+        val lower = text.trim().lowercase()
+        if (lower.isEmpty()) return false
+        return URGENT_BARGE_IN_PARTIAL_CUES.any { lower.contains(it) }
     }
 
     private fun discardInvalidatedUtterance(mode: CaptureMode, uttId: Long) {
@@ -508,7 +560,11 @@ class VoiceInputManager(
         vadEngine.setDynamicEndpointFrames(DEFAULT_ENDPOINT_FRAMES)
         if (mode == CaptureMode.ACTIVE_DICTATION) {
             listening.set(false)
-            ioScope.launch { captureHub.switchMode(CaptureMode.IDLE_OFF, null) }
+            // Keep AudioCaptureHub warm on valid utterances so launchCommand() can perform
+            // a 0ms hot-mic handoff to TASK_BARGE_IN without tearing down AudioRecord.
+            if (rawPcm.size < MIN_UTTERANCE_BYTES) {
+                ioScope.launch { captureHub.switchMode(CaptureMode.IDLE_OFF, null) }
+            }
         }
         if (rawPcm.size < MIN_UTTERANCE_BYTES) {
             asrClient?.abortSession()
@@ -549,6 +605,9 @@ class VoiceInputManager(
             if (text.isNotEmpty()) {
                 dispatchFinalTranscriptOnce(mode, epoch, text)
             } else if (mode == CaptureMode.ACTIVE_DICTATION) {
+                if (!listening.get() && !bargeInActive.get() && !standbyActive.get()) {
+                    captureHub.switchMode(CaptureMode.IDLE_OFF, null)
+                }
                 mainHandler.post { onStatus("未识别到有效语音，请重试") }
             }
         }

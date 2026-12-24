@@ -109,7 +109,7 @@ object BargeInController {
         var bestEnd = -1
         for (regex in listOf(strongRepairRegex, delimitedNotRepairRegex)) {
             regex.findAll(trimmed).forEach { match ->
-                if (match.range.first > 0 && match.range.last + 1 > bestEnd) {
+                if (match.range.first >= 0 && match.range.last + 1 > bestEnd) {
                     val candidate = trimmed.substring(match.range.last + 1).trimStart(*leadingPunctuation).trim()
                     if (candidate.isNotEmpty()) {
                         bestEnd = match.range.last + 1

@@ -228,6 +228,20 @@ class AudioCaptureHub(
     initialAecDemoted: Boolean = false,
     private val ttsSpeakingProvider: (() -> Boolean)? = null
 ) {
+    companion object {
+        const val AEC_RECOVERY_COOLDOWN_MS = 30_000L
+        const val AEC_RECOVERY_CLEAN_UTTERANCES = 3
+
+        internal fun shouldRecoverDuplexAec(
+            nowMs: Long,
+            demotedAtMs: Long,
+            cleanUtterances: Int
+        ): Boolean = demotedAtMs > 0L && (
+            nowMs - demotedAtMs >= AEC_RECOVERY_COOLDOWN_MS ||
+                cleanUtterances >= AEC_RECOVERY_CLEAN_UTTERANCES
+            )
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val stateMutex = Mutex()
     private val destroyed = AtomicBoolean(false)
@@ -241,6 +255,8 @@ class AudioCaptureHub(
     private val _isSilenced = AtomicBoolean(false)
     private val _consecutiveEchoLeaks = AtomicInteger(0)
     private val _aecDemoted = AtomicBoolean(initialAecDemoted)
+    private val aecDemotedAtMs = AtomicLong(if (initialAecDemoted) System.currentTimeMillis() else 0L)
+    private val cleanUtterancesSinceDemotion = AtomicInteger(0)
     private val echoTracker = TtsEchoLeakTracker()
     @Volatile private var utterancePeakSnrDb: Float = 0f
     @Volatile private var lastSpeechSnrDb: Float = 0f
@@ -391,7 +407,20 @@ class AudioCaptureHub(
     fun getLastSpeechSnrDb(): Float = lastSpeechSnrDb
 
     fun computePreferredProfile(): AudioRoutingProfile {
-        if (_aecDemoted.get() || !recorderFactory.isHardwareAecAvailable()) {
+        if (_aecDemoted.get()) {
+            val nowMs = System.currentTimeMillis()
+            if (shouldRecoverDuplexAec(nowMs, aecDemotedAtMs.get(), cleanUtterancesSinceDemotion.get())) {
+                if (_aecDemoted.compareAndSet(true, false)) {
+                    aecDemotedAtMs.set(0L)
+                    cleanUtterancesSinceDemotion.set(0)
+                    _consecutiveEchoLeaks.set(0)
+                    onDemotedToMediaSafePersist?.invoke(false)
+                }
+            } else {
+                return AudioRoutingProfile.MEDIA_SAFE
+            }
+        }
+        if (!recorderFactory.isHardwareAecAvailable()) {
             return AudioRoutingProfile.MEDIA_SAFE
         }
         val scoOrBtActive = runCatching {
@@ -406,12 +435,15 @@ class AudioCaptureHub(
     }
 
     /**
-     * Reports a TTS echo-leak event. After 2 consecutive leaky utterances, permanently demotes
-     * DUPLEX_AEC -> MEDIA_SAFE and seamlessly reopens AudioRecord under the new profile.
+     * Reports a TTS echo-leak event. After 2 consecutive leaky utterances, temporarily demotes
+     * DUPLEX_AEC -> MEDIA_SAFE with timed cooldown / clean-utterance recovery and seamlessly
+     * reopens AudioRecord under the new profile.
      */
     suspend fun reportEchoLeakDetected(reason: String = "tts_echo_leak"): Boolean {
         val count = _consecutiveEchoLeaks.incrementAndGet()
         if (count >= 2 && _aecDemoted.compareAndSet(false, true)) {
+            aecDemotedAtMs.set(System.currentTimeMillis())
+            cleanUtterancesSinceDemotion.set(0)
             onDemotedToMediaSafePersist?.invoke(true)
             stateMutex.withLock {
                 if (_routingProfile.value != AudioRoutingProfile.MEDIA_SAFE) {
@@ -429,6 +461,16 @@ class AudioCaptureHub(
 
     fun resetEchoLeakCounter() {
         _consecutiveEchoLeaks.set(0)
+        if (_aecDemoted.get()) {
+            val clean = cleanUtterancesSinceDemotion.incrementAndGet()
+            if (shouldRecoverDuplexAec(System.currentTimeMillis(), aecDemotedAtMs.get(), clean)) {
+                if (_aecDemoted.compareAndSet(true, false)) {
+                    aecDemotedAtMs.set(0L)
+                    cleanUtterancesSinceDemotion.set(0)
+                    onDemotedToMediaSafePersist?.invoke(false)
+                }
+            }
+        }
     }
 
     /**
@@ -695,6 +737,16 @@ class AudioCaptureHub(
                             }
                             TtsEchoLeakTracker.Outcome.CLEAN_TTS_FINISHED -> {
                                 resetEchoLeakCounter()
+                            }
+                            TtsEchoLeakTracker.Outcome.NONE -> Unit
+                        }
+                    } else if (_aecDemoted.get()) {
+                        when (echoTracker.observe(ttsNow, vadDecision.rmsDbfs, vadDecision.speechProb)) {
+                            TtsEchoLeakTracker.Outcome.CLEAN_TTS_FINISHED -> {
+                                resetEchoLeakCounter()
+                            }
+                            TtsEchoLeakTracker.Outcome.ECHO_LEAK_DETECTED -> {
+                                cleanUtterancesSinceDemotion.set(0)
                             }
                             TtsEchoLeakTracker.Outcome.NONE -> Unit
                         }

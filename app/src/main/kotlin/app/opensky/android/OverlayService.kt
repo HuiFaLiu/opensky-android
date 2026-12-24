@@ -451,7 +451,20 @@ class OverlayService : Service(), OverlayCallbacks {
         lateinit var launchedJob: Job
         launchedJob = agentScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             runCatching { prevJob?.join() }
-            runCatching { voiceManager.stopAndAwaitRelease(cancel = true) }
+            val token = orchestrator.currentSessionToken() + 1L
+            val canHotHandoff = voiceManager.isCaptureActive()
+            if (!canHotHandoff) {
+                runCatching { voiceManager.stopAndAwaitRelease(cancel = true) }
+            }
+            val bargeInJob = serviceScope.launch {
+                promoteToMicrophoneFgsAndRun {
+                    voiceManager.transitionToTaskBargeIn(
+                        token = token,
+                        onInterruptTranscript = { text -> handleVoiceTranscript(text, isFinal = true) },
+                        onPartialInterrupt = { text -> handleVoiceTranscript(text, isFinal = false) }
+                    )
+                }
+            }
             val acc = OpenskyAccessibilityService.instance
             val hint = orchestrator.humanPriorityArbiter.resumeFromYield(
                 acc?.currentPackageName().orEmpty(),
@@ -460,10 +473,15 @@ class OverlayService : Service(), OverlayCallbacks {
             try {
                 orchestrator.resumePausedTask(pausedGoal, hint)
             } finally {
+                bargeInJob.cancel()
+                voiceManager.stopActiveTaskBargeInMonitor(token)
                 if (activeCommandJob === launchedJob) {
                     activeCommandJob = null
-                    voiceManager.stopActiveTaskBargeInMonitor()
-                    if (prefs.alwaysReadyVoice) voiceManager.startAlwaysReadyStandby()
+                    if (prefs.alwaysReadyVoice) {
+                        serviceScope.launch {
+                            promoteToMicrophoneFgsAndRun { voiceManager.startAlwaysReadyStandby() }
+                        }
+                    }
                 }
             }
         }
@@ -538,11 +556,11 @@ class OverlayService : Service(), OverlayCallbacks {
         }
     }
 
-    private fun handleVoiceTranscript(text: String) {
+    private fun handleVoiceTranscript(text: String, isFinal: Boolean = true) {
         val routed = VoiceFocusRouter.route(
             state = uiState.value.toVoiceOverlayState(),
             utterance = text,
-            isFinal = true,
+            isFinal = isFinal,
             activeGoal = orchestrator.currentGoal(),
             snrDb = voiceManager.getLastSpeechSnrDb(),
             wakePrefix = prefs.wakeWord,
@@ -571,6 +589,9 @@ class OverlayService : Service(), OverlayCallbacks {
             is RoutedVoiceOutcome.ResumeTask -> handleIslandTap()
             is RoutedVoiceOutcome.CancelTask -> orchestrator.cancelActiveTask()
             is RoutedVoiceOutcome.SilentDrop -> {
+                if (isFinal && voiceManager.captureHub.currentMode == app.opensky.android.voice.CaptureMode.ACTIVE_DICTATION) {
+                    voiceManager.stop(cancel = true)
+                }
                 app.opensky.android.agent.SoraLog.info("VOICE_SILENT_DROP", "reason=${routed.reason}")
             }
             is RoutedVoiceOutcome.Ignored -> Unit
@@ -590,13 +611,20 @@ class OverlayService : Service(), OverlayCallbacks {
         lateinit var launchedJob: Job
         launchedJob = agentScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             runCatching { prevJob?.join() }
-            runCatching { voiceManager.stopAndAwaitRelease(cancel = true) }
             val token = orchestrator.currentSessionToken() + 1L
             val enableBargeIn = fromVoice || prefs.alwaysReadyVoice
+            val canHotHandoff = enableBargeIn && voiceManager.isCaptureActive()
+            if (!canHotHandoff) {
+                runCatching { voiceManager.stopAndAwaitRelease(cancel = true) }
+            }
             val bargeInJob = if (enableBargeIn) {
                 serviceScope.launch {
                     promoteToMicrophoneFgsAndRun {
-                        voiceManager.startActiveTaskBargeInMonitor(token) { handleVoiceTranscript(it) }
+                        voiceManager.transitionToTaskBargeIn(
+                            token = token,
+                            onInterruptTranscript = { text -> handleVoiceTranscript(text, isFinal = true) },
+                            onPartialInterrupt = { text -> handleVoiceTranscript(text, isFinal = false) }
+                        )
                     }
                 }
             } else null

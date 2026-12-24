@@ -83,7 +83,12 @@ class VoiceOutputManager(
         }
     }
 
-    fun isSpeakingOrCoolingDown(cooldownMs: Long = 550L): Boolean {
+    companion object {
+        const val POST_SPEECH_COOLDOWN_MS = 260L
+        const val STOP_RESIDUAL_COOLDOWN_MS = 90L
+    }
+
+    fun isSpeakingOrCoolingDown(cooldownMs: Long = POST_SPEECH_COOLDOWN_MS): Boolean {
         if (speaking) return true
         val elapsed = clockMs() - lastSpeechEndMs
         return lastSpeechEndMs > 0L && elapsed in 0L..cooldownMs
@@ -327,8 +332,12 @@ class VoiceOutputManager(
             pendingText = null
             activeUtteranceId = null
             speaking = false
-            // Preserve a brief 180ms acoustic reverb tail on barge-in instead of 0ms instant open
-            lastSpeechEndMs = if (clearCooldownForBargeIn) (clockMs() - 370L).coerceAtLeast(0L) else clockMs()
+            // Preserve a brief 90ms acoustic reverb tail on barge-in instead of 0ms instant open
+            lastSpeechEndMs = if (clearCooldownForBargeIn) {
+                (clockMs() - (POST_SPEECH_COOLDOWN_MS - STOP_RESIDUAL_COOLDOWN_MS)).coerceAtLeast(0L)
+            } else {
+                clockMs()
+            }
             tts
         }
         notifySpeakingState(false)

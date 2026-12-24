@@ -97,11 +97,15 @@ class StepExecutionPipeline(
         controls: List<NormalizedControl>,
         sessionState: TaskSessionState,
         isLastInBatch: Boolean = true,
-        batchIndex: Int? = null
+        batchIndex: Int? = null,
+        isEpochValid: () -> Boolean = { true }
     ): StepExecResult {
         val arbiter = svc.humanPriorityArbiter
         if (arbiter.state != ArbiterState.AGENT_ACTIVE) {
             return StepExecResult(false, "已让权给人工操作", yieldedToHuman = true, yieldReason = "人工介入中")
+        }
+        if (!isEpochValid()) {
+            return StepExecResult(false, "已跳过过期步骤（用户已插话转向）", abortedByUser = true)
         }
 
         val targetLabel = step.number?.let { num -> controls.getOrNull(num - 1)?.name } ?: step.text
@@ -117,6 +121,9 @@ class StepExecutionPipeline(
             if (!approved) {
                 return StepExecResult(false, "用户拒绝执行：${StepDescriber.describe(step, controls)}", abortedByUser = true)
             }
+            if (!isEpochValid()) {
+                return StepExecResult(false, "已跳过过期步骤（用户已插话转向）", abortedByUser = true)
+            }
         }
 
         val beforePkg = svc.currentPackageName()
@@ -131,6 +138,9 @@ class StepExecutionPipeline(
             delay(if (svc.isSoftKeyboardVisible()) 50L else 130L)
             if (arbiter.state != ArbiterState.AGENT_ACTIVE) {
                 return StepExecResult(false, "已让权给人工操作", yieldedToHuman = true, yieldReason = "人工介入中")
+            }
+            if (!isEpochValid()) {
+                return StepExecResult(false, "已跳过过期步骤（用户已插话转向）", abortedByUser = true)
             }
         }
 
@@ -181,6 +191,9 @@ class StepExecutionPipeline(
         val resolvedTargetPkg = if (step.action == MobileAction.OPEN_APP) {
             svc.resolveAppPackage(step.text.orEmpty())
         } else null
+        if (!isEpochValid()) {
+            return StepExecResult(false, "已跳过过期步骤（用户已插话转向）", abortedByUser = true)
+        }
         val lease = arbiter.acquireActionLease(
             kind = leaseKind,
             durationMs = leaseDurationMs,
@@ -188,6 +201,9 @@ class StepExecutionPipeline(
         )
 
         val ok = try {
+            if (!isEpochValid()) {
+                return StepExecResult(false, "已跳过过期步骤（用户已插话转向）", abortedByUser = true)
+            }
             dispatchToBackend(step, svc, controls, batchIndex)
         } finally {
             // Keep OPEN_APP launch grace intact so cold app starts (e.g. Mi Notes / Edge) don't trip takeover

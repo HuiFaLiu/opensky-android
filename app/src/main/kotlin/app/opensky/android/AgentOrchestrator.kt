@@ -81,6 +81,7 @@ class AgentOrchestrator(
     @Volatile private var running: Boolean = false
     @Volatile private var lastInputFromVoice: Boolean = false
     @Volatile private var speculativePreActionHint: String? = null
+    @Volatile private var pendingBargeInInjection: String? = null
     @Volatile private var lastPausedGoal: String? = null
     @Volatile private var lastTaskContext: app.opensky.core.LastTaskContext? = null
     @Volatile private var lastTaskSessionState: TaskSessionState? = null
@@ -172,6 +173,7 @@ class AgentOrchestrator(
         running = false
         voiceOutput?.stop(clearCooldownForBargeIn = true)
         sessionState.pendingBargeInHint = null
+        pendingBargeInInjection = null
         sessionState.activeZoom = null
         speculativePreActionHint = null
         activePlanJob?.cancel()
@@ -183,17 +185,31 @@ class AgentOrchestrator(
         callbacks.updateStatus("已停止任务", isWorking = false)
     }
 
-    fun applyBargeInDecision(decision: BargeInController.Decision) {
+    fun applyBargeInDecision(
+        decision: BargeInController.Decision,
+        rawUtterance: String = decision.cleanedDirective
+    ) {
         if (decision.action != BargeInController.Action.IGNORE) {
             voiceOutput?.stop(clearCooldownForBargeIn = true)
         }
         when (decision.action) {
             BargeInController.Action.HARD_STOP -> cancelActiveTask()
             BargeInController.Action.STEER_IN_PLACE -> {
-                sessionState.pendingBargeInHint = decision.cleanedDirective
+                val patchText = decision.cleanedText.ifBlank { decision.cleanedDirective }
+                sessionState.applyGoalPatch(
+                    kind = decision.patchKind,
+                    rawText = rawUtterance.ifBlank { patchText },
+                    cleanedText = patchText
+                )
+                sessionState.pendingBargeInHint = patchText
+                pendingBargeInInjection = decision.promptInjection.takeIf { it.isNotBlank() }
+                sessionState.prefixCache.setSemiStaticContext(
+                    goal = sessionState.effectiveGoal(),
+                    customInstructions = prefs.userPreferences
+                )
                 sessionState.prefixCache.appendInterruptedByUser(
                     turnIndex = activeTurnIndex,
-                    reason = decision.cleanedDirective
+                    reason = patchText
                 )
                 activePlanJob?.cancel()
                 activeSpeculativeJob?.cancel()
@@ -209,12 +225,12 @@ class AgentOrchestrator(
     ): BargeInController.Decision {
         val decision = BargeInController.classifyInterrupt(
             utterance = utterance,
-            activeGoal = sessionState.goal,
+            activeGoal = sessionState.effectiveGoal(),
             snrDb = snrDb,
             wakePrefix = prefs.wakeWord,
             minControlSnrDb = if (musicActive) 14f else 10f
         )
-        applyBargeInDecision(decision)
+        applyBargeInDecision(decision, rawUtterance = utterance)
         return decision
     }
 
@@ -473,6 +489,10 @@ class AgentOrchestrator(
         val canReuseState = isResume && sessionState.goal == goal
         if (canReuseState) {
             sessionState.resetRecoverySignals()
+            sessionState.prefixCache.setSemiStaticContext(
+                goal = sessionState.effectiveGoal(),
+                customInstructions = prefs.userPreferences
+            )
             sessionState.prefixCache.appendInterruptedByUser(sessionState.lastTurnIndex + 1, "Human takeover pause; resuming on fresh screen.")
             sessionState.stepHistory.add("[人工接管恢复] 已保留先前任务记忆与上下文，重新观察屏幕继续执行")
         } else {
@@ -560,9 +580,11 @@ class AgentOrchestrator(
                 sessionState.lastTurnIndex = turn
                 val pendingBarge = sessionState.consumeBargeInHint()
                 if (pendingBarge != null) {
+                    val injection = pendingBargeInInjection
+                    pendingBargeInInjection = null
                     stepHistory.add("[用户插话] $pendingBarge")
                     sessionState.taskMemory.addNote("user_reply=$pendingBarge")
-                    sessionState.resetRecoverySignals()
+                    sessionState.resetRecoverySignals(keepGuardHint = injection)
                 }
                 if (humanPriorityArbiter.state != ArbiterState.AGENT_ACTIVE) {
                     val reason = humanPriorityArbiter.lastSnapshot?.reason ?: TakeoverReason.MANUAL_PAUSE_BUTTON
@@ -624,7 +646,7 @@ class AgentOrchestrator(
                     lastSettledFp = sessionState.lastSettledFp,
                     lastSettledAtMs = sessionState.lastSettledAtMs,
                     lastSettledControls = sessionState.lastSettledControls,
-                    goalHint = goal
+                    goalHint = sessionState.effectiveGoal()
                 )
                 forceScreenshotNextTurn = false
                 val shotB64ForTrace = obs.screenshotBase64
@@ -708,9 +730,11 @@ class AgentOrchestrator(
                 // If user barged in during observe(), consume immediately without wasting a VLM call
                 val postObserveBarge = sessionState.consumeBargeInHint()
                 if (postObserveBarge != null) {
+                    val injection = pendingBargeInInjection
+                    pendingBargeInInjection = null
                     stepHistory.add("[用户插话] $postObserveBarge")
                     sessionState.taskMemory.addNote("user_reply=$postObserveBarge")
-                    sessionState.resetRecoverySignals()
+                    sessionState.resetRecoverySignals(keepGuardHint = injection)
                     continue
                 }
 
@@ -726,13 +750,14 @@ class AgentOrchestrator(
                 val speculativeStarted = java.util.concurrent.atomic.AtomicBoolean(false)
                 var speculativeStep: ActionStep? = null
                 var speculativeResult: app.opensky.android.agent.StepExecResult? = null
+                val planningEpoch = sessionState.steerEpoch
                 val vlmStartElapsedMs = android.os.SystemClock.elapsedRealtime()
                 val plan: AiPlanResult? = try {
                     coroutineScope {
                         var speculativeJob: kotlinx.coroutines.Deferred<app.opensky.android.agent.StepExecResult>? = null
                         val planDeferred = async {
                             aiClient.planStep(
-                                userGoal = goal,
+                                userGoal = sessionState.effectiveGoal(),
                                 controls = obs.controls,
                                 screenshotBase64 = obs.screenshotBase64,
                                 stepHistory = stepHistory,
@@ -756,9 +781,13 @@ class AgentOrchestrator(
                                     }
                                 },
                                 onStepPreview = { previewStep ->
-                                    if (sessionGuard.isActive(token)) {
+                                    if (sessionGuard.isActive(token) &&
+                                        sessionState.isEpochCurrent(planningEpoch) &&
+                                        sessionState.pendingBargeInHint == null
+                                    ) {
                                         // Skydive-style SSE Step-0 Speculative Early-Dispatch (works on Qwen/DeepSeek/OpenAI & Gemini SSE!)
                                         val canSpeculate = activeZoomForTurn == null &&
+                                            sessionState.isEpochCurrent(planningEpoch) &&
                                             sessionState.pendingBargeInHint == null &&
                                             humanPriorityArbiter.state == ArbiterState.AGENT_ACTIVE &&
                                             pipeline.canPipelineDuringStream(previewStep, obs.controls, 0) &&
@@ -771,16 +800,32 @@ class AgentOrchestrator(
                                                 liveUiFp = svc.fastUiFingerprint(),
                                                 steps = listOf(previewStep)
                                             )
-                                            if (!preCheck.isStale) {
+                                            if (!preCheck.isStale &&
+                                                sessionState.isEpochCurrent(planningEpoch) &&
+                                                sessionState.pendingBargeInHint == null
+                                            ) {
                                                 callbacks.updateStatus(StepDescriber.describe(previewStep), isWorking = true)
                                                 speculativeStep = previewStep
                                                 speculativeJob = async {
+                                                    if (!sessionState.isEpochCurrent(planningEpoch) ||
+                                                        sessionState.pendingBargeInHint != null
+                                                    ) {
+                                                        return@async app.opensky.android.agent.StepExecResult(
+                                                            ok = false,
+                                                            summary = "已跳过过期预执行步骤（用户已插话转向）",
+                                                            abortedByUser = true
+                                                        )
+                                                    }
                                                     pipeline.executeStep(
                                                         step = previewStep,
                                                         svc = svc,
                                                         controls = obs.controls,
                                                         sessionState = sessionState,
-                                                        isLastInBatch = false
+                                                        isLastInBatch = false,
+                                                        isEpochValid = {
+                                                            sessionState.isEpochCurrent(planningEpoch) &&
+                                                                sessionState.pendingBargeInHint == null
+                                                        }
                                                     )
                                                 }.also { activeSpeculativeJob = it }
                                             }
@@ -800,7 +845,9 @@ class AgentOrchestrator(
                         }
                     }
                 } catch (ce: CancellationException) {
-                    if (sessionState.pendingBargeInHint != null && sessionGuard.isActive(token)) {
+                    if ((!sessionState.isEpochCurrent(planningEpoch) || sessionState.pendingBargeInHint != null) &&
+                        sessionGuard.isActive(token)
+                    ) {
                         null
                     } else if (humanPriorityArbiter.state != ArbiterState.AGENT_ACTIVE && sessionGuard.isActive(token)) {
                         val reason = humanPriorityArbiter.lastSnapshot?.reason ?: TakeoverReason.OUTSIDE_PHYSICAL_TOUCH
@@ -824,10 +871,16 @@ class AgentOrchestrator(
                 }
                 if (plan == null) {
                     val midBarge = sessionState.consumeBargeInHint()
-                    if (midBarge != null) {
-                        stepHistory.add("[用户插话] $midBarge")
-                        sessionState.taskMemory.addNote("user_reply=$midBarge")
-                        sessionState.resetRecoverySignals()
+                    if (midBarge != null || !sessionState.isEpochCurrent(planningEpoch)) {
+                        if (midBarge != null) {
+                            val injection = pendingBargeInInjection
+                            pendingBargeInInjection = null
+                            stepHistory.add("[用户插话] $midBarge")
+                            sessionState.taskMemory.addNote("user_reply=$midBarge")
+                            sessionState.resetRecoverySignals(keepGuardHint = injection)
+                        } else {
+                            sessionState.resetRecoverySignals()
+                        }
                         consecutiveBargeRetries++
                         if (consecutiveBargeRetries > 2) {
                             turn++
@@ -865,19 +918,27 @@ class AgentOrchestrator(
                     isDone = plan.isDone
                 )
 
-                // Persist model note & plan status into TaskMemory immediately so cross-app state survives!
-                if (plan.note.isNotBlank()) {
-                    sessionState.taskMemory.addNote(plan.note)
-                }
-                if (plan.planStatus.isNotBlank()) {
-                    sessionState.taskMemory.updatePlanStatus(plan.planStatus)
+                // Persist model note & plan status only when this plan is still from the current steer epoch!
+                if (sessionState.isEpochCurrent(planningEpoch) && sessionState.pendingBargeInHint == null) {
+                    if (plan.note.isNotBlank()) {
+                        sessionState.taskMemory.addNote(plan.note)
+                    }
+                    if (plan.planStatus.isNotBlank()) {
+                        sessionState.taskMemory.updatePlanStatus(plan.planStatus)
+                    }
                 }
 
                 val midBarge = sessionState.consumeBargeInHint()
-                if (midBarge != null) {
-                    stepHistory.add("[用户插话] $midBarge")
-                    sessionState.taskMemory.addNote("user_reply=$midBarge")
-                    sessionState.resetRecoverySignals()
+                if (midBarge != null || !sessionState.isEpochCurrent(planningEpoch)) {
+                    if (midBarge != null) {
+                        val injection = pendingBargeInInjection
+                        pendingBargeInInjection = null
+                        stepHistory.add("[用户插话] $midBarge")
+                        sessionState.taskMemory.addNote("user_reply=$midBarge")
+                        sessionState.resetRecoverySignals(keepGuardHint = injection)
+                    } else {
+                        sessionState.resetRecoverySignals()
+                    }
                     consecutiveBargeRetries++
                     if (consecutiveBargeRetries > 2) {
                         turn++
@@ -960,7 +1021,7 @@ class AgentOrchestrator(
                     val effectivePlanStatus = plan.planStatus.ifBlank { sessionState.taskMemory.currentPlanStatus }
                     val compDecision = sessionState.completionGuard.evaluate(
                         app.opensky.core.CompletionCheckInput(
-                            goal = goal,
+                            goal = sessionState.effectiveGoal(),
                             executedActionsCount = sessionState.executedActionsCount,
                             lastActionSummary = sessionState.lastActionSummary,
                             lastTurnFailed = sessionState.lastTurnFailed,
@@ -1118,6 +1179,10 @@ class AgentOrchestrator(
 
                 for ((stepIdx, rawStep) in plan.steps.withIndex()) {
                     if (!sessionGuard.isActive(token)) break
+                    if (!sessionState.isEpochCurrent(planningEpoch) || sessionState.pendingBargeInHint != null) {
+                        batchAbortedMidway = true
+                        break
+                    }
                     val step = if (activeZoomForTurn != null) {
                         ZoomMapper.mapStepToFullScreen(rawStep, activeZoomForTurn)
                     } else {
@@ -1276,7 +1341,11 @@ class AgentOrchestrator(
                             activeControlsForStep,
                             sessionState,
                             isLastInBatch = isLastInBatch,
-                            batchIndex = batchBadge
+                            batchIndex = batchBadge,
+                            isEpochValid = {
+                                sessionState.isEpochCurrent(planningEpoch) &&
+                                    sessionState.pendingBargeInHint == null
+                            }
                         )
                     }
                     if (isLastInBatch) {
@@ -1452,7 +1521,7 @@ class AgentOrchestrator(
                     val effectivePlanStatus = plan.planStatus.ifBlank { sessionState.taskMemory.currentPlanStatus }
                     val compDecision = sessionState.completionGuard.evaluate(
                         app.opensky.core.CompletionCheckInput(
-                            goal = goal,
+                            goal = sessionState.effectiveGoal(),
                             executedActionsCount = sessionState.executedActionsCount,
                             lastActionSummary = sessionState.lastActionSummary,
                             lastTurnFailed = sessionState.lastTurnFailed,
