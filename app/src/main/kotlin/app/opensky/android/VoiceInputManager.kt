@@ -619,6 +619,9 @@ class VoiceInputManager(
         }
         val combined = ev.combinedText.trim()
         if (combined.isNotEmpty()) {
+            if (combined != latestWssText) {
+                lastVoicedAtMs = System.currentTimeMillis()
+            }
             latestWssText = combined
             synchronized(selfRepairLock) {
                 selfRepairBuffer.update(combined)

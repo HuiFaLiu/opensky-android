@@ -14,6 +14,7 @@ import app.opensky.core.ActionJournal
 import app.opensky.core.ActionStep
 import app.opensky.core.ArbiterState
 import app.opensky.core.BargeInController
+import app.opensky.core.ActionLeaseKind
 import app.opensky.core.CompensationOp
 import app.opensky.core.ConversationMemory
 import app.opensky.core.DeltaFeedbackFormatter
@@ -259,25 +260,9 @@ class AgentOrchestrator(
                     patchKind = decision.patchKind,
                     replacementTarget = patchText
                 )
-                val svc = OpenskyAccessibilityService.instance
-                if (svc != null && rollback.compensations.isNotEmpty()) {
-                    for (step in rollback.compensations) {
-                        runCatching {
-                            when (step.op) {
-                                CompensationOp.PRESS_BACK -> svc.runSystemAction("back")
-                                CompensationOp.LAUNCH_REPLACEMENT_APP -> {
-                                    if (step.target.isNotBlank()) {
-                                        svc.openAppByName(step.target)
-                                    }
-                                    Unit
-                                }
-                                CompensationOp.CLEAR_INPUT,
-                                CompensationOp.REQUIRE_USER_CONFIRM,
-                                CompensationOp.NONE -> Unit
-                            }
-                        }
-                    }
-                }
+                // Cancel in-flight jobs first so no stale action races with rollback or confirmation pause.
+                activePlanJob?.cancel()
+                activeSpeculativeJob?.cancel()
                 sessionState.pendingBargeInHint = patchText
                 val baseInjection = decision.promptInjection.takeIf { it.isNotBlank() }
                 val confirmTag = if (rollback.blockedIrreversible) {
@@ -306,9 +291,8 @@ class AgentOrchestrator(
                     turnIndex = activeTurnIndex,
                     reason = if (rollback.blockedIrreversible) "$patchText [ROLLBACK_CONFIRM_REQUIRED]" else patchText
                 )
-                activePlanJob?.cancel()
-                activeSpeculativeJob?.cancel()
                 if (rollback.blockedIrreversible) {
+                    sessionGuard.cancel()
                     running = false
                     humanPriorityArbiter.forceIdle()
                     callbacks.hideNumberBadges()
@@ -324,6 +308,29 @@ class AgentOrchestrator(
                     )
                     voiceOutput?.speakMilestone("已暂停，刚才的不可逆操作需要你确认")
                     return
+                }
+                val svc = OpenskyAccessibilityService.instance
+                if (svc != null && rollback.compensations.isNotEmpty()) {
+                    for (step in rollback.compensations) {
+                        runCatching {
+                            when (step.op) {
+                                CompensationOp.PRESS_BACK -> {
+                                    humanPriorityArbiter.acquireActionLease(ActionLeaseKind.SYSTEM_ACTION, 350L)
+                                    svc.runSystemAction("back")
+                                }
+                                CompensationOp.LAUNCH_REPLACEMENT_APP -> {
+                                    if (step.target.isNotBlank()) {
+                                        humanPriorityArbiter.acquireActionLease(ActionLeaseKind.OPEN_APP, 1_500L)
+                                        svc.openAppByName(step.target)
+                                    }
+                                    Unit
+                                }
+                                CompensationOp.CLEAR_INPUT,
+                                CompensationOp.REQUIRE_USER_CONFIRM,
+                                CompensationOp.NONE -> Unit
+                            }
+                        }
+                    }
                 }
                 val delta = DeltaFeedbackFormatter.format(decision.patchKind, patchText)
                 if (delta.islandBadgeText.isNotBlank()) {

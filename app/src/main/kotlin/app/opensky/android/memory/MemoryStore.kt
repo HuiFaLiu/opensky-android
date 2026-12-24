@@ -31,6 +31,7 @@ import javax.crypto.spec.GCMParameterSpec
 interface EnvelopeCipher {
     fun encrypt(plaintext: ByteArray): ByteArray
     fun decrypt(ciphertext: ByteArray): ByteArray
+    fun resetKey() {}
 }
 
 /**
@@ -128,6 +129,18 @@ class AndroidKeystoreCipher(
 
     override fun decrypt(ciphertext: ByteArray): ByteArray =
         getOrCreateDelegate().decrypt(ciphertext)
+
+    override fun resetKey() {
+        synchronized(this) {
+            delegate = null
+            runCatching {
+                val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+                if (keyStore.containsAlias(keyAlias)) {
+                    keyStore.deleteEntry(keyAlias)
+                }
+            }
+        }
+    }
 
     companion object {
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
@@ -308,7 +321,8 @@ class MemoryStore(
                 storageFile.delete()
             }
         }
-        // Gracefully start empty on tampered ciphertext, wrong key, or corrupt payload.
+        // Reset invalidated keystore entry (if any) and start empty on tampered/corrupt payload.
+        runCatching { cipher.resetKey() }
         graph.clearAll()
     }
 
