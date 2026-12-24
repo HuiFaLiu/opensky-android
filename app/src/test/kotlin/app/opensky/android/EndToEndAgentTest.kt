@@ -247,7 +247,7 @@ class EndToEndAgentTest {
         assertEquals(false, normal.getBoolean("enable_thinking"))
         assertEquals(false, normal.getBoolean("vl_high_resolution_images"))
         val normalImg = normal.getJSONArray("messages").getJSONObject(1).getJSONArray("content").getJSONObject(1)
-        assertEquals(300000, normalImg.getInt("max_pixels"))
+        assertEquals(400000, normalImg.getInt("max_pixels"))
         assertEquals("auto", normalImg.getJSONObject("image_url").getString("detail"))
 
         val stuck = client.buildOpenAiPayload(
@@ -561,7 +561,7 @@ class EndToEndAgentTest {
             adaptiveThink = false,
             profile = app.opensky.core.PerceptionProfile.FAST
         )
-        assertEquals(896, fastPayload.getInt("max_tokens"))
+        assertEquals(1024, fastPayload.getInt("max_tokens"))
 
         val recPayload = client.buildOpenAiPayload(
             baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -574,7 +574,7 @@ class EndToEndAgentTest {
             adaptiveThink = true,
             profile = app.opensky.core.PerceptionProfile.RECOVERY
         )
-        assertEquals(2048, recPayload.getInt("max_tokens"))
+        assertEquals(4096, recPayload.getInt("max_tokens"))
 
         val emptyRes = client.parseOpenAiResponse("""{"choices":[]}""")
         assertTrue(emptyRes.steps.isEmpty())

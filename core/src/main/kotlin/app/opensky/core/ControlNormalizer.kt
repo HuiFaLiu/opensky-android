@@ -14,7 +14,8 @@ data class RawControl(
     val checked: Boolean? = null,
     val enabled: Boolean = true,
     val selected: Boolean = false,
-    val className: String = ""
+    val className: String = "",
+    val isPassword: Boolean = false
 )
 
 data class NormalizedControl(
@@ -31,7 +32,8 @@ data class NormalizedControl(
     val checked: Boolean? = null,
     val enabled: Boolean = true,
     val selected: Boolean = false,
-    val className: String = ""
+    val className: String = "",
+    val isPassword: Boolean = false
 )
 
 object ControlNormalizer {
@@ -107,7 +109,8 @@ object ControlNormalizer {
                 checked = c.checked,
                 enabled = c.enabled,
                 selected = c.selected,
-                className = c.className
+                className = c.className,
+                isPassword = c.isPassword
             )
         }
         return out
@@ -292,6 +295,16 @@ object ControlNormalizer {
             }
             .minByOrNull { it.second }
             ?.first
-        return nearSnap ?: strictHit
+        if (nearSnap != null) return nearSnap
+        if (strictHit != null &&
+            strictHit.role == "container" &&
+            strictHit.width >= 350.0 &&
+            strictHit.height <= 160.0 &&
+            x >= strictHit.left + strictHit.width * 0.72
+        ) {
+            // Do not hijack taps aimed at a right-edge send/search icon inside a wide horizontal composer bar
+            return null
+        }
+        return strictHit
     }
 }

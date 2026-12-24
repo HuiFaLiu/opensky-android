@@ -32,6 +32,12 @@ data class GuardVerdict(
     }
 }
 
+internal fun isFrameHashSame(a: Long, b: Long): Boolean {
+    if (a == b) return true
+    val looksPerceptual64 = ((a ushr 32) != 0L && (b ushr 32) != 0L)
+    return looksPerceptual64 && java.lang.Long.bitCount(a xor b) <= 2
+}
+
 data class StateKey(
     val packageName: String,
     val uiFingerprint: Long,
@@ -41,14 +47,14 @@ data class StateKey(
         val pkgCompatible = packageName == other.packageName ||
             (packageName.isBlank() && other.packageName.isBlank())
         if (!pkgCompatible) return false
-        if (frameHash != 0L && other.frameHash != 0L && frameHash != other.frameHash) {
+        if (frameHash != 0L && other.frameHash != 0L && !isFrameHashSame(frameHash, other.frameHash)) {
             return false
         }
         if (uiFingerprint != 0L && other.uiFingerprint != 0L) {
             return uiFingerprint == other.uiFingerprint
         }
         if (frameHash != 0L && other.frameHash != 0L) {
-            return frameHash == other.frameHash
+            return isFrameHashSame(frameHash, other.frameHash)
         }
         return false
     }
@@ -71,6 +77,7 @@ class ActionGuard {
     private var lastSignature: String = ""
     private var repeatCount: Int = 0
     private var consecutiveStagnantTurns: Int = 0
+    private var consecutiveSamePkgTypes: Int = 0
     private val recentSignatures = ArrayDeque<String>()
     private val recentStates = ArrayDeque<StateKey>()
 
@@ -81,6 +88,7 @@ class ActionGuard {
         lastSignature = ""
         repeatCount = 0
         consecutiveStagnantTurns = 0
+        consecutiveSamePkgTypes = 0
         recentSignatures.clear()
         recentStates.clear()
     }
@@ -111,8 +119,8 @@ class ActionGuard {
     ): GuardVerdict {
         val sig = signatureOf(steps)
         val hasBothHashes = beforeHash != 0L && afterHash != 0L
-        val hashUnchanged = hasBothHashes && beforeHash == afterHash
-        val hashChanged = hasBothHashes && beforeHash != afterHash
+        val hashUnchanged = hasBothHashes && isFrameHashSame(beforeHash, afterHash)
+        val hashChanged = hasBothHashes && !isFrameHashSame(beforeHash, afterHash)
         val uiUnchanged = (beforeUiFp != 0L && beforeUiFp == afterUiFp)
         // Let a real visual frame change override a stale container UI fingerprint on WebView/Canvas.
         val screenUnchanged = hashUnchanged || (uiUnchanged && !hashChanged)
@@ -141,6 +149,14 @@ class ActionGuard {
         } else {
             lastSignature = sig
             repeatCount = 1
+        }
+
+        val hasTypeStep = steps.any { it.action == MobileAction.TYPE }
+        val samePkg = beforePkg.isBlank() || afterPkg.isBlank() || beforePkg == afterPkg
+        if (hasTypeStep && samePkg) {
+            consecutiveSamePkgTypes += 1
+        } else if (!screenUnchanged || !samePkg) {
+            consecutiveSamePkgTypes = 0
         }
 
         // 1. Unexpected app exit back to launcher (crash or inadvertent Back-out)
@@ -180,6 +196,15 @@ class ActionGuard {
                 kind = GuardKind.OSCILLATION_LOOP,
                 severity = GuardSeverity.CRITICAL,
                 message = "OSCILLATION LOOP DETECTED: You are cycling between previously visited screens/actions ($sig) without making progress. Stop repeating; press Back, use a DeepLink system_action, or try a completely different control."
+            )
+        }
+
+        // 2b. Repeated TYPE-without-submit churn in the same app (e.g. keyboard hiding Send button)
+        if (consecutiveSamePkgTypes >= 2) {
+            return GuardVerdict(
+                kind = GuardKind.STAGNANT_LOOP,
+                severity = GuardSeverity.CRITICAL,
+                message = "CRITICAL INPUT-SUBMIT CHURN DETECTED: You have typed into the same app (${afterPkg.ifBlank { beforePkg }}) $consecutiveSamePkgTypes turns in a row without submitting or advancing. Do NOT call type again! Dismiss the soft keyboard with system_action(\"back\") if it covers the Send/Search button, or click the Send/Search icon directly."
             )
         }
 

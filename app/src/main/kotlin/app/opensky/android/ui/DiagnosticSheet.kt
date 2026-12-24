@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.opensky.android.agent.AgentTelemetryBus
+import app.opensky.android.agent.TaskTraceRecorder
 
 internal fun yieldReasonLabelZh(key: String): String = when (key) {
     "OUTSIDE_PHYSICAL_TOUCH" -> "触控打断"
@@ -52,8 +53,15 @@ internal fun yieldReasonLabelZh(key: String): String = when (key) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DiagnosticSheet(onDismiss: () -> Unit) {
+fun DiagnosticSheet(
+    onDismiss: () -> Unit,
+    onShareTraceZip: () -> Unit = {},
+    onSaveTraceZip: () -> Unit = {},
+    onCopyLatestTrace: () -> Unit = {},
+    onClearTraces: () -> Unit = { TaskTraceRecorder.clearAll() }
+) {
     val snap by AgentTelemetryBus.snapshot.collectAsState()
+    val traceStats by TaskTraceRecorder.stats.collectAsState()
     val palette = LocalSoraPalette.current
     val sheetBg = if (palette.isDark) palette.surfaceSolid else palette.bg
 
@@ -147,6 +155,73 @@ fun DiagnosticSheet(onDismiss: () -> Unit) {
             DiagnosticRow("屏幕获取方式", snap.captureChannel)
             DiagnosticRow("界面树健康度", snap.lastTreeHealthScore?.let { "${(it * 100).toInt()}%" } ?: "—")
             DiagnosticRow("最近结果", snap.lastPlanOutcome)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DiagnosticSectionCaption("任务日志与轨迹（已自动脱敏）")
+                if (traceStats.sessionCount > 0) {
+                    Text(
+                        text = "清空",
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onClearTraces() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            val sizeLabel = if (traceStats.totalBytes >= 1024L * 1024L) {
+                String.format(java.util.Locale.US, "%.1f MB", traceStats.totalBytes / (1024.0 * 1024.0))
+            } else {
+                "${(traceStats.totalBytes + 1023L) / 1024L} KB"
+            }
+            DiagnosticRow(
+                "已记录轨迹",
+                if (traceStats.sessionCount > 0) {
+                    "${traceStats.sessionCount} 次 · 异常 ${traceStats.totalAnomalies} 处 · $sizeLabel"
+                } else {
+                    "暂无（执行任务后自动记录）"
+                }
+            )
+            if (traceStats.latestGoal.isNotBlank()) {
+                DiagnosticRow("最近任务", traceStats.latestGoal)
+                DiagnosticRow(
+                    "最近轨迹",
+                    "${traceStats.latestOutcome} · ${traceStats.latestTurns} 回合 · ${traceStats.latestAnomalies} 异常"
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DiagnosticActionButton(
+                    label = "分享诊断包 (.zip)",
+                    primary = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = onShareTraceZip
+                )
+                DiagnosticActionButton(
+                    label = "保存到文件",
+                    primary = false,
+                    modifier = Modifier.weight(1f),
+                    onClick = onSaveTraceZip
+                )
+            }
+            DiagnosticActionButton(
+                label = "复制最新日志（Markdown）",
+                primary = false,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onCopyLatestTrace
+            )
             Spacer(Modifier.height(20.dp))
         }
     }
@@ -192,6 +267,37 @@ private fun DiagnosticRow(label: String, value: String) {
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false)
+        )
+    }
+}
+
+@Composable
+private fun DiagnosticActionButton(
+    label: String,
+    primary: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val palette = LocalSoraPalette.current
+    val bg = if (primary) palette.accent else palette.well
+    val fg = if (primary) Color.White else palette.textPrimary
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .defaultMinSize(minHeight = 44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .semantics { role = Role.Button }
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

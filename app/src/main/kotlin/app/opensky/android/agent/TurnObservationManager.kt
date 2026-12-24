@@ -4,6 +4,7 @@ import app.opensky.android.CaptureChannel
 import app.opensky.android.OpenskyAccessibilityService
 import app.opensky.android.OverlayCallbacks
 import app.opensky.android.PrefsStore
+import app.opensky.core.ControlNormalizer
 import app.opensky.core.NormalizedControl
 import app.opensky.core.PerceptionProfile
 import app.opensky.core.PerceptionTier
@@ -133,7 +134,8 @@ class TurnObservationManager(
         lastSettledPkg: String = "",
         lastSettledFp: Long = 0L,
         lastSettledAtMs: Long = 0L,
-        lastSettledControls: List<NormalizedControl> = emptyList()
+        lastSettledControls: List<NormalizedControl> = emptyList(),
+        goalHint: String = ""
     ): TurnObservation {
         val profile = when (tier) {
             PerceptionTier.FAST -> PerceptionProfile.FAST
@@ -174,11 +176,19 @@ class TurnObservationManager(
         val canReuseSettledControls = recentlySettled &&
             tier == PerceptionTier.FAST &&
             lastSettledControls.isNotEmpty()
-        val controls = if (canReuseSettledControls) {
-            lastSettledControls.take(profile.maxControls)
+        val rawControls = if (canReuseSettledControls) {
+            lastSettledControls
         } else {
-            svc.captureControls(maxNodesOverride = profile.rawMaxNodes).take(profile.maxControls)
+            svc.captureControls(maxNodesOverride = profile.rawMaxNodes)
         }
+        val (sw, sh) = svc.screenSize()
+        val controls = ControlNormalizer.selectNumbered(
+            controls = rawControls,
+            maxCount = profile.maxControls,
+            goalHint = goalHint,
+            screenWidth = sw,
+            screenHeight = sh
+        )
         val visibleText = svc.captureVisiblePageText(maxChars = profile.maxVisibleTextChars)
         val pkg = if (recentlySettled && lastSettledPkg.isNotBlank()) lastSettledPkg else svc.currentPackageName()
         val fp = if (recentlySettled && lastSettledFp != 0L) lastSettledFp else svc.fastUiFingerprint()
@@ -212,6 +222,7 @@ class TurnObservationManager(
             zoomRegion != null ||
             tier == PerceptionTier.RECOVERY ||
             health.shouldForceScreenshot ||
+            svc.isSoftKeyboardVisible() ||
             (tier == PerceptionTier.DETAILED && health.score < 0.80f) ||
             (turnIndex == 1 && health.score < 0.72f)
         var shotB64: String? = null

@@ -215,20 +215,17 @@ object CutoutDetector {
         val maxW = (screenW - dp(20f)).coerceAtLeast(dp(120f))
         val physicalHoleW = if (cutout.width > 0 && cutout.width < screenW / 3) cutout.width else dp(28f)
         val cutoutGap = if (cutout.position == CutoutPosition.CENTER || cutout.position == CutoutPosition.NONE) {
-            (physicalHoleW + dp(12f)).coerceIn(dp(32f), dp(64f))
+            (physicalHoleW + dp(4f)).coerceIn(dp(24f), dp(40f))
         } else {
             0
         }
         val targetW = when (state) {
-            IslandVisualState.IDLE -> maxOf(physicalHoleW + dp(84f), dp(124f)).coerceAtMost(maxW)
-            IslandVisualState.ACTIVE_STEP -> maxOf(physicalHoleW + dp(196f), dp(248f)).coerceAtMost(maxW)
-            IslandVisualState.RESULT_TOAST -> maxOf(physicalHoleW + dp(208f), dp(260f)).coerceAtMost(maxW)
+            IslandVisualState.IDLE -> maxOf(physicalHoleW + dp(72f), dp(96f)).coerceAtMost(minOf(dp(108f), maxW))
+            IslandVisualState.ACTIVE_STEP -> maxOf(physicalHoleW + dp(120f), dp(144f)).coerceAtMost(minOf(dp(168f), maxW))
+            IslandVisualState.RESULT_TOAST -> maxOf(physicalHoleW + dp(124f), dp(148f)).coerceAtMost(minOf(dp(168f), maxW))
         }
-        val targetH = when (state) {
-            IslandVisualState.IDLE -> maxOf(cutout.height + dp(6f), dp(32f)).coerceAtMost(maxOf(cutout.safeInsetTop + dp(6f), dp(36f)))
-            IslandVisualState.ACTIVE_STEP -> maxOf(cutout.height + dp(10f), dp(38f)).coerceAtMost(maxOf(dp(44f), cutout.height + dp(10f)))
-            IslandVisualState.RESULT_TOAST -> maxOf(cutout.height + dp(12f), dp(40f)).coerceAtMost(maxOf(dp(46f), cutout.height + dp(12f)))
-        }
+        val statusCap = minOf(maxOf(cutout.safeInsetTop, dp(28f)), dp(34f))
+        val targetH = minOf(maxOf(cutout.height + dp(4f), dp(28f)), statusCap)
         val baseX = when {
             state != IslandVisualState.IDLE -> (screenW - targetW) / 2
             cutout.position == CutoutPosition.LEFT -> cutout.rect.left - dp(10f)
@@ -289,7 +286,8 @@ object CutoutDetector {
             cutoutCenterY > statusBarHeightPx * 2
         if (hasCutoutRect && position != CutoutPosition.NONE && !isSideCutoutInLandscape) {
             val offsetX = cutoutCenterX - (screenW / 2)
-            val topY = (cutoutCenterY - islandHeightPx / 2).coerceAtLeast(0)
+            val maxTopY = (statusBarHeightPx - islandHeightPx).coerceAtLeast(0)
+            val topY = (cutoutCenterY - islandHeightPx / 2).coerceIn(0, maxTopY)
             return offsetX to topY
         }
         val statusH = maxOf(safeInsetTop, statusBarHeightPx)

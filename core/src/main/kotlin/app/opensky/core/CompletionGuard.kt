@@ -49,7 +49,8 @@ data class CompletionCheckInput(
     val visiblePageText: String = "",
     val visitedPackages: Set<String> = emptySet(),
     val memoryNotes: List<String> = emptyList(),
-    val lastExecutedAction: MobileAction? = null
+    val lastExecutedAction: MobileAction? = null,
+    val screenshotTaken: Boolean = false
 )
 
 class CompletionGuard(
@@ -69,13 +70,14 @@ class CompletionGuard(
     }
 
     fun evaluate(input: CompletionCheckInput): CompletionDecision {
-        // Hard anti-loop ceiling: never trap a task in endless done-rejection loops
-        if (challengeCount >= maxChallenges) return CompletionDecision.Accept
-
         val screenKey = "${input.currentPkg}|${input.currentUiFp}"
         val missingTargetApp = findMissingTargetAppLabel(input) != null
         val postTypeUnsubmitted = isPostTypeUnsubmitted(input)
         val missingScreenshot = isMissingRequiredScreenshot(input)
+        val hasHardStructuralGap = missingTargetApp || postTypeUnsubmitted || missingScreenshot
+        // Hard anti-loop ceiling: soft checks stop at maxChallenges, while hard structural gaps get up to 4 checks
+        val effectiveLimit = if (hasHardStructuralGap) maxOf(maxChallenges, 4) else maxChallenges
+        if (challengeCount >= effectiveLimit) return CompletionDecision.Accept
 
         // If we already challenged this exact screen state and the model re-inspected & still insists done
         // with non-empty evidence or concrete reply, accept cleanly — EXCEPT when a hard structural
@@ -200,6 +202,7 @@ class CompletionGuard(
         fun isMissingRequiredScreenshot(input: CompletionCheckInput): Boolean {
             if (!SCREENSHOT_INTENT_REGEX.containsMatchIn(input.goal)) return false
             if (SCREENSHOT_NEGATION_REGEX.containsMatchIn(input.goal)) return false
+            if (input.screenshotTaken) return false
             return input.memoryNotes.none { it.startsWith("screenshot=", ignoreCase = true) }
         }
         private val PURE_READ_CUES = listOf(
@@ -243,7 +246,7 @@ class CompletionGuard(
         )
 
         private val TARGET_APP_SPECS = listOf(
-            TargetAppSpec("备忘录/笔记", listOf("备忘录", "小米笔记", "便签", "记事本", "笔记", "notes", "memo"), listOf("notes", "memo", "keep", "evernote", "notion")),
+            TargetAppSpec("备忘录/笔记", listOf("备忘录", "小米笔记", "便签", "记事本", "笔记", "notes", "memo"), listOf("notes", ".note.", "notepad", "memo", "keep", "evernote", "notion")),
             TargetAppSpec("计算器", listOf("计算器", "calculator"), listOf("calc")),
             TargetAppSpec("微信", listOf("微信", "wechat"), listOf("tencent.mm")),
             TargetAppSpec("设置", listOf("打开设置", "系统设置", "进设置", "去设置", "open settings"), listOf("settings")),

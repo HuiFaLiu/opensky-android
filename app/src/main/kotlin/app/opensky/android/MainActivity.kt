@@ -1,7 +1,10 @@
 package app.opensky.android
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.widget.Toast
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -64,6 +67,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import app.opensky.android.agent.TaskTraceExporter
+import app.opensky.android.agent.TaskTraceRecorder
 import app.opensky.android.ui.DiagnosticSheet
 import app.opensky.android.ui.HomeTabScreen
 import app.opensky.android.ui.LiquidGlassBackdrop
@@ -88,6 +93,19 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted -> micGranted = granted }
 
+    private val saveTraceZipLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            val ok = TaskTraceExporter.writeZipToUri(applicationContext, uri)
+            Toast.makeText(
+                this,
+                if (ok) "任务诊断包已保存" else "保存失败，请重试",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     @OptIn(ExperimentalFoundationApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -95,6 +113,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
+        TaskTraceRecorder.init(applicationContext)
         vm = MainSettingsViewModel(applicationContext)
         refreshRuntimeFlags()
 
@@ -183,7 +202,31 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (showDiagnostics) {
-                        DiagnosticSheet(onDismiss = { showDiagnostics = false })
+                        DiagnosticSheet(
+                            onDismiss = { showDiagnostics = false },
+                            onShareTraceZip = {
+                                runCatching {
+                                    val zipFile = TaskTraceExporter.exportToCacheZip(applicationContext)
+                                    val intent = TaskTraceExporter.buildShareIntent(applicationContext, zipFile)
+                                    startActivity(Intent.createChooser(intent, "分享 Sora 任务诊断包"))
+                                }.onFailure {
+                                    Toast.makeText(this@MainActivity, "导出失败：${it.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onSaveTraceZip = {
+                                saveTraceZipLauncher.launch(TaskTraceExporter.suggestedFileName())
+                            },
+                            onCopyLatestTrace = {
+                                val md = TaskTraceRecorder.formatLatestMarkdown()
+                                val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("sora_trace", md))
+                                Toast.makeText(this@MainActivity, "已复制最新任务轨迹（Markdown）", Toast.LENGTH_SHORT).show()
+                            },
+                            onClearTraces = {
+                                TaskTraceRecorder.clearAll()
+                                Toast.makeText(this@MainActivity, "已清空任务日志", Toast.LENGTH_SHORT).show()
+                            }
+                        )
                     }
                 }
             }

@@ -32,13 +32,13 @@ data class PerceptionProfile(
     companion object {
         val FAST = PerceptionProfile(
             tier = PerceptionTier.FAST,
-            maxEdgePx = 640,
-            maxEdgeNoSomPx = 560,
-            jpegQuality = 65,
-            rawMaxNodes = 160,
-            maxControls = 32,
-            maxVisibleTextChars = 360,
-            qwenMaxPixels = 300_000,
+            maxEdgePx = 800,
+            maxEdgeNoSomPx = 720,
+            jpegQuality = 72,
+            rawMaxNodes = 240,
+            maxControls = 40,
+            maxVisibleTextChars = 420,
+            qwenMaxPixels = 400_000,
             imageDetail = "auto",
             enableThinking = false,
             geminiThinkingBudget = 0

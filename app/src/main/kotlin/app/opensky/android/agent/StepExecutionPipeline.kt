@@ -40,11 +40,13 @@ class StepExecutionPipeline(
     private val callbacks: OverlayCallbacks
 ) {
     private var lastScreenshotFp: Long = 0L
+    private var lastScreenshotFrameHash: Long = 0L
     private var lastScreenshotPkg: String = ""
     private var lastScreenshotAtMs: Long = 0L
 
     fun resetTaskState() {
         lastScreenshotFp = 0L
+        lastScreenshotFrameHash = 0L
         lastScreenshotPkg = ""
         lastScreenshotAtMs = 0L
     }
@@ -105,11 +107,15 @@ class StepExecutionPipeline(
         }
 
         // Guard against screenshot storms: dedupe repeated system take_screenshot on the same screen/cooldown
+        val stepStartMs = System.currentTimeMillis()
         if (step.action == MobileAction.SYSTEM_ACTION &&
             step.text.orEmpty().trim().lowercase() == "take_screenshot"
         ) {
             val now = System.currentTimeMillis()
-            val sameScreen = (beforePkg == lastScreenshotPkg && beforeFp != 0L && beforeFp == lastScreenshotFp)
+            val curFrameHash = svc.captureFrameHash()
+            val hashMatches = curFrameHash == 0L || lastScreenshotFrameHash == 0L ||
+                java.lang.Long.bitCount(curFrameHash xor lastScreenshotFrameHash) <= 2
+            val sameScreen = (beforePkg == lastScreenshotPkg && beforeFp != 0L && beforeFp == lastScreenshotFp && hashMatches)
             val withinCooldown = beforePkg == lastScreenshotPkg && (now - lastScreenshotAtMs) < 3_500L
             if (sameScreen || withinCooldown) {
                 val msg = "当前页面已截屏并保存至相册，无需重复截屏，请直接继续下一步（如总结或切换应用）。"
@@ -132,6 +138,7 @@ class StepExecutionPipeline(
         val leaseDurationMs = when (leaseKind) {
             ActionLeaseKind.OPEN_APP -> 600L
             ActionLeaseKind.SYSTEM_ACTION -> 500L
+            ActionLeaseKind.TYPE_TEXT -> 900L
             ActionLeaseKind.SWIPE -> maxOf(280L, (step.durationMs?.toLong() ?: 260L) + 80L)
             ActionLeaseKind.LONG_PRESS -> maxOf(450L, (step.durationMs?.toLong() ?: 650L) + 80L)
             else -> 220L
@@ -155,7 +162,18 @@ class StepExecutionPipeline(
         }
 
         if (!ok) {
-            return StepExecResult(false, "执行失败：${StepDescriber.describe(step, controls)}")
+            val failSummary = "执行失败：${StepDescriber.describe(step, controls)}"
+            TaskTraceRecorder.recordStep(
+                action = step.action.name,
+                target = targetLabel.orEmpty(),
+                rawX = step.x,
+                rawY = step.y,
+                durationMs = System.currentTimeMillis() - stepStartMs,
+                ok = false,
+                note = failSummary
+            )
+            TaskTraceRecorder.recordAnomaly(TraceAnomalyKind.STEP_FAILED, failSummary, severity = "WARNING")
+            return StepExecResult(false, failSummary)
         }
 
         if (step.action == MobileAction.SYSTEM_ACTION) {
@@ -163,8 +181,15 @@ class StepExecutionPipeline(
             if (sysCmd.equals("take_screenshot", ignoreCase = true)) {
                 lastScreenshotPkg = beforePkg
                 lastScreenshotFp = beforeFp
+                lastScreenshotFrameHash = svc.captureFrameHash()
                 lastScreenshotAtMs = System.currentTimeMillis()
                 sessionState.taskMemory.addNote("screenshot=已保存至相册($beforePkg)")
+                TaskTraceRecorder.recordStep(
+                    action = step.action.name,
+                    target = "take_screenshot",
+                    durationMs = System.currentTimeMillis() - stepStartMs,
+                    ok = true
+                )
                 return StepExecResult(true, "已截屏并保存至相册（无需重复截屏）")
             }
             if (sysCmd.startsWith("clipboard_copy:", ignoreCase = true)) {
@@ -216,6 +241,21 @@ class StepExecutionPipeline(
                     sessionState.consecutiveNoOpTaps++
                     if (sessionState.consecutiveNoOpTaps >= 5) {
                         arbiter.pauseForNoOpStall("consecutive_no_op_taps=${sessionState.consecutiveNoOpTaps}")
+                        TaskTraceRecorder.recordStep(
+                            action = step.action.name,
+                            target = targetLabel.orEmpty(),
+                            rawX = step.x,
+                            rawY = step.y,
+                            durationMs = System.currentTimeMillis() - stepStartMs,
+                            ok = false,
+                            stalled = true,
+                            note = "consecutive_no_op_taps=${sessionState.consecutiveNoOpTaps}"
+                        )
+                        TaskTraceRecorder.recordAnomaly(
+                            TraceAnomalyKind.STAGNANT_LOOP,
+                            "连续 ${sessionState.consecutiveNoOpTaps} 次点击无响应，已暂停",
+                            severity = "CRITICAL"
+                        )
                         return StepExecResult(
                             ok = false,
                             summary = "页面连续点击无变化，已暂停待重试",
@@ -235,6 +275,15 @@ class StepExecutionPipeline(
             sessionState.lastSettledFp = afterFp
             sessionState.lastSettledAtMs = System.currentTimeMillis()
             sessionState.lastSettledControls = afterControls
+            TaskTraceRecorder.recordStep(
+                action = step.action.name,
+                target = targetLabel.orEmpty(),
+                rawX = step.x,
+                rawY = step.y,
+                durationMs = System.currentTimeMillis() - stepStartMs,
+                ok = true,
+                note = if (treeStatic && rawTextStatic) "ui_static" else ""
+            )
             return StepExecResult(true, StepDescriber.describe(step, controls), afterControls = afterControls)
         }
 
@@ -276,6 +325,11 @@ class StepExecutionPipeline(
             sessionState.guardHint = "文字已输入但回车未能提交！严禁再次点击输入框或重复输入。请直接点击输入框最右侧的蓝色发送/搜索图标（或软键盘右下角搜索键）；若被软键盘遮挡，请先执行 system_action(\"back\") 收起键盘后再点击发送按钮。"
             sessionState.forceDetailedVerifyNextTurn = true
             summary = "$summary（已输入，待点击发送）"
+            TaskTraceRecorder.recordAnomaly(
+                TraceAnomalyKind.IME_SUBMIT_FAILED,
+                "TYPE submit=true 后 ACTION_IME_ENTER 未能提交，当前应用=$beforePkg",
+                severity = "WARNING"
+            )
         }
         val afterPkg = svc.currentPackageName()
         if (afterPkg.isNotBlank() && afterPkg != svc.packageName) {
@@ -284,6 +338,15 @@ class StepExecutionPipeline(
         val afterControls = if (isLastInBatch && step.action in setOf(MobileAction.TYPE, MobileAction.SWIPE, MobileAction.SCROLL)) {
             svc.captureControls(maxNodesOverride = 120)
         } else null
+        TaskTraceRecorder.recordStep(
+            action = step.action.name,
+            target = targetLabel.orEmpty(),
+            rawX = step.x,
+            rawY = step.y,
+            durationMs = System.currentTimeMillis() - stepStartMs,
+            ok = true,
+            note = if (step.action == MobileAction.TYPE && step.submit && svc.lastTypeSubmitFailed) "ime_submit_failed" else ""
+        )
         return StepExecResult(true, summary, afterControls = afterControls)
     }
 
@@ -307,6 +370,11 @@ class StepExecutionPipeline(
                 val ny = snapped?.centerY?.coerceIn(0, 1000) ?: rawY
                 if (snapped != null && (nx != rawX || ny != rawY)) {
                     SoraLog.snap(rawX, rawY, nx, ny, snapped.name)
+                    TaskTraceRecorder.recordAnomaly(
+                        TraceAnomalyKind.TAP_SNAP_OVERRIDE,
+                        "raw=($rawX,$rawY) -> snapped=($nx,$ny) [${snapped.role}:${snapped.name}]",
+                        severity = "INFO"
+                    )
                 }
                 val label = snapped?.name?.takeIf { it.isNotBlank() }?.take(14) ?: step.text?.take(14)
                 callbacks.showActionFeedback(nx, ny, label = label, batchIndex = batchIndex)

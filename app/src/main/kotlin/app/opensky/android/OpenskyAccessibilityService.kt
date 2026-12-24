@@ -146,6 +146,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
 
     fun resolveZeroFlickerTargetWindowId(): Int? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+        if (isSoftKeyboardVisible()) return null
         val appWindows = runCatching {
             windows?.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
         }.getOrNull().orEmpty()
@@ -170,7 +171,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 className = c.className.ifBlank { c.role },
                 hasTextOrDesc = c.name.isNotBlank(),
                 isInteractive = c.clickable || c.role == "edittext",
-                isPassword = false,
+                isPassword = c.isPassword,
                 isAccessibilitySensitive = false,
                 areaFraction = areaFrac
             )
@@ -476,10 +477,13 @@ class OpenskyAccessibilityService : AccessibilityService() {
             val fallback = rootInActiveWindow ?: return 0L
             return (fallback.packageName?.toString()?.hashCode()?.toLong() ?: 0L) * 31L
         }
-        var h = (roots.first().packageName?.toString()?.hashCode()?.toLong() ?: 0L) * 31L + roots.size * 97L
+        var h = (roots.first().packageName?.toString()?.hashCode()?.toLong() ?: 0L) * 31L +
+            roots.size * 97L +
+            (if (isSoftKeyboardVisible()) 7919L else 0L)
         var visited = 0
+        val maxVisit = 240
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > 14 || visited >= 96) return
+            if (node == null || depth > 16 || visited >= maxVisit) return
             visited++
             val t = node.text?.toString()
             val d = node.contentDescription?.toString()
@@ -488,7 +492,8 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 node.getBoundsInScreen(r)
                 val stateBits = (if (node.isChecked) 1 else 0) or
                     (if (node.isSelected) 2 else 0) or
-                    (if (node.isEnabled) 4 else 0)
+                    (if (node.isEnabled) 4 else 0) or
+                    (if (node.isFocused) 8 else 0)
                 val tBrief = normalizeStableText(t)
                 val dBrief = normalizeStableText(d)
                 h = h * 31L + tBrief.hashCode()
@@ -497,12 +502,12 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 h = h * 31L + (r.left / 16) + (r.top / 16) * 7 + (r.right / 16) * 13 + (r.bottom / 16) * 17
             }
             for (i in 0 until node.childCount) {
-                if (visited >= 96) break
+                if (visited >= maxVisit) break
                 walk(node.getChild(i), depth + 1)
             }
         }
         for (r in roots) {
-            if (visited >= 96) break
+            if (visited >= maxVisit) break
             walk(r, 0)
         }
         return h
@@ -732,7 +737,8 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 ownLabel = "输入框"
             }
 
-            val isCompactClickableIcon = ownLabel.isEmpty() && isClickable && role in setOf("button", "imageview")
+            val isCompactClickableIcon = ownLabel.isEmpty() && isClickable &&
+                (role in setOf("button", "imageview") || (role == "container" && node.childCount <= 2))
             if (role.isNotEmpty() && (ownLabel.isNotEmpty() || role == "seekbar" || isCompactClickableIcon) && (isClickable || isEditable || isCheckable || role in setOf("button", "tab", "switch", "checkbox", "radio", "seekbar"))) {
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
@@ -740,7 +746,9 @@ class OpenskyAccessibilityService : AccessibilityService() {
                     val density = resources.displayMetrics.density.coerceAtLeast(1f)
                     val wDp = rect.width() / density
                     val hDp = rect.height() / density
-                    if (wDp !in 20f..84f || hDp !in 20f..84f) {
+                    val maxIconDp = if (role == "container") 68f else 84f
+                    val minIconDp = if (role == "container") 24f else 20f
+                    if (wDp !in minIconDp..maxIconDp || hDp !in minIconDp..maxIconDp) {
                         val count = runCatching { node.childCount }.getOrDefault(0)
                         for (i in 0 until count) {
                             if (raw.size >= maxNodes) break
@@ -777,7 +785,8 @@ class OpenskyAccessibilityService : AccessibilityService() {
                             checked = if (isCheckable) node.isChecked else null,
                             enabled = node.isEnabled,
                             selected = node.isSelected,
-                            className = cls
+                            className = cls,
+                            isPassword = node.isPassword
                         )
                         if (prevIdx != null) {
                             val removed = localNodes.remove(raw[prevIdx].id)
@@ -965,7 +974,10 @@ class OpenskyAccessibilityService : AccessibilityService() {
             if (root != null) add(root)
             addAll(orderedInteractiveRoots())
         }
-        val target = if (focused != null && focused.isEditable && focused.isVisibleToUser) {
+        val focusedEditable = focused != null &&
+            focused.isVisibleToUser &&
+            (focused.isEditable || focused.className?.toString().orEmpty().contains("edittext", ignoreCase = true))
+        val target = if (focusedEditable) {
             focused
         } else {
             selectBestEditable(roots)
@@ -1133,7 +1145,10 @@ class OpenskyAccessibilityService : AccessibilityService() {
         val (_, sh) = screenSize()
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 28) return
-            if (runCatching { node.isVisibleToUser && node.isEditable }.getOrDefault(false)) {
+            if (runCatching {
+                    node.isVisibleToUser &&
+                        (node.isEditable || node.className?.toString().orEmpty().contains("edittext", ignoreCase = true))
+                }.getOrDefault(false)) {
                 node.getBoundsInScreen(rect)
                 val area = (rect.width().coerceAtLeast(0) * rect.height().coerceAtLeast(0))
                 var score = (area / 1000).coerceAtMost(200)

@@ -594,11 +594,23 @@ class GeminiLiveClient(
         private fun JSONObject.optIntOrNull(key: String): Int? =
             if (has(key) && !isNull(key)) parseIntOrNull(opt(key)) else null
 
+        private fun parseCoordValue(value: Any?): Int? {
+            val d = when (value) {
+                null, JSONObject.NULL, is Boolean -> return null
+                is Number -> value.toDouble()
+                is String -> value.trim().toDoubleOrNull() ?: return null
+                else -> return null
+            }
+            if (!d.isFinite()) return null
+            val scaled = if (d > 0.0 && d < 1.0) Math.round(d * 1000.0).toInt() else Math.round(d).toInt()
+            return scaled.takeIf { it in 0..1000 }
+        }
+
         private fun JSONObject.optCoordOrNull(key: String): Int? =
-            optIntOrNull(key)?.takeIf { it in 0..1000 }
+            if (has(key) && !isNull(key)) parseCoordValue(opt(key)) else null
 
         private fun JSONArray.optCoordOrNull(index: Int): Int? =
-            if (index in 0 until length() && !isNull(index)) parseIntOrNull(opt(index))?.takeIf { it in 0..1000 } else null
+            if (index in 0 until length() && !isNull(index)) parseCoordValue(opt(index)) else null
 
         fun parseStepsArray(arr: JSONArray?): List<ActionStep> {
             if (arr == null) return emptyList()
@@ -607,7 +619,13 @@ class GeminiLiveClient(
                 val obj = arr.optJSONObject(i) ?: continue
                 val rawAct = obj.optString("action", "").trim().lowercase()
                 val num = obj.optIntOrNull("number")
-                val txt = obj.optString("text", "").takeIf { it.isNotEmpty() }
+                    ?: obj.optIntOrNull("index")
+                    ?: obj.optIntOrNull("id")
+                    ?: obj.optIntOrNull("element_id")
+                val txt = listOf("text", "app", "app_name", "package", "command", "query", "content", "value", "answer")
+                    .firstNotNullOfOrNull { k ->
+                        if (obj.has(k) && !obj.isNull(k)) obj.optString(k, "").trim().takeIf { it.isNotEmpty() } else null
+                    }
 
                 // Tolerate array coordinates & bbox_2d emitted by MiniCPM-V / Qwen2.5-VL / Qwen3-VL
                 var px: Int?
@@ -654,7 +672,10 @@ class GeminiLiveClient(
                         else -> MobileAction.TAP
                     }
                     "input", "enter_text", "type_text" -> MobileAction.TYPE
-                    "press_back", "go_back" -> MobileAction.SYSTEM_ACTION
+                    "back", "press_back", "go_back",
+                    "home", "press_home", "go_home",
+                    "recents", "enter", "press_enter",
+                    "take_screenshot", "screenshot", "capture_screen" -> MobileAction.SYSTEM_ACTION
                     else -> null
                 } ?: continue
 
@@ -662,7 +683,14 @@ class GeminiLiveClient(
                     action = MobileAction.CLICK_NUMBER
                 }
 
-                val resolvedText = if (rawAct == "press_back" || rawAct == "go_back") "back" else txt
+                val resolvedText = when (rawAct) {
+                    "back", "press_back", "go_back" -> "back"
+                    "home", "press_home", "go_home" -> "home"
+                    "recents" -> "recents"
+                    "enter", "press_enter" -> "enter"
+                    "take_screenshot", "screenshot", "capture_screen" -> "take_screenshot"
+                    else -> txt
+                }
                 val optionsArr = obj.optJSONArray("options")
                 val parsedOptions = if (optionsArr != null) {
                     (0 until optionsArr.length())
@@ -674,8 +702,8 @@ class GeminiLiveClient(
                         action = action,
                         x = px,
                         y = py,
-                        x2 = obj.optIntOrNull("x2")?.takeIf { it in 0..1000 },
-                        y2 = obj.optIntOrNull("y2")?.takeIf { it in 0..1000 },
+                        x2 = obj.optCoordOrNull("x2"),
+                        y2 = obj.optCoordOrNull("y2"),
                         w = pw,
                         h = ph,
                         dy = obj.optIntOrNull("dy"),

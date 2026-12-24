@@ -59,18 +59,29 @@ object SoMRenderer {
             val maxX = (w - pillW - 1f).coerceAtLeast(1f)
             val maxY = (h - pillH - 1f).coerceAtLeast(1f)
             val gap = 2f * scale
-            val candidates = listOf(
+            val isCompactControl = (rightPx - leftPx) <= pillW * 2.2f || (bottomPx - topPx) <= pillH * 2.2f
+            val outsidePositions = listOf(
+                leftPx to (topPx - pillH - gap),
+                (rightPx + gap) to topPx,
+                (leftPx - pillW - gap) to topPx,
+                leftPx to (bottomPx + gap)
+            )
+            val insidePositions = listOf(
                 leftPx to topPx,
                 (rightPx - pillW) to topPx,
                 leftPx to (bottomPx - pillH),
-                (rightPx - pillW) to (bottomPx - pillH),
-                leftPx to (topPx - pillH - gap),
-                leftPx to (bottomPx + gap),
-                (rightPx + gap) to topPx,
-                (leftPx - pillW - gap) to topPx,
+                (rightPx - pillW) to (bottomPx - pillH)
+            )
+            val fallbackPositions = listOf(
                 (leftPx + pillW + gap) to topPx,
                 leftPx to (topPx + pillH + gap)
-            ).map { (x, y) ->
+            )
+            val orderedRaw = if (isCompactControl) {
+                outsidePositions + insidePositions + fallbackPositions
+            } else {
+                insidePositions + outsidePositions + fallbackPositions
+            }
+            val candidates = orderedRaw.map { (x, y) ->
                 val cx = x.coerceIn(1f, maxX)
                 val cy = y.coerceIn(1f, maxY)
                 RectF(cx, cy, cx + pillW, cy + pillH)
@@ -92,7 +103,7 @@ object SoMRenderer {
                         val oy = (minOf(existing.bottom, test.bottom) - maxOf(existing.top, test.top)).coerceAtLeast(0f)
                         (ox * oy).toDouble()
                     }
-                    overlap + if (test.contains(ctrlCx, ctrlCy)) 120.0 else 0.0
+                    overlap + if (test.contains(ctrlCx, ctrlCy)) 10_000.0 else 0.0
                 }
             }
             val chosen = candidates[chosenIdx]
@@ -104,7 +115,9 @@ object SoMRenderer {
                 "seekbar", "slider" -> 0xE6D97706.toInt()
                 else -> 0xD9111827.toInt()
             }
-            if (chosenIdx >= 4 && rightPx - leftPx >= 4f && bottomPx - topPx >= 4f) {
+            val ctrlBox = RectF(leftPx, topPx, rightPx, bottomPx)
+            val placedOutside = !ctrlBox.contains(chosen.centerX(), chosen.centerY())
+            if (placedOutside && rightPx - leftPx >= 4f && bottomPx - topPx >= 4f) {
                 val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = (bgPaint.color and 0x00FFFFFF) or 0x73000000
                     style = Paint.Style.STROKE

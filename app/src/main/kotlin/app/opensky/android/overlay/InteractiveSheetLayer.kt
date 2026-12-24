@@ -373,7 +373,6 @@ class InteractiveSheetLayer(
             minOf(usableW - (24 * dp).toInt(), (440 * dp).toInt())
         }
         val navBarH = geom.insetBottom
-        val topSafeY = app.opensky.android.CutoutDetector.safeTopBelowCutoutPx(context, rootContainer, gapDp = 10f)
         val lp = WindowManager.LayoutParams(
             sheetW,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -381,13 +380,8 @@ class InteractiveSheetLayer(
             flags,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = if (isCompletionToast) {
-                Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            } else {
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            }
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             y = when {
-                isCompletionToast -> topSafeY
                 needsKeyboardFocus -> (10 * dp).toInt()
                 else -> navBarH + (14 * dp).toInt()
             }

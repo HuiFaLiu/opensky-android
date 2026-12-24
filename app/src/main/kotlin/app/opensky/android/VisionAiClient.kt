@@ -586,9 +586,9 @@ class VisionAiClient(private val prefs: PrefsStore) {
         val highRes = adaptiveThink || profile.tier != PerceptionTier.FAST
         val maxPx = if (adaptiveThink) maxOf(524_288, profile.qwenMaxPixels) else profile.qwenMaxPixels
         val maxTokensCap = when {
-            adaptiveThink || profile.tier == PerceptionTier.RECOVERY -> 2048
-            profile.tier == PerceptionTier.DETAILED -> 1024
-            else -> 896
+            adaptiveThink || profile.tier == PerceptionTier.RECOVERY -> 4096
+            profile.tier == PerceptionTier.DETAILED -> 1280
+            else -> 1024
         }
         val userContent = JSONArray().apply {
             put(JSONObject().put("type", "text").put("text", userPrompt))
@@ -818,17 +818,17 @@ class VisionAiClient(private val prefs: PrefsStore) {
         }
         contents.put(JSONObject().put("role", "user").put("parts", parts))
 
+        val thinkBudget = if (adaptiveThink) maxOf(512, profile.geminiThinkingBudget) else profile.geminiThinkingBudget
         val geminiMaxTokens = when {
-            adaptiveThink -> 2048
-            profile == PerceptionProfile.DETAILED -> 1024
-            else -> 896
+            adaptiveThink || profile.tier == PerceptionTier.RECOVERY -> 2048 + thinkBudget
+            profile == PerceptionProfile.DETAILED -> 1280
+            else -> 1024
         }
         val genCfg = JSONObject()
             .put("temperature", 0.1)
             .put("maxOutputTokens", geminiMaxTokens)
         if (prefs.fastNoThinking) {
-            val budget = if (adaptiveThink) maxOf(512, profile.geminiThinkingBudget) else profile.geminiThinkingBudget
-            genCfg.put("thinkingConfig", JSONObject().put("thinkingBudget", budget))
+            genCfg.put("thinkingConfig", JSONObject().put("thinkingBudget", thinkBudget))
         }
 
         val payload = JSONObject()
@@ -909,11 +909,11 @@ class VisionAiClient(private val prefs: PrefsStore) {
                         }
                         val fc = part.optJSONObject("functionCall") ?: continue
                         val fcName = fc.optString("name", "")
-                        if (fcName.isNotEmpty() && fcName != "mobile_action") continue
+                        if (!isMobileActionToolName(fcName)) continue
                         val args = fc.optJSONObject("args") ?: continue
                         args.optString("note", "").trim().takeIf { it.isNotEmpty() }?.let { noteOut = it }
                         args.optString("plan_status", "").trim().takeIf { it.isNotEmpty() }?.let { planStatusOut = it }
-                        val parsedSteps = GeminiLiveClient.parseStepsArray(args.optJSONArray("steps"))
+                        val parsedSteps = parseStepsFromArgs(args)
                         val baseOffset = stepsAcc.size
                         stepsAcc.addAll(parsedSteps)
                         if (onStepPreview != null && !truncated) {
@@ -923,7 +923,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                         }
                     }
                 }
-                if (!sawFinishReason && (stepsAcc.isNotEmpty() || textAcc.isNotEmpty())) {
+                if (!sawFinishReason && stepsAcc.isEmpty() && textAcc.isNotEmpty()) {
                     truncated = true
                 }
                 streamGuard.finish()
@@ -959,19 +959,19 @@ class VisionAiClient(private val prefs: PrefsStore) {
             for (i in 0 until toolCalls.length()) {
                 val fn = toolCalls.optJSONObject(i)?.optJSONObject("function") ?: continue
                 val fnName = fn.optString("name", "")
-                if (fnName.isNotEmpty() && fnName != "mobile_action") continue
+                if (!isMobileActionToolName(fnName)) continue
                 val argsStr = fn.optString("arguments", "{}")
                 val args = runCatching { JSONObject(argsStr) }.getOrNull()
-            if (args == null) {
-                hadTruncatedToolJson = true
-                continue
-            }
+                if (args == null) {
+                    hadTruncatedToolJson = true
+                    continue
+                }
                 args.optString("note", "").trim().takeIf { it.isNotEmpty() }?.let { noteOut = it }
                 args.optString("plan_status", "").trim().takeIf { it.isNotEmpty() }?.let { planStatusOut = it }
-                steps.addAll(GeminiLiveClient.parseStepsArray(args.optJSONArray("steps")))
+                steps.addAll(parseStepsFromArgs(args))
             }
         }
-        if (!hadTruncatedToolJson && steps.isEmpty() && content.contains("\"steps\"")) {
+        if (!hadTruncatedToolJson && steps.isEmpty() && (content.contains("\"steps\"") || content.contains("\"action\""))) {
             steps.addAll(extractStepsFromTextFallback(content))
         }
         val finalSteps = if (hadTruncatedToolJson) emptyList() else steps
@@ -1010,11 +1010,11 @@ class VisionAiClient(private val prefs: PrefsStore) {
             val fc = part.optJSONObject("functionCall")
             if (fc != null) {
                 val fcName = fc.optString("name", "")
-                if (fcName.isNotEmpty() && fcName != "mobile_action") continue
+                if (!isMobileActionToolName(fcName)) continue
                 val args = fc.optJSONObject("args") ?: continue
                 args.optString("note", "").trim().takeIf { it.isNotEmpty() }?.let { noteOut = it }
                 args.optString("plan_status", "").trim().takeIf { it.isNotEmpty() }?.let { planStatusOut = it }
-                steps.addAll(GeminiLiveClient.parseStepsArray(args.optJSONArray("steps")))
+                steps.addAll(parseStepsFromArgs(args))
             }
         }
         val finalSteps = if (truncated) emptyList() else steps
@@ -1182,7 +1182,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                             toolNames[slot] = fnName
                         }
                         val resolvedName = toolNames[slot]
-                        if (resolvedName != null && resolvedName != "mobile_action") {
+                        if (resolvedName != null && !isMobileActionToolName(resolvedName)) {
                             toolArgBuffers.remove(slot)
                             stepExtractors.remove(slot)
                             continue
@@ -1190,12 +1190,12 @@ class VisionAiClient(private val prefs: PrefsStore) {
                         val frag = fn.optString("arguments", "")
                         if (frag.isNotEmpty() && frag != "null") {
                             toolArgBuffers.getOrPut(slot) { StringBuilder() }.append(frag)
-                            if (onStepPreview != null && slot == 0 && (resolvedName == null || resolvedName == "mobile_action")) {
+                            if (onStepPreview != null && slot == 0 && (resolvedName == null || isMobileActionToolName(resolvedName))) {
                                 val extractor = stepExtractors.getOrPut(slot) { app.opensky.core.StreamingStepExtractor() }
                                 for (stepJson in extractor.feedDelta(frag)) {
                                     val so = runCatching { JSONObject(stepJson) }.getOrNull() ?: continue
                                     val previewStep = GeminiLiveClient.parseStepsArray(JSONArray().put(so)).firstOrNull() ?: continue
-                                    if (resolvedName == null || resolvedName == "mobile_action") {
+                                    if (resolvedName == null || isMobileActionToolName(resolvedName)) {
                                         streamGuard.onChunk(previewOffset++, previewStep, attemptId)
                                     }
                                 }
@@ -1225,27 +1225,29 @@ class VisionAiClient(private val prefs: PrefsStore) {
             val steps = mutableListOf<ActionStep>()
             var noteOut = ""
             var planStatusOut = ""
-            var hadTruncatedToolJson = finishedByLength ||
-                (malformedSseFrame && !sawTerminalSignal) ||
-                (!sawTerminalSignal && (toolArgBuffers.isNotEmpty() || textBuf.isNotEmpty()))
+            var jsonParseFailed = false
             if (!finishedByLength) {
                 for ((_, sb) in toolArgBuffers.entries.sortedBy { it.key }) {
                     val rawArgs = sb.toString().trim()
                     if (rawArgs.isEmpty()) continue
                     val args = runCatching { JSONObject(rawArgs) }.getOrNull()
                     if (args == null) {
-                        hadTruncatedToolJson = true
+                        jsonParseFailed = true
                         continue
                     }
                     args.optString("note", "").trim().takeIf { it.isNotEmpty() }?.let { noteOut = it }
                     args.optString("plan_status", "").trim().takeIf { it.isNotEmpty() }?.let { planStatusOut = it }
-                    steps.addAll(GeminiLiveClient.parseStepsArray(args.optJSONArray("steps")))
+                    steps.addAll(parseStepsFromArgs(args))
                 }
             }
             val content = textBuf.toString().trim()
-            if (!hadTruncatedToolJson && steps.isEmpty() && content.contains("\"steps\"")) {
+            if (!finishedByLength && !jsonParseFailed && steps.isEmpty() && (content.contains("\"steps\"") || content.contains("\"action\""))) {
                 steps.addAll(extractStepsFromTextFallback(content))
             }
+            // Only flag truncation if finish_reason==length, tool JSON failed to parse, OR stream ended without terminal signal AND yielded zero valid steps
+            val hadTruncatedToolJson = finishedByLength ||
+                jsonParseFailed ||
+                (!sawTerminalSignal && steps.isEmpty() && (toolArgBuffers.isNotEmpty() || textBuf.isNotEmpty() || malformedSseFrame))
             val finalSteps = if (hadTruncatedToolJson) emptyList() else steps
             streamGuard.finish()
             return finalizePlan(
@@ -1259,6 +1261,22 @@ class VisionAiClient(private val prefs: PrefsStore) {
     }
 
     companion object {
+        internal fun isMobileActionToolName(rawName: String): Boolean {
+            val norm = rawName.trim().lowercase()
+                .substringAfterLast('.')
+                .substringAfterLast(':')
+            return norm.isEmpty() || norm == "mobile_action"
+        }
+
+        internal fun parseStepsFromArgs(args: JSONObject): List<ActionStep> {
+            val arr = args.optJSONArray("steps")
+            if (arr != null) return GeminiLiveClient.parseStepsArray(arr)
+            if (args.has("action")) {
+                return GeminiLiveClient.parseStepsArray(JSONArray().put(args))
+            }
+            return emptyList()
+        }
+
         internal fun extractCachedPromptTokens(usageObj: JSONObject): Int {
             return usageObj.optJSONObject("prompt_tokens_details")
                 ?.optInt("cached_tokens", 0)
@@ -1371,8 +1389,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 }
                 if (end > start) {
                     val obj = runCatching { JSONObject(content.substring(start, end + 1)) }.getOrNull()
-                    if (obj != null && obj.has("steps")) {
-                        val parsed = GeminiLiveClient.parseStepsArray(obj.optJSONArray("steps"))
+                    if (obj != null && (obj.has("steps") || obj.has("action"))) {
+                        val parsed = parseStepsFromArgs(obj)
                         if (parsed.isNotEmpty()) return parsed
                     }
                     i = end + 1

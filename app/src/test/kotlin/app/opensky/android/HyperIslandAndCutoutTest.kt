@@ -69,7 +69,7 @@ class HyperIslandAndCutoutTest {
             statusBarHeightPx = 108
         )
         assertEquals(0, pOffX)
-        assertEquals(16, pTopY) // centerY=64 - 48 = 16
+        assertEquals(12, pTopY) // clamped inside status bar (108 - 96 = 12)
 
         // Portrait left punch-hole (1080x2400, hole center x=120, y=60)
         val (leftOffX, leftTopY) = CutoutDetector.computeIslandCenterOffset(
@@ -116,29 +116,49 @@ class HyperIslandAndCutoutTest {
     }
 
     @Test
-    fun `R-21 Dynamic Island cutout bridge exceeds punch-hole width and uses obsidian-black fusion palette in both themes`() {
-        // Xiaomi 14 style 72x72px centered top punch-hole at density 3.0
-        val metrics = ControlAnchorLayer.computeIslandCutoutMetrics(
+    fun `R-21 Dynamic Island stays single-row inside status bar with zero camera overlap in both idle and active states`() {
+        // Xiaomi 14 style 72x72px centered top punch-hole at density 3.0, statusBarHeight = 108px (36dp)
+        val idle = ControlAnchorLayer.computeIslandCutoutMetrics(
             cutoutWidthPx = 72,
             cutoutHeightPx = 72,
             isCenterTopCutout = true,
-            density = 3.0f
+            density = 3.0f,
+            isExpandedCard = false,
+            statusBarHeightPx = 108
         )
-        assertTrue("bridge must exceed physical punch-hole width", metrics.bridgeWidthPx > 72)
-        assertTrue("island height must wrap punch-hole vertically", metrics.minHeightPx >= 102)
-        assertTrue("minimal idle width must remain clearly visible around punch-hole", metrics.minimalMinWidthPx >= 340)
-        assertTrue("symmetrical split wings must clear camera punch-hole on both sides", metrics.wingWidthPx >= 132)
-        assertTrue("center cutout flag must be preserved", metrics.isCenterTopCutout)
+        assertTrue("bridge must exceed physical punch-hole width", idle.bridgeWidthPx > 72)
+        assertTrue("idle height must stay strictly inside status bar (<= 34dp)", idle.minHeightPx in 84..102)
+        assertTrue("idle width must stay ultra-compact (<= 108dp)", idle.totalWidthPx <= 324)
+        assertEquals("idle wings are symmetrical so xBiasPx == 0", 0, idle.xBiasPx)
+        assertTrue("center cutout flag must be preserved", idle.isCenterTopCutout)
+
+        val active = ControlAnchorLayer.computeIslandCutoutMetrics(
+            cutoutWidthPx = 72,
+            cutoutHeightPx = 72,
+            isCenterTopCutout = true,
+            density = 3.0f,
+            leftContentWidthPx = 114,
+            rightContentWidthPx = 192,
+            isExpandedCard = true,
+            statusBarHeightPx = 108
+        )
+        assertTrue("active height must stay strictly inside status bar (<= 34dp)", active.minHeightPx in 84..102)
+        assertTrue("active width must stay compact (<= 168dp) between clock and signal icons", active.totalWidthPx <= 504)
+        // Verify exact camera bridge centering: windowLeft + padStart + leftW + bridgeW/2 == screenW/2
+        val hPadPx = (6f * 3.0f).toInt()
+        val bridgeCenterOffsetFromScreenCenter = active.xBiasPx - active.totalWidthPx / 2 + hPadPx + active.leftWingWidthPx + active.bridgeWidthPx / 2
+        assertTrue("bridge center must align with camera hole within 1px", kotlin.math.abs(bridgeCenterOffsetFromScreenCenter) <= 1)
 
         // No center cutout (e.g. non-cutout or landscape)
         val noCutout = ControlAnchorLayer.computeIslandCutoutMetrics(
             cutoutWidthPx = 0,
             cutoutHeightPx = 0,
             isCenterTopCutout = false,
-            density = 3.0f
+            density = 3.0f,
+            statusBarHeightPx = 108
         )
         assertEquals(0, noCutout.bridgeWidthPx)
-        assertTrue(noCutout.minHeightPx >= 108)
+        assertTrue(noCutout.minHeightPx in 84..102)
 
         // Both light & dark overlay palettes fuse island with pure black punch-hole and white text
         assertEquals(0xFFF5F7FB.toInt(), OpenskyTokens.OVERLAY_LIGHT.islandText)

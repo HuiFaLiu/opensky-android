@@ -21,6 +21,12 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
     private val capturedFacts = LinkedHashMap<String, CapturedFact>()
     var currentPlanStatus: String = ""
         private set
+    var screenshotTaken: Boolean = false
+        private set
+
+    fun markScreenshotTaken() {
+        screenshotTaken = true
+    }
 
     fun reset() {
         notes.clear()
@@ -28,6 +34,7 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
         visitedPackages.clear()
         capturedFacts.clear()
         currentPlanStatus = ""
+        screenshotTaken = false
     }
 
     fun recordVisitedPackage(pkg: String?) {
@@ -121,6 +128,9 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
     fun addNote(note: String?) {
         val clean = note?.trim().orEmpty().take(180)
         if (clean.isEmpty()) return
+        if (clean.startsWith("screenshot=", ignoreCase = true)) {
+            screenshotTaken = true
+        }
 
         val keyMatch = KV_REGEX.matchEntire(clean)
         if (keyMatch != null) {
