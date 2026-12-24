@@ -32,6 +32,8 @@ import org.json.JSONObject
  */
 class HyperIslandNotifier(private val context: Context) {
 
+    enum class IslandVendor { XIAOMI_HYPEROS, OPPO_COLOROS, VIVO_ORIGINOS, HONOR_MAGIC, SAMSUNG_ONEUI, AOSP_PIXEL }
+
     companion object {
         const val CHANNEL_ID = "opensky_hyper_island_v2"
         const val NOTIFICATION_ID = 2026
@@ -42,10 +44,20 @@ class HyperIslandNotifier(private val context: Context) {
         const val ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS =
             "android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS"
 
-        fun isXiaomiDevice(): Boolean {
-            val m = (Build.MANUFACTURER + " " + Build.BRAND).lowercase()
-            return m.contains("xiaomi") || m.contains("redmi") || m.contains("poco")
+
+        fun detectVendor(manufacturer: String = Build.MANUFACTURER, brand: String = Build.BRAND): IslandVendor {
+            val m = ("$manufacturer $brand").lowercase()
+            return when {
+                m.contains("xiaomi") || m.contains("redmi") || m.contains("poco") -> IslandVendor.XIAOMI_HYPEROS
+                m.contains("oppo") || m.contains("oneplus") || m.contains("realme") -> IslandVendor.OPPO_COLOROS
+                m.contains("vivo") || m.contains("iqoo") -> IslandVendor.VIVO_ORIGINOS
+                m.contains("honor") || m.contains("huawei") -> IslandVendor.HONOR_MAGIC
+                m.contains("samsung") -> IslandVendor.SAMSUNG_ONEUI
+                else -> IslandVendor.AOSP_PIXEL
+            }
         }
+
+        fun isXiaomiDevice(): Boolean = detectVendor() == IslandVendor.XIAOMI_HYPEROS
 
         fun supportsHyperIsland(): Boolean = runCatching {
             val sp = Class.forName("android.os.SystemProperties")
@@ -63,7 +75,7 @@ class HyperIslandNotifier(private val context: Context) {
         fun canShowFocus(ctx: Context): Boolean {
             val now = System.currentTimeMillis()
             val cached = cachedCanShowFocus
-            if (cached != null && (now - cachedCanShowFocusAtMs) < 30_000L) return cached
+            if (cached != null && (now - cachedCanShowFocusAtMs) < 10_000L) return cached
             val result = runCatching {
                 val uri = Uri.parse("content://miui.statusbar.notification.public")
                 val extras = Bundle().apply { putString("package", ctx.packageName) }
@@ -83,10 +95,11 @@ class HyperIslandNotifier(private val context: Context) {
             }.getOrDefault(false)
         }
 
+        /** Android 16 status-bar chip recommends < 7 characters (max 96dp) to avoid truncation/drop. */
         fun buildShortCriticalText(step: Int, totalSteps: Int, isCompleted: Boolean): String = when {
-            isCompleted -> "Sora · 已完成"
-            totalSteps > 0 -> "Sora $step/$totalSteps"
-            else -> "Sora · 执行中"
+            isCompleted -> "已完成"
+            totalSteps > 0 -> "$step/$totalSteps"
+            else -> "执行中"
         }
 
         /**
@@ -100,83 +113,102 @@ class HyperIslandNotifier(private val context: Context) {
             totalSteps: Int = 0,
             isCompleted: Boolean = false,
             cancel: Boolean = false,
-            enableFloat: Boolean = false
+            enableFloat: Boolean = false,
+            protocolVersion: Int = 1
         ): String {
-            val safeTitle = title.trim().take(24).ifBlank { "Sora" }
-            val safeContent = content.trim().take(42).ifBlank { "正在执行操作" }
+            val safeProtocol = protocolVersion.coerceIn(1, 3)
             val progressPct = if (totalSteps > 0) ((step.coerceAtLeast(0) * 100) / totalSteps).coerceIn(0, 100) else 0
-
-            val picRef = JSONObject()
-                .put("type", 1)
-                .put("pic", "miui.focus.pic_opensky")
-
-            val textInfo = JSONObject()
-                .put("title", safeTitle)
-                .put("content", safeContent)
-                .put("colorTitle", "#FFFFFF")
-                .put("colorTitleDark", "#FFFFFF")
-                .put("colorContent", "#B8D8FF")
-                .put("colorContentDark", "#B8D8FF")
-
-            val bigIsland = JSONObject()
-                .put("imageTextInfoLeft", JSONObject().put("type", 1).put("picInfo", picRef).put("textInfo", textInfo))
-
-            val smallIsland = JSONObject()
-                .put("picInfo", picRef)
-
-            val paramIsland = JSONObject()
-                .put("islandProperty", 1)
-                .put("islandOrder", true)
-                .put("islandTimeout", if (isCompleted) 5 else 300)
-                .put("dismissIsland", cancel)
-                .put("highlightColor", "#38BDF8")
-                .put("bigIslandArea", bigIsland)
-                .put("smallIslandArea", smallIsland)
-
-            val baseInfo = JSONObject()
-                .put("type", 1)
-                .put("title", safeTitle)
-                .put("content", safeContent)
-                .put("picInfo", picRef)
-
-            val paramV2 = JSONObject()
-                .put("protocol", 1)
-                .put("business", "opensky_agent")
-                .put("ticker", safeTitle)
-                .put("aodTitle", safeTitle)
-                .put("updatable", true)
-                .put("enableFloat", enableFloat)
-                .put("islandFirstFloat", enableFloat)
-                .put("reopen", "reopen")
-                .put("filterWhenNoPermission", false)
-                .put("timeout", if (isCompleted) 1 else 15)
-                .put("cancel", cancel)
-                .put("baseInfo", baseInfo)
-                .put("param_island", paramIsland)
-            if (!isCompleted && !cancel) {
-                paramV2.put(
-                    "actions",
-                    org.json.JSONArray().put(JSONObject().put("action", "miui.focus.action_stop"))
-                )
+            val rightChip = when {
+                isCompleted -> "完成"
+                totalSteps > 0 -> "$step/$totalSteps"
+                else -> "进行中"
             }
 
-            if (totalSteps > 0 && !isCompleted) {
-                paramV2.put(
-                    "progressInfo",
-                    JSONObject()
-                        .put("progress", progressPct)
-                        .put("colorProgress", "#38BDF8")
-                )
+            fun assemble(tLimit: Int, cLimit: Int): String {
+                val safeTitle = title.trim().take(tLimit).ifBlank { "Sora" }
+                val safeContent = content.trim().take(cLimit).ifBlank { "正在执行操作" }
+                val picRef = JSONObject()
+                    .put("type", 1)
+                    .put("pic", "miui.focus.pic_opensky")
+
+                val textInfo = JSONObject()
+                    .put("title", safeTitle)
+                    .put("content", safeContent)
+                    .put("colorTitle", "#111827")
+                    .put("colorTitleDark", "#FFFFFF")
+                    .put("colorContent", "#374151")
+                    .put("colorContentDark", "#B8D8FF")
+
+                val rightTextInfo = JSONObject()
+                    .put("title", rightChip)
+                    .put("colorTitle", "#0284C7")
+                    .put("colorTitleDark", "#38BDF8")
+                    .put("useHighLight", true)
+
+                val bigIsland = JSONObject()
+                    .put("imageTextInfoLeft", JSONObject().put("type", 1).put("picInfo", picRef).put("textInfo", textInfo))
+                    .put("imageTextInfoRight", JSONObject().put("type", 2).put("textInfo", rightTextInfo))
+
+                val smallIsland = JSONObject()
+                    .put("picInfo", picRef)
+
+                val paramIsland = JSONObject()
+                    .put("islandProperty", 1)
+                    .put("islandOrder", true)
+                    .put("islandTimeout", if (isCompleted) 5 else 300)
+                    .put("dismissIsland", cancel)
+                    .put("highlightColor", "#38BDF8")
+                    .put("bigIslandArea", bigIsland)
+                    .put("smallIslandArea", smallIsland)
+
+                val baseInfo = JSONObject()
+                    .put("type", 1)
+                    .put("title", safeTitle)
+                    .put("content", safeContent)
+                    .put("picInfo", picRef)
+
+                val paramV2 = JSONObject()
+                    .put("protocol", safeProtocol)
+                    .put("business", "opensky_agent")
+                    .put("ticker", safeTitle)
+                    .put("aodTitle", safeTitle)
+                    .put("updatable", true)
+                    .put("enableFloat", enableFloat)
+                    .put("islandFirstFloat", enableFloat)
+                    .put("reopen", "reopen")
+                    .put("filterWhenNoPermission", false)
+                    .put("timeout", if (isCompleted) 1 else 15)
+                    .put("cancel", cancel)
+                    .put("baseInfo", baseInfo)
+                    .put("param_island", paramIsland)
+                if (!isCompleted && !cancel) {
+                    paramV2.put(
+                        "actions",
+                        org.json.JSONArray().put(JSONObject().put("action", "miui.focus.action_stop"))
+                    )
+                }
+                if (totalSteps > 0 && !isCompleted) {
+                    paramV2.put(
+                        "progressInfo",
+                        JSONObject()
+                            .put("progress", progressPct)
+                            .put("colorProgress", "#38BDF8")
+                    )
+                }
+                return JSONObject().put("param_v2", paramV2).toString()
             }
 
-            val root = JSONObject().put("param_v2", paramV2).toString()
-            return if (root.toByteArray(Charsets.UTF_8).size <= MAX_FOCUS_PARAM_BYTES) root
-            else JSONObject().put(
+            // Iteratively shrink text before ever dropping param_island
+            for ((tLim, cLim) in listOf(24 to 42, 16 to 24, 10 to 12)) {
+                val candidate = assemble(tLim, cLim)
+                if (candidate.toByteArray(Charsets.UTF_8).size <= MAX_FOCUS_PARAM_BYTES) return candidate
+            }
+            return JSONObject().put(
                 "param_v2",
                 JSONObject()
-                    .put("protocol", 1)
+                    .put("protocol", safeProtocol)
                     .put("business", "opensky_agent")
-                    .put("ticker", safeTitle.take(16))
+                    .put("ticker", title.trim().take(12).ifBlank { "Sora" })
                     .put("cancel", cancel)
             ).toString()
         }
@@ -237,6 +269,7 @@ class HyperIslandNotifier(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var autoDismissRunnable: Runnable? = null
     private var pendingPromotedRefreshRunnable: Runnable? = null
+    private var sessionStartMs: Long = 0L
 
     init {
         ensureChannel()
@@ -282,15 +315,43 @@ class HyperIslandNotifier(private val context: Context) {
 
     fun showExecuting(statusText: String, suppressFloat: Boolean = false) = showExecuting(0, 0, statusText, suppressFloat)
 
+    private fun applyAndroid16ProgressStyleIfSupported(
+        builder: Notification.Builder,
+        step: Int,
+        totalSteps: Int
+    ): Boolean {
+        // Keep classic setProgress() on Xiaomi to avoid HyperOS drawer ProgressStyle glitches
+        if (Build.VERSION.SDK_INT < 36 || isXiaomiDevice()) return false
+        return runCatching {
+            val styleClass = Class.forName("android.app.Notification\$ProgressStyle")
+            val style = styleClass.getDeclaredConstructor().newInstance()
+            val max = totalSteps.coerceAtLeast(1)
+            val cur = if (totalSteps > 0) step.coerceIn(0, max) else 0
+            styleClass.getMethod("setStyledByProgress", Boolean::class.javaPrimitiveType).invoke(style, true)
+            styleClass.getMethod("setProgress", Int::class.javaPrimitiveType)
+                .invoke(style, if (totalSteps > 0) ((cur * 100) / max).coerceIn(0, 100) else 15)
+            builder.javaClass.getMethod("setStyle", Notification.Style::class.java).invoke(builder, style)
+            true
+        }.getOrDefault(false)
+    }
+
     fun showExecuting(step: Int, totalSteps: Int, statusText: String, suppressFloat: Boolean = false, tierTag: String = "") {
-        if (!hasNotificationPermission()) return
+        if (!hasNotificationPermission()) {
+            _isPromotedActive.value = false
+            return
+        }
         clearAutoDismiss()
+        if (sessionStartMs == 0L || step <= 1) sessionStartMs = System.currentTimeMillis()
         val tierSuffix = if (tierTag.isNotBlank()) " · $tierTag" else ""
         val title = if (totalSteps > 0) "Sora · $step/$totalSteps$tierSuffix" else "Sora 正在执行$tierSuffix"
         val cleanStatus = statusText.trim().ifBlank { "正在观察并规划..." }
         val shortChip = buildShortCriticalText(step, totalSteps, isCompleted = false)
+        val protoVer = focusProtocolVersion(context)
+        val xiaomiFocusAllowed = isXiaomiDevice() &&
+            (supportsHyperIsland() || protoVer >= 2) &&
+            (Build.VERSION.SDK_INT >= 36 || canShowFocus(context))
 
-        val focusJson = if (isXiaomiDevice() && (supportsHyperIsland() || focusProtocolVersion(context) >= 2)) {
+        val focusJson = if (xiaomiFocusAllowed) {
             buildFocusParamJson(
                 title = title,
                 content = cleanStatus,
@@ -298,7 +359,8 @@ class HyperIslandNotifier(private val context: Context) {
                 totalSteps = totalSteps,
                 isCompleted = false,
                 cancel = false,
-                enableFloat = !suppressFloat && (step <= 1)
+                enableFloat = !suppressFloat && (step <= 1),
+                protocolVersion = protoVer.coerceIn(1, 3)
             )
         } else null
 
@@ -336,6 +398,10 @@ class HyperIslandNotifier(private val context: Context) {
             .setContentTitle(title)
             .setContentText(cleanStatus)
             .setContentIntent(openPending)
+            .setSubText("Sora")
+            .setColor(0xFF38BDF8.toInt())
+            .setWhen(sessionStartMs)
+            .setUsesChronometer(true)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_PROGRESS)
@@ -343,28 +409,40 @@ class HyperIslandNotifier(private val context: Context) {
             .addAction(stopAction)
             .addExtras(extras)
 
-        // Classic setProgress() works cleanly in HyperOS 4 drawer without ProgressStyle visual glitches
-        if (totalSteps > 0) {
-            builder.setProgress(totalSteps, step.coerceIn(0, totalSteps), false)
-        } else {
-            builder.setProgress(0, 0, true)
+        if (!applyAndroid16ProgressStyleIfSupported(builder, step, totalSteps)) {
+            if (totalSteps > 0) {
+                builder.setProgress(totalSteps, step.coerceIn(0, totalSteps), false)
+            } else {
+                builder.setProgress(0, 0, true)
+            }
         }
 
+        if (Build.VERSION.SDK_INT >= 36 && canPostPromoted(context)) {
+            _isPromotedActive.value = true
+        }
         runCatching { nm?.notify(NOTIFICATION_ID, builder.build()) }
+        schedulePromotedRefresh()
     }
 
     fun showCompleted(summaryText: String, suppressFloat: Boolean = false) {
+        sessionStartMs = 0L
+        _isPromotedActive.value = false
         if (!hasNotificationPermission()) return
         clearAutoDismiss()
         val cleanSummary = summaryText.trim().ifBlank { "任务已执行完成" }
         val shortChip = buildShortCriticalText(0, 0, isCompleted = true)
-        val focusJson = if (isXiaomiDevice() && (supportsHyperIsland() || focusProtocolVersion(context) >= 2)) {
+        val protoVer = focusProtocolVersion(context)
+        val xiaomiFocusAllowed = isXiaomiDevice() &&
+            (supportsHyperIsland() || protoVer >= 2) &&
+            (Build.VERSION.SDK_INT >= 36 || canShowFocus(context))
+        val focusJson = if (xiaomiFocusAllowed) {
             buildFocusParamJson(
                 title = "任务已完成",
                 content = cleanSummary,
                 isCompleted = true,
                 cancel = false,
-                enableFloat = !suppressFloat
+                enableFloat = !suppressFloat,
+                protocolVersion = protoVer.coerceIn(1, 3)
             )
         } else null
 
@@ -415,13 +493,16 @@ class HyperIslandNotifier(private val context: Context) {
     private val _isPromotedActive = kotlinx.coroutines.flow.MutableStateFlow(false)
     val isPromotedActive: kotlinx.coroutines.flow.StateFlow<Boolean> = _isPromotedActive
 
-    fun showProgress(step: Int, totalSteps: Int, statusText: String) {
-        showExecuting(step, totalSteps, statusText)
+    private fun schedulePromotedRefresh() {
         refreshPromotedFlag()
         pendingPromotedRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
         val r = Runnable { refreshPromotedFlag() }
         pendingPromotedRefreshRunnable = r
         mainHandler.postDelayed(r, 150L)
+    }
+
+    fun showProgress(step: Int, totalSteps: Int, statusText: String) {
+        showExecuting(step, totalSteps, statusText)
     }
 
     fun clear() {

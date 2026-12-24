@@ -367,4 +367,36 @@ class LocalCommandRouter(private val clockMs: () -> Long = { System.currentTimeM
         }
         return null
     }
+
+    /**
+     * 0-token compound-goal leading app extraction (e.g. "打开抖音，搜索雷军，..." -> "抖音").
+     * Caller should verify the extracted target resolves to an installed package before launching.
+     */
+    fun extractLeadingAppLaunch(rawInput: String): String? {
+        val text = stripGreeting(rawInput)
+        if (text.isEmpty()) return null
+        val cnRegex = Regex("""^(?:打开|进入|启动)\s*([^\s,，。；;]{1,12}?)(?:应用|软件)?\s*(?:[，,；;]|然后|并且|并|去|再|里|中)\s*(.+)$""")
+        cnRegex.matchEntire(text)?.let { m ->
+            val target = m.groupValues[1].trim()
+            val rest = m.groupValues[2].trim()
+            if (target.isNotEmpty() && rest.isNotEmpty() &&
+                !MULTI_STEP_HINTS.containsMatchIn(target) &&
+                !target.contains("设置")
+            ) {
+                return target
+            }
+        }
+        val enRegex = Regex("""^(?:open(?:\s+up)?|launch)\s+([a-z0-9 ._-]{1,20}?)(?:\s+app)?\s*(?:[,;]|\band\b|\bthen\b|\bin\b)\s*(.+)$""", RegexOption.IGNORE_CASE)
+        enRegex.matchEntire(text)?.let { m ->
+            val target = m.groupValues[1].trim()
+            val rest = m.groupValues[2].trim()
+            if (target.isNotEmpty() && rest.isNotEmpty() &&
+                !MULTI_STEP_HINTS.containsMatchIn(target) &&
+                !target.equals("settings", ignoreCase = true)
+            ) {
+                return target
+            }
+        }
+        return null
+    }
 }

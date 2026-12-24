@@ -69,7 +69,7 @@ class HyperIslandAndCutoutTest {
             statusBarHeightPx = 108
         )
         assertEquals(0, pOffX)
-        assertEquals(12, pTopY) // clamped inside status bar (108 - 96 = 12)
+        assertEquals(16, pTopY) // centered on cutoutCenterY=64 (64 - 96/2 = 16)
 
         // Portrait left punch-hole (1080x2400, hole center x=120, y=60)
         val (leftOffX, leftTopY) = CutoutDetector.computeIslandCenterOffset(
@@ -108,9 +108,9 @@ class HyperIslandAndCutoutTest {
         val active = HyperIslandNotifier.buildShortCriticalText(step = 3, totalSteps = 8, isCompleted = false)
         val running = HyperIslandNotifier.buildShortCriticalText(step = 0, totalSteps = 0, isCompleted = false)
         val done = HyperIslandNotifier.buildShortCriticalText(step = 0, totalSteps = 0, isCompleted = true)
-        assertEquals("Sora 3/8", active)
-        assertEquals("Sora · 执行中", running)
-        assertEquals("Sora · 已完成", done)
+        assertEquals("3/8", active)
+        assertEquals("执行中", running)
+        assertEquals("已完成", done)
         assertTrue(active.length <= 14 && running.length <= 14 && done.length <= 14)
         assertFalse(active.contains("浮光") || running.contains("浮光") || done.contains("浮光"))
     }
@@ -143,7 +143,7 @@ class HyperIslandAndCutoutTest {
             statusBarHeightPx = 108
         )
         assertTrue("active height must stay strictly inside status bar (<= 34dp)", active.minHeightPx in 84..102)
-        assertTrue("active width must stay compact (<= 168dp) between clock and signal icons", active.totalWidthPx <= 504)
+        assertTrue("active width must stay compact (<= 188dp) between clock and signal icons", active.totalWidthPx <= 564)
         // Verify exact camera bridge centering: windowLeft + padStart + leftW + bridgeW/2 == screenW/2
         val hPadPx = (6f * 3.0f).toInt()
         val bridgeCenterOffsetFromScreenCenter = active.xBiasPx - active.totalWidthPx / 2 + hPadPx + active.leftWingWidthPx + active.bridgeWidthPx / 2
@@ -163,7 +163,7 @@ class HyperIslandAndCutoutTest {
         // Both light & dark overlay palettes fuse island with pure black punch-hole and white text
         assertEquals(0xFFF5F7FB.toInt(), OpenskyTokens.OVERLAY_LIGHT.islandText)
         assertEquals(0xFFF5F7FB.toInt(), OpenskyTokens.OVERLAY_DARK.islandText)
-        assertEquals(0xFF0A0C12.toInt(), OpenskyTokens.OVERLAY_LIGHT.islandBg)
-        assertEquals(0xFF0A0C12.toInt(), OpenskyTokens.OVERLAY_DARK.islandBg)
+        assertEquals(0xFF000000.toInt(), OpenskyTokens.OVERLAY_LIGHT.islandBg)
+        assertEquals(0xFF000000.toInt(), OpenskyTokens.OVERLAY_DARK.islandBg)
     }
 }

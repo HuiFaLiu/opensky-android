@@ -247,7 +247,7 @@ class EndToEndAgentTest {
         assertEquals(false, normal.getBoolean("enable_thinking"))
         assertEquals(false, normal.getBoolean("vl_high_resolution_images"))
         val normalImg = normal.getJSONArray("messages").getJSONObject(1).getJSONArray("content").getJSONObject(1)
-        assertEquals(400000, normalImg.getInt("max_pixels"))
+        assertEquals(320000, normalImg.getInt("max_pixels"))
         assertEquals("auto", normalImg.getJSONObject("image_url").getString("detail"))
 
         val stuck = client.buildOpenAiPayload(
@@ -511,7 +511,7 @@ class EndToEndAgentTest {
             shortCriticalText = HyperIslandNotifier.buildShortCriticalText(3, 25, isCompleted = false)
         )
         assertTrue(extras.getBoolean(HyperIslandNotifier.EXTRA_REQUEST_PROMOTED_ONGOING))
-        assertEquals("Sora 3/25", extras.getCharSequence(HyperIslandNotifier.EXTRA_SHORT_CRITICAL_TEXT).toString())
+        assertEquals("3/25", extras.getCharSequence(HyperIslandNotifier.EXTRA_SHORT_CRITICAL_TEXT).toString())
 
         val prefs = PrefsStore(RuntimeEnvironment.getApplication())
         assertTrue(prefs.ambientGlowEnabled)

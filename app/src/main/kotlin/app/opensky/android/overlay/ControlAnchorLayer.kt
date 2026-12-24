@@ -101,7 +101,7 @@ class ControlAnchorLayer(
                 (34f * density).toInt()
             )
             val hPadPx = (6f * density).toInt()
-            val maxTotalW = if (isExpandedCard) (168f * density).toInt() else (108f * density).toInt()
+            val maxTotalW = if (isExpandedCard) (188f * density).toInt() else (108f * density).toInt()
             if (!isCenterTopCutout) {
                 val contentW = leftContentWidthPx + rightContentWidthPx + (6f * density).toInt() + hPadPx * 2
                 val totalW = contentW.coerceIn((88f * density).toInt(), maxTotalW)
@@ -764,11 +764,14 @@ class ControlAnchorLayer(
         currentPalette = p
         islandBgDrawable.colors = intArrayOf(p.islandBgTop, p.islandBgBottom)
         islandBgDrawable.setStroke((0.75f * dp).toInt().coerceAtLeast(1), strokeColor)
+        islandBrandLabel.setTextColor(p.islandText)
         islandText.setTextColor(p.islandText)
         islandStepPill.setTextColor(p.islandStepText)
         islandStepPillBg.setColor(p.islandStepBg)
         thumbBgDrawable.colors = intArrayOf(p.thumbBgTop, p.thumbBgBottom)
         thumbBgDrawable.setStroke((0.5f * dp).toInt().coerceAtLeast(1), p.thumbStroke)
+        thumbEdgeHandleDrawable.setColor(if (p.isDark) 0xCC181D29.toInt() else 0xD9D0D7E5.toInt())
+        thumbEdgeHandleDrawable.setStroke((0.5f * dp).toInt().coerceAtLeast(1), p.thumbStroke)
         thumbDivider.setBackgroundColor(p.thumbDivider)
     }
 
@@ -1007,46 +1010,56 @@ class ControlAnchorLayer(
             snapshot.statusText.isNotBlank() -> snapshot.statusText
             else -> "Sora"
         }
-        val labelText = if (targetState == IslandState.MINIMAL) {
-            "Sora"
+        // Zero-collision OEM de-duplication: when the native OEM island (HyperOS Super Island /
+        // Android 16 Live Updates / ColorOS Fluid Cloud / One UI Now Bar) is promoted during active
+        // execution, hide the floating overlay pill so two islands never overlap in the status bar.
+        val suppressForNativeIsland = snapshot.systemIslandPromoted &&
+            (snapshot.mode == OverlayMode.THINKING || snapshot.mode == OverlayMode.ACTING)
+        if (suppressForNativeIsland) {
+            cancelIslandAnimations(resetScale = true)
+            host.removeLayer(OverlayWindowHost.Layer.L2A_ISLAND)
         } else {
-            IslandStatusSanitizer.sanitize(rawLabel, isWorking = isActiveMode, maxChars = 5)
-        }
-        transitionIslandTo(targetState, labelText, stepText)
-
-        lastIslandOffsetXPx = offsetXPx
-        lastIslandOffsetYPx = offsetYPx
-        val metrics = lastIslandMetrics ?: syncIslandCutoutBridge(islandRoot, targetState, !stepText.isNullOrBlank())
-        val (cutoutCenterOffX, cutoutTopY) = CutoutDetector.islandCenteredOverCutout(
-            context,
-            metrics.minHeightPx,
-            islandRoot
-        )
-        val effectiveTopY = (cutoutTopY + offsetYPx).coerceAtLeast(0)
-
-        val islandLp = WindowManager.LayoutParams(
-            metrics.totalWidthPx,
-            metrics.minHeightPx,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = cutoutCenterOffX + metrics.xBiasPx + offsetXPx
-            y = effectiveTopY
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                fitInsetsTypes = 0
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            val labelText = if (targetState == IslandState.MINIMAL) {
+                "Sora"
+            } else {
+                IslandStatusSanitizer.sanitize(rawLabel, isWorking = isActiveMode, maxChars = 8)
             }
+            transitionIslandTo(targetState, labelText, stepText)
+
+            lastIslandOffsetXPx = offsetXPx
+            lastIslandOffsetYPx = offsetYPx
+            val metrics = lastIslandMetrics ?: syncIslandCutoutBridge(islandRoot, targetState, !stepText.isNullOrBlank())
+            val (cutoutCenterOffX, cutoutTopY) = CutoutDetector.islandCenteredOverCutout(
+                context,
+                metrics.minHeightPx,
+                islandRoot
+            )
+            val effectiveTopY = (cutoutTopY + offsetYPx).coerceAtLeast(0)
+
+            val islandLp = WindowManager.LayoutParams(
+                metrics.totalWidthPx,
+                metrics.minHeightPx,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                x = cutoutCenterOffX + metrics.xBiasPx + offsetXPx
+                y = effectiveTopY
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    fitInsetsTypes = 0
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            host.attachOrUpdate(OverlayWindowHost.Layer.L2A_ISLAND, islandRoot, islandLp, preferA11yOverlay = true)
         }
-        host.attachOrUpdate(OverlayWindowHost.Layer.L2A_ISLAND, islandRoot, islandLp, preferA11yOverlay = true)
 
         // Update L2B dual-action vector icons & accessibility labels based on mode
         when (snapshot.mode) {

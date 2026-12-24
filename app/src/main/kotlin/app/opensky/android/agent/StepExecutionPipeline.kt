@@ -23,7 +23,8 @@ data class StepExecResult(
     val yieldedToHuman: Boolean = false,
     val yieldReason: String? = null,
     val stalled: Boolean = false,
-    val afterControls: List<NormalizedControl>? = null
+    val afterControls: List<NormalizedControl>? = null,
+    val afterFrameHash: Long = 0L
 )
 
 /**
@@ -99,8 +100,8 @@ class StepExecutionPipeline(
             svc.captureFrameHash()
         } else 0L
         if (step.action == MobileAction.TYPE) {
-            // Allow IME / search box focus animation to settle before injecting text
-            delay(160L)
+            // Short settle if IME is already open, else allow focus animation to settle
+            delay(if (svc.isSoftKeyboardVisible()) 50L else 130L)
             if (arbiter.state != ArbiterState.AGENT_ACTIVE) {
                 return StepExecResult(false, "已让权给人工操作", yieldedToHuman = true, yieldReason = "人工介入中")
             }
@@ -121,6 +122,13 @@ class StepExecutionPipeline(
                 val msg = "当前页面已截屏并保存至相册，无需重复截屏，请直接继续下一步（如总结或切换应用）。"
                 sessionState.taskMemory.addNote("screenshot=已保存($beforePkg)")
                 sessionState.guardHint = msg
+                TaskTraceRecorder.recordStep(
+                    action = step.action.name,
+                    target = "take_screenshot",
+                    durationMs = System.currentTimeMillis() - stepStartMs,
+                    ok = true,
+                    note = "dedup_skipped"
+                )
                 return StepExecResult(true, "已跳过重复截屏（当前页面已保存）")
             }
         }
@@ -228,11 +236,22 @@ class StepExecutionPipeline(
                         arbiter.updateObservationContext(pkg = afterPkg, treeHash = afterFp.toString())
                     }
                 }
+                TaskTraceRecorder.recordStep(
+                    action = step.action.name,
+                    target = targetLabel.orEmpty(),
+                    rawX = step.x,
+                    rawY = step.y,
+                    durationMs = System.currentTimeMillis() - stepStartMs,
+                    ok = true,
+                    note = if (treeStatic && rawTextStatic) "batch_mid;ui_static" else "batch_mid"
+                )
                 return StepExecResult(true, StepDescriber.describe(step, controls), afterControls = null)
             }
             val afterControls = svc.captureControls(maxNodesOverride = 120)
+            var capturedAfterFrameHash = 0L
             if (treeStatic && rawTextStatic && controls.isNotEmpty()) {
                 val afterFrameHash = if (beforeFrameHash != 0L) svc.captureFrameHash() else 0L
+                capturedAfterFrameHash = afterFrameHash
                 val pixelChanged = beforeFrameHash != 0L && afterFrameHash != 0L &&
                     java.lang.Long.bitCount(beforeFrameHash xor afterFrameHash) > 2
                 if (pixelChanged) {
@@ -284,7 +303,12 @@ class StepExecutionPipeline(
                 ok = true,
                 note = if (treeStatic && rawTextStatic) "ui_static" else ""
             )
-            return StepExecResult(true, StepDescriber.describe(step, controls), afterControls = afterControls)
+            return StepExecResult(
+                true,
+                StepDescriber.describe(step, controls),
+                afterControls = afterControls,
+                afterFrameHash = capturedAfterFrameHash
+            )
         }
 
         if (step.action == MobileAction.OPEN_APP) {
@@ -300,6 +324,18 @@ class StepExecutionPipeline(
             }
             val afterControls = svc.captureControls(maxNodesOverride = 120)
             if (!switched) {
+                TaskTraceRecorder.recordStep(
+                    action = step.action.name,
+                    target = targetLabel.orEmpty(),
+                    durationMs = System.currentTimeMillis() - stepStartMs,
+                    ok = false,
+                    note = "pkg_unchanged:$afterPkg"
+                )
+                TaskTraceRecorder.recordAnomaly(
+                    TraceAnomalyKind.STEP_FAILED,
+                    "OPEN_APP(${step.text.orEmpty()}) 前台未切换，当前=$afterPkg",
+                    severity = "WARNING"
+                )
                 return StepExecResult(
                     ok = false,
                     summary = "已尝试打开 ${step.text.orEmpty()}，但前台应用未切换（当前：$afterPkg）",
@@ -311,6 +347,13 @@ class StepExecutionPipeline(
             sessionState.lastSettledFp = svc.fastUiFingerprint()
             sessionState.lastSettledAtMs = System.currentTimeMillis()
             sessionState.lastSettledControls = afterControls
+            TaskTraceRecorder.recordStep(
+                action = step.action.name,
+                target = targetLabel.orEmpty(),
+                durationMs = System.currentTimeMillis() - stepStartMs,
+                ok = true,
+                note = "switched_to:$afterPkg"
+            )
             return StepExecResult(true, StepDescriber.describe(step, controls), afterControls = afterControls)
         }
 

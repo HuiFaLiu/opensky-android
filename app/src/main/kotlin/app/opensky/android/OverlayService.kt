@@ -635,7 +635,8 @@ class OverlayService : Service(), OverlayCallbacks {
         if (prefs.hyperIslandEnabled && !uiState.value.ownAppForeground) {
             hasPendingCompletionNotif = true
             val summary = card.body.ifBlank { card.title }.take(64)
-            hyperIsland.showCompleted(summary)
+            // CompletionToast is already shown on-screen; suppress floating heads-up to prevent double banners
+            hyperIsland.showCompleted(summary, suppressFloat = true)
         }
     }
 
@@ -654,6 +655,8 @@ class OverlayService : Service(), OverlayCallbacks {
     }
 
     override fun clearResponseCard() {
+        hasPendingCompletionNotif = false
+        hyperIsland.cancel()
         uiState.update { it.copy(mode = OverlayMode.IDLE, sheet = SheetContent.None) }
     }
 

@@ -72,10 +72,15 @@ object TaskTraceRecorder {
         captureChannel: String,
         keyboardVisible: Boolean,
         uiFpBefore: Long,
-        frameHashBefore: Long
+        frameHashBefore: Long,
+        hasScreenshot: Boolean = false,
+        screenshotKb: Int = 0
     ) {
         synchronized(lock) {
             val session = activeSession ?: return
+            activeTurn?.takeIf { it.endedAtMs == 0L }?.let { prev ->
+                prev.endedAtMs = System.currentTimeMillis()
+            }
             val rec = TraceTurnRecord(
                 turn = turn,
                 startedAtMs = System.currentTimeMillis(),
@@ -86,6 +91,8 @@ object TaskTraceRecorder {
                 treeHealthScore = treeHealthScore,
                 captureChannel = captureChannel.take(40),
                 keyboardVisible = keyboardVisible,
+                hasScreenshot = hasScreenshot,
+                screenshotKb = screenshotKb,
                 uiFpBefore = uiFpBefore,
                 frameHashBefore = frameHashBefore
             )
@@ -94,10 +101,11 @@ object TaskTraceRecorder {
         }
     }
 
-    fun recordVlmResult(latencyMs: Long, summary: String) {
+    fun recordVlmResult(latencyMs: Long, summary: String, stepsCount: Int = 0) {
         synchronized(lock) {
             val t = activeTurn ?: return
             t.vlmLatencyMs = latencyMs
+            t.vlmStepsCount = stepsCount
             t.vlmRawSummary = TaskTraceRedactor.redact(summary, maxLen = 220)
         }
     }
@@ -172,7 +180,11 @@ object TaskTraceRecorder {
     fun finishSession(outcome: String, detail: String = "") {
         synchronized(lock) {
             val session = activeSession ?: return
-            session.endedAtMs = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            activeTurn?.takeIf { it.endedAtMs == 0L }?.let { t ->
+                t.endedAtMs = now
+            }
+            session.endedAtMs = now
             session.outcome = outcome.take(40)
             session.outcomeDetail = TaskTraceRedactor.redact(detail, maxLen = 240)
             flushActiveLocked()
@@ -225,15 +237,17 @@ object TaskTraceRecorder {
             if (session.turns.isNotEmpty()) {
                 append("### Turn-by-Turn Trajectory\n")
                 session.turns.forEach { t ->
-                    val tDur = if (t.endedAtMs >= t.startedAtMs) "${t.endedAtMs - t.startedAtMs}ms" else "?"
+                    val tDur = if (t.endedAtMs > 0L && t.endedAtMs >= t.startedAtMs) "${t.endedAtMs - t.startedAtMs}ms" else "?"
                     append("#### T").append(t.turn)
                         .append(" [").append(t.tier).append(if (t.tierReason.isNotEmpty()) ":${t.tierReason}" else "").append("]")
                         .append(" `").append(t.pkgBefore.substringAfterLast('.')).append(" -> ")
                         .append(t.pkgAfter.ifEmpty { t.pkgBefore }.substringAfterLast('.')).append("`")
                         .append(" | ctrl=").append(t.controlCount)
                         .append(" health=").append((t.treeHealthScore * 100).toInt()).append("%")
+                        .append(" img=").append(if (t.hasScreenshot) "${t.screenshotKb}KB" else "NONE")
                         .append(" ime=").append(if (t.keyboardVisible) "ON" else "off")
                         .append(" vlm=").append(t.vlmLatencyMs).append("ms")
+                        .append(" vlmSteps=").append(t.vlmStepsCount)
                         .append(" total=").append(tDur).append("\n")
                     if (t.vlmRawSummary.isNotEmpty()) {
                         append("  - Plan: ").append(t.vlmRawSummary).append("\n")

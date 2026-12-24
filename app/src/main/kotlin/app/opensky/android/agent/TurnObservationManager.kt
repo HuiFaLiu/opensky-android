@@ -67,6 +67,29 @@ class TurnObservationManager(
     }
 
     companion object {
+        private val VISUAL_MEDIA_PACKAGES = setOf(
+            "com.ss.android.ugc.aweme",        // 抖音
+            "com.ss.android.ugc.aweme.lite",   // 抖音极速版
+            "com.ss.android.ugc.trill",        // TikTok
+            "com.zhiliaoapp.musically",        // TikTok Global
+            "tv.danmaku.bili",                 // 哔哩哔哩
+            "com.xingin.xhs",                  // 小红书
+            "com.smile.gifmaker",              // 快手
+            "com.kuaishou.nebula",             // 快手极速版
+            "com.sina.weibo",                  // 微博
+            "com.taobao.taobao",               // 淘宝
+            "com.jingdong.app.mall",           // 京东
+            "com.xunmeng.pinduoduo",           // 拼多多
+            "com.dianping.v1",                 // 大众点评
+            "com.sankuai.meituan",             // 美团
+            "com.zhihu.android",               // 知乎
+            "com.tencent.mm",                  // 微信（含视频号/朋友圈）
+            "com.google.android.youtube"       // YouTube
+        )
+
+        fun isVisualMediaPackage(pkg: String): Boolean =
+            pkg.isNotBlank() && pkg.lowercase() in VISUAL_MEDIA_PACKAGES
+
         internal fun computeSomSignature(somControls: List<NormalizedControl>): Long {
             if (somControls.isEmpty()) return 0L
             var h = 1469598103934665603L
@@ -146,7 +169,7 @@ class TurnObservationManager(
 
         // 1. Skip redundant quiet wait if post-action settle just completed on the same UI state
         val recentlySettled = lastSettledAtMs > 0L &&
-            (System.currentTimeMillis() - lastSettledAtMs) < 240L &&
+            (System.currentTimeMillis() - lastSettledAtMs) < 600L &&
             lastSettledFp != 0L &&
             svc.currentPackageName() == lastSettledPkg &&
             svc.fastUiFingerprint() == lastSettledFp
@@ -217,13 +240,13 @@ class TurnObservationManager(
             )
         }
 
-        // 5. On-demand screenshot (don't blindly capture every DETAILED turn if tree is healthy)
+        // 5. Visual grounding gate: NEVER run blind on visual/social/e-commerce apps or DETAILED/RECOVERY turns!
         val needScreenshot = forceScreenshot ||
             zoomRegion != null ||
-            tier == PerceptionTier.RECOVERY ||
+            tier != PerceptionTier.FAST ||
+            isVisualMediaPackage(pkg) ||
             health.shouldForceScreenshot ||
             svc.isSoftKeyboardVisible() ||
-            (tier == PerceptionTier.DETAILED && health.score < 0.80f) ||
             (turnIndex == 1 && health.score < 0.72f)
         var shotB64: String? = null
         var frameHash = 0L

@@ -27,7 +27,7 @@ class OpenskyBenchmarkTest {
         assertEquals(PerceptionTier.FAST, fast.profile.tier)
 
         // Dense UI (>40 controls) -> DETAILED (high res + 48 controls, Qwen thinking still OFF)
-        val dense = ctrl.selectTier(TierSignals(turnIndex = 2, maxTurns = 10, rawControlCount = 52))
+        val dense = ctrl.selectTier(TierSignals(turnIndex = 2, maxTurns = 10, rawControlCount = 85))
         assertEquals(PerceptionTier.DETAILED, dense.profile.tier)
         assertFalse(dense.profile.enableThinking)
         assertEquals(48, dense.profile.maxControls)

@@ -20,7 +20,11 @@ enum class TraceAnomalyKind(val labelZh: String) {
     COMPLETION_REJECTED("提前完成被守卫拦截"),
     HUMAN_YIELD("人工接管/隐私让权"),
     WATCHDOG_TIMEOUT("单步或回合超时卡死"),
-    SECURITY_BARRIER("系统隐私保护屏障")
+    SECURITY_BARRIER("系统隐私保护屏障"),
+    EMPTY_PLAN("模型未输出有效动作"),
+    CLICK_NO_EFFECT("点击未产生界面变化"),
+    SCROLL_BOUNDARY("滑动已达边界"),
+    REPEAT_ACTION("重复执行相同动作")
 }
 
 data class TraceStepRecord(
@@ -110,11 +114,14 @@ data class TraceTurnRecord(
     var treeHealthScore: Float = 0f,
     var captureChannel: String = "",
     var keyboardVisible: Boolean = false,
+    var hasScreenshot: Boolean = false,
+    var screenshotKb: Int = 0,
     var uiFpBefore: Long = 0L,
     var uiFpAfter: Long = 0L,
     var frameHashBefore: Long = 0L,
     var frameHashAfter: Long = 0L,
     var vlmLatencyMs: Long = 0L,
+    var vlmStepsCount: Int = 0,
     var vlmRawSummary: String = "",
     var guardKind: String = "NONE",
     var guardSeverity: String = "NONE",
@@ -126,7 +133,7 @@ data class TraceTurnRecord(
         put("turn", turn)
         put("startedAtMs", startedAtMs)
         put("endedAtMs", endedAtMs)
-        put("durationMs", if (endedAtMs >= startedAtMs) endedAtMs - startedAtMs else 0L)
+        put("durationMs", if (endedAtMs > 0L && endedAtMs >= startedAtMs) endedAtMs - startedAtMs else 0L)
         put("tier", tier)
         if (tierReason.isNotEmpty()) put("tierReason", tierReason)
         put("pkgBefore", pkgBefore)
@@ -135,11 +142,14 @@ data class TraceTurnRecord(
         put("treeHealthScore", treeHealthScore.toDouble())
         if (captureChannel.isNotEmpty()) put("captureChannel", captureChannel)
         put("keyboardVisible", keyboardVisible)
+        put("hasScreenshot", hasScreenshot)
+        put("screenshotKb", screenshotKb)
         put("uiFpBefore", uiFpBefore)
         put("uiFpAfter", uiFpAfter)
         put("frameHashBefore", frameHashBefore)
         put("frameHashAfter", frameHashAfter)
         put("vlmLatencyMs", vlmLatencyMs)
+        put("vlmStepsCount", vlmStepsCount)
         if (vlmRawSummary.isNotEmpty()) put("vlmRawSummary", vlmRawSummary)
         if (guardKind != "NONE") {
             put("guardKind", guardKind)
@@ -172,11 +182,14 @@ data class TraceTurnRecord(
                 treeHealthScore = o.optDouble("treeHealthScore", 0.0).toFloat(),
                 captureChannel = o.optString("captureChannel", ""),
                 keyboardVisible = o.optBoolean("keyboardVisible", false),
+                hasScreenshot = o.optBoolean("hasScreenshot", false),
+                screenshotKb = o.optInt("screenshotKb", 0),
                 uiFpBefore = o.optLong("uiFpBefore", 0L),
                 uiFpAfter = o.optLong("uiFpAfter", 0L),
                 frameHashBefore = o.optLong("frameHashBefore", 0L),
                 frameHashAfter = o.optLong("frameHashAfter", 0L),
                 vlmLatencyMs = o.optLong("vlmLatencyMs", 0L),
+                vlmStepsCount = o.optInt("vlmStepsCount", 0),
                 vlmRawSummary = o.optString("vlmRawSummary", ""),
                 guardKind = o.optString("guardKind", "NONE"),
                 guardSeverity = o.optString("guardSeverity", "NONE"),
@@ -205,7 +218,7 @@ data class TaskTraceSession(
         put("sessionId", sessionId)
         put("startedAtMs", startedAtMs)
         put("endedAtMs", endedAtMs)
-        put("durationMs", if (endedAtMs >= startedAtMs) endedAtMs - startedAtMs else 0L)
+        put("durationMs", if (endedAtMs > 0L && endedAtMs >= startedAtMs) endedAtMs - startedAtMs else 0L)
         put("goal", goal)
         if (modelName.isNotEmpty()) put("modelName", modelName)
         if (backend.isNotEmpty()) put("backend", backend)

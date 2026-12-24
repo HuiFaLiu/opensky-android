@@ -32,13 +32,13 @@ data class PerceptionProfile(
     companion object {
         val FAST = PerceptionProfile(
             tier = PerceptionTier.FAST,
-            maxEdgePx = 800,
-            maxEdgeNoSomPx = 720,
-            jpegQuality = 72,
+            maxEdgePx = 760,
+            maxEdgeNoSomPx = 680,
+            jpegQuality = 68,
             rawMaxNodes = 240,
-            maxControls = 40,
+            maxControls = 36,
             maxVisibleTextChars = 420,
-            qwenMaxPixels = 400_000,
+            qwenMaxPixels = 320_000,
             imageDetail = "auto",
             enableThinking = false,
             geminiThinkingBudget = 0
@@ -46,14 +46,14 @@ data class PerceptionProfile(
 
         val DETAILED = PerceptionProfile(
             tier = PerceptionTier.DETAILED,
-            maxEdgePx = 960,
-            maxEdgeNoSomPx = 800,
-            jpegQuality = 76,
+            maxEdgePx = 880,
+            maxEdgeNoSomPx = 760,
+            jpegQuality = 74,
             rawMaxNodes = 320,
             maxControls = 48,
             maxVisibleTextChars = 720,
-            qwenMaxPixels = 524_288,
-            imageDetail = "high",
+            qwenMaxPixels = 440_000,
+            imageDetail = "auto",
             enableThinking = false,
             geminiThinkingBudget = 0
         )
@@ -127,7 +127,7 @@ class AdaptiveTierController {
             s.lastStepFailed ||
             s.forceDetailedVerify ||
             s.rawTruncated ||
-            s.rawControlCount >= 40 ||
+            s.rawControlCount >= 80 ||
             s.visibleTextTruncated ||
             s.isSparseUi ||
             s.returnedFromZoom ||
@@ -138,7 +138,7 @@ class AdaptiveTierController {
                 if (s.stagnantStreak in 1..2) add("stagnant=${s.stagnantStreak}")
                 if (s.lastStepFailed) add("step_failed")
                 if (s.forceDetailedVerify) add("verify")
-                if (s.rawTruncated || s.rawControlCount >= 40) add("dense_ui")
+                if (s.rawTruncated || s.rawControlCount >= 80) add("dense_ui")
                 if (s.visibleTextTruncated) add("text_truncated")
                 if (s.isSparseUi) add("sparse_ui")
                 if (s.returnedFromZoom || s.isCloseUp) add("zoom")

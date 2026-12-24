@@ -249,9 +249,9 @@ object OpenskyTokens {
 
     val OVERLAY_DARK = OverlayPalette(
         isDark = true,
-        islandBg = 0xFF0A0C12.toInt(),
-        islandBgTop = 0xFF141824.toInt(),
-        islandBgBottom = 0xFF080A0F.toInt(),
+        islandBg = 0xFF000000.toInt(),
+        islandBgTop = 0xFF000000.toInt(),
+        islandBgBottom = 0xFF000000.toInt(),
         islandStroke = 0x38FFFFFF,
         islandText = 0xFFF5F7FB.toInt(),
         islandStepBg = 0x29FFFFFF,
@@ -285,9 +285,9 @@ object OpenskyTokens {
 
     val OVERLAY_LIGHT = OverlayPalette(
         isDark = false,
-        islandBg = 0xFF0A0C12.toInt(),
-        islandBgTop = 0xFF141824.toInt(),
-        islandBgBottom = 0xFF080A0F.toInt(),
+        islandBg = 0xFF000000.toInt(),
+        islandBgTop = 0xFF000000.toInt(),
+        islandBgBottom = 0xFF000000.toInt(),
         islandStroke = 0x38FFFFFF,
         islandText = 0xFFF5F7FB.toInt(),
         islandStepBg = 0x2BFFFFFF,

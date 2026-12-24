@@ -461,7 +461,49 @@ class AgentOrchestrator(
         }
         callbacks.setExecutionCompactMode(true, "正在规划任务…")
 
+        // 0-token deterministic leading app pre-launch for compound goals (e.g. "打开抖音，搜索雷军，...")
+        if (!isResume && humanPriorityArbiter.state == ArbiterState.AGENT_ACTIVE) {
+            val leadApp = router.extractLeadingAppLaunch(goal)
+            val leadPkg = leadApp?.let { svc.resolveAppPackage(it) }
+            if (leadApp != null && !leadPkg.isNullOrBlank() && svc.currentPackageName() != leadPkg) {
+                callbacks.onStepProgress(0, maxTurns, "正在打开 $leadApp…", PerceptionTier.FAST)
+                val beforePkg = svc.currentPackageName()
+                app.opensky.android.agent.TaskTraceRecorder.beginTurn(
+                    turn = 0,
+                    tier = "LOCAL_PRELAUNCH",
+                    tierReason = "leading_app",
+                    pkgBefore = beforePkg,
+                    controlCount = 0,
+                    treeHealthScore = 1f,
+                    captureChannel = "LOCAL_ROUTER",
+                    keyboardVisible = false,
+                    uiFpBefore = 0L,
+                    frameHashBefore = 0L,
+                    hasScreenshot = false,
+                    screenshotKb = 0
+                )
+                val leadStep = ActionStep(MobileAction.OPEN_APP, text = leadApp)
+                val leadRes = pipeline.executeStep(leadStep, svc, emptyList(), sessionState, isLastInBatch = true)
+                app.opensky.android.agent.TaskTraceRecorder.endTurn(
+                    pkgAfter = svc.currentPackageName(),
+                    uiFpAfter = svc.fastUiFingerprint(),
+                    frameHashAfter = 0L,
+                    stagnantStreak = 0
+                )
+                if (leadRes.ok) {
+                    sessionState.executedActionsCount++
+                    sessionState.lastActionSummary = leadRes.summary
+                    sessionState.lastExecutedAction = MobileAction.OPEN_APP
+                    sessionState.completionGuard.onActionExecuted()
+                    pills.add(StepPillItem(leadRes.summary, StepBadgeState.DONE))
+                    stepHistory.add("[本地预启动] ${leadRes.summary}")
+                    sessionState.taskMemory.recordTurn(0, "[本地预启动] ${leadRes.summary}", leadPkg)
+                }
+            }
+        }
+
         var outcome: PlanOutcome<AiPlanResult> = PlanOutcome.Failed(IllegalStateException("已执行 $maxTurns 步仍未完成，可在设置中调高最大步数（最高 100 步）"))
+        var forceScreenshotNextTurn = false
         var turn = if (canReuseState && sessionState.lastTurnIndex in 1..maxTurns) sessionState.lastTurnIndex else 1
         var internalRetries = 0
         val maxInternalRetries = maxOf(14, maxTurns / 2)
@@ -516,8 +558,11 @@ class AgentOrchestrator(
                 callbacks.onStepProgress(turn, maxTurns, "感知屏幕中…", tier)
 
                 sessionState.forceDetailedVerifyNextTurn = false
-                // 0-token deterministic splash-ad / benign popup dismissal before burning a VLM turn
-                if (activeZoomForTurn == null && humanPriorityArbiter.state == ArbiterState.AGENT_ACTIVE) {
+                // 0-token deterministic splash-ad dismissal (only on early turns or right after OPEN_APP)
+                if (activeZoomForTurn == null &&
+                    (turn <= 2 || sessionState.lastExecutedAction == MobileAction.OPEN_APP) &&
+                    humanPriorityArbiter.state == ArbiterState.AGENT_ACTIVE
+                ) {
                     val dismissedSplash = runCatching { svc.dismissSplashAdIfPresent() }.getOrDefault(false)
                     if (dismissedSplash) {
                         app.opensky.android.agent.AgentTelemetryBus.recordSelfHeal("SPLASH")
@@ -532,12 +577,16 @@ class AgentOrchestrator(
                     tier = tier,
                     turnIndex = turn,
                     zoomRegion = activeZoomForTurn,
+                    forceScreenshot = forceScreenshotNextTurn,
                     lastSettledPkg = sessionState.lastSettledPkg,
                     lastSettledFp = sessionState.lastSettledFp,
                     lastSettledAtMs = sessionState.lastSettledAtMs,
                     lastSettledControls = sessionState.lastSettledControls,
                     goalHint = goal
                 )
+                forceScreenshotNextTurn = false
+                val shotB64ForTrace = obs.screenshotBase64
+                val shotKbForTrace = if (shotB64ForTrace.isNullOrEmpty()) 0 else ((shotB64ForTrace.length * 3L) / 4L / 1024L).toInt().coerceAtLeast(1)
                 app.opensky.android.agent.TaskTraceRecorder.beginTurn(
                     turn = turn,
                     tier = tier.name,
@@ -548,7 +597,9 @@ class AgentOrchestrator(
                     captureChannel = obs.captureChannel.name,
                     keyboardVisible = svc.isSoftKeyboardVisible(),
                     uiFpBefore = obs.uiFingerprint,
-                    frameHashBefore = obs.frameHash
+                    frameHashBefore = obs.frameHash,
+                    hasScreenshot = !shotB64ForTrace.isNullOrEmpty(),
+                    screenshotKb = shotKbForTrace
                 )
                 if (obs.requiresHumanYield) {
                     val reason = obs.takeoverReason
@@ -755,7 +806,8 @@ class AgentOrchestrator(
                 val vlmElapsedMs = (android.os.SystemClock.elapsedRealtime() - vlmStartElapsedMs).coerceAtLeast(0L)
                 app.opensky.android.agent.TaskTraceRecorder.recordVlmResult(
                     latencyMs = vlmElapsedMs,
-                    summary = "steps=${plan.steps.size}, done=${plan.isDone}, trunc=${plan.truncatedToolJson}, reply=${plan.spokenReply.take(80)}"
+                    summary = "steps=${plan.steps.size}, done=${plan.isDone}, trunc=${plan.truncatedToolJson}, reply=${plan.spokenReply.take(80)}",
+                    stepsCount = plan.steps.size
                 )
                 app.opensky.android.agent.SoraLog.turn(
                     t = turn,
@@ -819,11 +871,17 @@ class AgentOrchestrator(
                     }
                     // Fix #1: NEVER treat a non-done text-only or empty reply as task completion!
                     if (!plan.isDone) {
-                        if (sessionState.consecutiveEmptyPlans < 3 && internalRetries < maxInternalRetries) {
+                        val willRetryEmpty = sessionState.consecutiveEmptyPlans < 3 && internalRetries < maxInternalRetries
+                        app.opensky.android.agent.TaskTraceRecorder.recordAnomaly(
+                            app.opensky.android.agent.TraceAnomalyKind.EMPTY_PLAN,
+                            "steps=0, done=false, reply=${plan.spokenReply.take(80)}",
+                            severity = if (willRetryEmpty) "WARNING" else "CRITICAL",
+                            turnOverride = turn
+                        )
+                        if (willRetryEmpty) {
                             sessionState.consecutiveEmptyPlans++
                             internalRetries++
-                            sessionState.lastTurnFailed = true
-                            sessionState.forceDetailedVerifyNextTurn = true
+                            forceScreenshotNextTurn = true
                             val imeOpenHint = if (svc.isSoftKeyboardVisible()) {
                                 " 检测到软键盘已展开：如果文字已输入，请直接点击发送/搜索图标，或先调用 system_action(\"back\") 收起键盘，严禁重复输入或空回复。"
                             } else ""
@@ -833,8 +891,26 @@ class AgentOrchestrator(
                                 "上一轮未返回有效动作，请基于当前屏幕调用 mobile_action 输出下一步，或确认全部完成后调用 done。"
                             }) + imeOpenHint
                             stepHistory.add("[未调用动作] 拦截纯文本/空回复，要求模型继续操作")
+                            app.opensky.android.agent.TaskTraceRecorder.endTurn(
+                                pkgAfter = obs.packageName,
+                                uiFpAfter = obs.uiFingerprint,
+                                frameHashAfter = obs.frameHash,
+                                guardKind = "EMPTY_PLAN",
+                                guardSeverity = "WARNING",
+                                guardMessage = "steps=0 text-only reply",
+                                stagnantStreak = sessionState.actionGuard.stagnantStreak
+                            )
                             continue
                         }
+                        app.opensky.android.agent.TaskTraceRecorder.endTurn(
+                            pkgAfter = obs.packageName,
+                            uiFpAfter = obs.uiFingerprint,
+                            frameHashAfter = obs.frameHash,
+                            guardKind = "EMPTY_PLAN",
+                            guardSeverity = "CRITICAL",
+                            guardMessage = "consecutive empty plans exceeded",
+                            stagnantStreak = sessionState.actionGuard.stagnantStreak
+                        )
                         outcome = PlanOutcome.Failed(IllegalStateException("模型连续未输出有效操作，任务未完成"))
                         break
                     }
@@ -1193,10 +1269,8 @@ class AgentOrchestrator(
                 ) {
                     val afterPkg = svc.currentPackageName()
                     val afterFp = svc.fastUiFingerprint()
-                    val ranInteractiveUi = executedInStream.any {
-                        it.action in setOf(MobileAction.TYPE, MobileAction.TAP, MobileAction.CLICK_NUMBER, MobileAction.CLICK_CONTROL)
-                    }
-                    val needVisualHash = ranInteractiveUi || obs.controls.size <= 4 || afterFp == 0L || afterFp == obs.uiFingerprint
+                    // Only capture a post-turn pixel hash when the A11y fingerprint did not already prove UI change
+                    val needVisualHash = obs.controls.size <= 4 || afterFp == 0L || afterFp == obs.uiFingerprint
                     val afterHash = if (needVisualHash) svc.captureFrameHash() else 0L
                     val isLauncherAfter = svc.isLauncherPackage(afterPkg)
                     val verdict = sessionState.actionGuard.evaluate(
@@ -1224,6 +1298,9 @@ class AgentOrchestrator(
                                 app.opensky.android.agent.TraceAnomalyKind.STAGNANT_LOOP
                             }
                             app.opensky.core.GuardKind.UNEXPECTED_APP_EXIT -> app.opensky.android.agent.TraceAnomalyKind.UNEXPECTED_APP_EXIT
+                            app.opensky.core.GuardKind.CLICK_NO_EFFECT -> app.opensky.android.agent.TraceAnomalyKind.CLICK_NO_EFFECT
+                            app.opensky.core.GuardKind.SCROLL_BOUNDARY -> app.opensky.android.agent.TraceAnomalyKind.SCROLL_BOUNDARY
+                            app.opensky.core.GuardKind.REPEAT_ACTION -> app.opensky.android.agent.TraceAnomalyKind.REPEAT_ACTION
                             else -> null
                         }
                         if (traceAnomalyKind != null) {

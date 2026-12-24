@@ -169,7 +169,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
             val areaFrac = ((c.width.toFloat() / 1000f) * (c.height.toFloat() / 1000f)).coerceIn(0f, 1f)
             app.opensky.core.TreeNodeSample(
                 className = c.className.ifBlank { c.role },
-                hasTextOrDesc = c.name.isNotBlank(),
+                hasTextOrDesc = c.name.isNotBlank() && c.name !in setOf("图标按钮", "输入框", "滑块"),
                 isInteractive = c.clickable || c.role == "edittext",
                 isPassword = c.isPassword,
                 isAccessibilitySensitive = false,
@@ -606,7 +606,8 @@ class OpenskyAccessibilityService : AccessibilityService() {
             if (node == null || depth > 20 || visited >= 220 || totalChars >= maxChars) return
             visited++
             if (node.isVisibleToUser && !node.isPassword) {
-                val t = node.text?.toString()?.trim().orEmpty()
+                val t = node.text?.toString()?.trim().takeIf { !it.isNullOrEmpty() }
+                    ?: node.contentDescription?.toString()?.trim().orEmpty()
                 if (t.length >= 2 && !t.startsWith("sk-") && !t.startsWith("AIza") && !t.startsWith("rc-")) {
                     val clean = t.replace(whitespaceRegex, " ").take(100)
                     if (clean.lowercase() !in excludeLabels && lines.add(clean)) {

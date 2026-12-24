@@ -286,7 +286,8 @@ object CutoutDetector {
             cutoutCenterY > statusBarHeightPx * 2
         if (hasCutoutRect && position != CutoutPosition.NONE && !isSideCutoutInLandscape) {
             val offsetX = cutoutCenterX - (screenW / 2)
-            val maxTopY = (statusBarHeightPx - islandHeightPx).coerceAtLeast(0)
+            // Allow pill to center cleanly over low-slung punch-holes without clipping the lens bottom
+            val maxTopY = maxOf(statusBarHeightPx - islandHeightPx, cutoutCenterY - islandHeightPx / 2 + 4).coerceAtLeast(0)
             val topY = (cutoutCenterY - islandHeightPx / 2).coerceIn(0, maxTopY)
             return offsetX to topY
         }
@@ -321,6 +322,15 @@ object CutoutDetector {
     }
 
     fun getStatusBarHeight(context: Context): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val insetTop = runCatching {
+                val wm = context.getSystemService(WindowManager::class.java)
+                wm?.currentWindowMetrics?.windowInsets
+                    ?.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars())
+                    ?.top ?: 0
+            }.getOrDefault(0)
+            if (insetTop > 0) return insetTop
+        }
         val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
         val dimenH = if (resId > 0) context.resources.getDimensionPixelSize(resId) else 0
         return if (dimenH > 0) dimenH else (28 * context.resources.displayMetrics.density).toInt()
