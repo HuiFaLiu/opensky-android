@@ -39,6 +39,11 @@ object StepDescriber {
             }
             MobileAction.CLICK_CONTROL -> "点击「${step.text.orEmpty().take(14)}」"
             MobileAction.ZOOM -> "放大查看细节"
+            MobileAction.PINCH -> when {
+                (step.scale ?: 1.8f) > 1.05f -> "双指放大"
+                (step.scale ?: 1.8f) < 0.95f -> "双指缩小"
+                else -> "双指缩放"
+            }
             MobileAction.WAIT -> "等待页面加载"
             MobileAction.ASK_USER -> "等待确认：${step.text.orEmpty().take(18)}"
             MobileAction.RECALL_SCREEN -> "回看历史画面"

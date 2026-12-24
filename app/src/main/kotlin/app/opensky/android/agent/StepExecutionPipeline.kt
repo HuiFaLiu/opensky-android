@@ -182,7 +182,7 @@ class StepExecutionPipeline(
         val leaseKind = when (step.action) {
             MobileAction.TAP, MobileAction.CLICK_NUMBER, MobileAction.CLICK_CONTROL -> ActionLeaseKind.TAP
             MobileAction.LONG_PRESS -> ActionLeaseKind.LONG_PRESS
-            MobileAction.SWIPE, MobileAction.SCROLL -> ActionLeaseKind.SWIPE
+            MobileAction.SWIPE, MobileAction.SCROLL, MobileAction.PINCH -> ActionLeaseKind.SWIPE
             MobileAction.TYPE -> ActionLeaseKind.TYPE_TEXT
             MobileAction.OPEN_APP -> ActionLeaseKind.OPEN_APP
             MobileAction.SYSTEM_ACTION -> ActionLeaseKind.SYSTEM_ACTION
@@ -411,6 +411,31 @@ class StepExecutionPipeline(
             return StepExecResult(true, StepDescriber.describe(step, controls), afterControls = afterControls)
         }
 
+        if (step.action == MobileAction.PINCH) {
+            val scale = step.scale ?: when (step.text?.lowercase()?.trim()) {
+                "out", "zoom_out", "缩小" -> 0.5f
+                else -> 1.8f
+            }
+            val pinchLabel = if (scale >= 1.0f) "双指放大" else "双指缩小"
+            svc.waitForUiQuiet(quietMs = 120L, maxWaitMs = 450L)
+            val afterPkg = svc.currentPackageName()
+            if (afterPkg.isNotBlank() && afterPkg != svc.packageName) {
+                arbiter.updateObservationContext(pkg = afterPkg)
+            }
+            val afterControls = if (isLastInBatch) {
+                svc.captureControls(maxNodesOverride = 120)
+            } else null
+            TaskTraceRecorder.recordStep(
+                action = step.action.name,
+                target = pinchLabel,
+                rawX = step.x,
+                rawY = step.y,
+                durationMs = System.currentTimeMillis() - stepStartMs,
+                ok = true
+            )
+            return StepExecResult(true, pinchLabel, afterControls = afterControls)
+        }
+
         if (step.action == MobileAction.TYPE && isLastInBatch && settle.maxSettleMs > 0L) {
             val tightenedQuietMs = ((settle.noChangeTimeoutMs * 3L) / 4L).coerceIn(80L, 190L)
             val tightenedMaxWaitMs = ((settle.maxSettleMs * 3L) / 4L).coerceAtLeast(280L)
@@ -498,16 +523,20 @@ class StepExecutionPipeline(
             MobileAction.CLICK_CONTROL -> {
                 val target = step.text?.trim().orEmpty()
                 if (target.isEmpty()) return false
-                val ctrl = app.opensky.core.ControlNormalizer.findUniqueByName(controls, target)
-                    ?: app.opensky.core.ControlNormalizer.findUniqueByName(
-                        svc.captureControls(namedSearch = true, updateTierSignals = false),
-                        target
-                    )
-                    ?: return false
-                val nx = ctrl.centerX.coerceIn(0, 1000)
-                val ny = ctrl.centerY.coerceIn(0, 1000)
-                callbacks.showActionFeedback(nx, ny, label = ctrl.name.take(14), batchIndex = batchIndex)
-                svc.clickNodeDirect(ctrl.id) ||
+                var ctrl = app.opensky.core.ControlNormalizer.findUniqueByName(controls, target)
+                if (ctrl == null) {
+                    for (attempt in 0 until 3) {
+                        if (attempt > 0) delay(180L)
+                        val liveControls = svc.captureControls(namedSearch = true, updateTierSignals = false)
+                        ctrl = app.opensky.core.ControlNormalizer.findUniqueByName(liveControls, target)
+                        if (ctrl != null) break
+                    }
+                }
+                val found = ctrl ?: return false
+                val nx = found.centerX.coerceIn(0, 1000)
+                val ny = found.centerY.coerceIn(0, 1000)
+                callbacks.showActionFeedback(nx, ny, label = found.name.take(14), batchIndex = batchIndex)
+                svc.clickNodeDirect(found.id) ||
                     callbacks.withBarHiddenIfOverlapping(nx, ny) { backend.tapNormalized(nx, ny, 55L) }
             }
             MobileAction.POINT_CONTROL -> {
@@ -527,6 +556,22 @@ class StepExecutionPipeline(
                 val y2 = step.y2 ?: return false
                 callbacks.showSwipeFeedback(x1, y1, x2, y2)
                 backend.swipeNormalized(x1, y1, x2, y2, (step.durationMs ?: 260).toLong(), holdAtEndMs = 90L)
+            }
+            MobileAction.PINCH -> {
+                val scale = step.scale ?: when (step.text?.lowercase()?.trim()) {
+                    "out", "zoom_out", "缩小" -> 0.5f
+                    else -> 1.8f
+                }
+                val cx = step.x ?: 500
+                val cy = step.y ?: 500
+                val label = if (scale >= 1.0f) "双指放大" else "双指缩小"
+                callbacks.showActionFeedback(cx, cy, label = label, batchIndex = batchIndex)
+                svc.pinchNormalized(
+                    cxNorm = cx,
+                    cyNorm = cy,
+                    scale = scale,
+                    durationMs = (step.durationMs ?: 380).toLong()
+                )
             }
             MobileAction.SCROLL -> backend.scrollByDy(step.dy ?: 420)
             MobileAction.TYPE -> backend.typeText(step.text.orEmpty(), step.submit)

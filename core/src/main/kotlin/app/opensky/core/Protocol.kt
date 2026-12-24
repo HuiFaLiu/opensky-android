@@ -15,6 +15,7 @@ enum class MobileAction(val wire: String) {
     POINT_CONTROL("point_control"),
     LABEL("label"),
     ZOOM("zoom"),
+    PINCH("pinch"),
     WAIT("wait"),
     ASK_USER("ask_user"),
     RECALL_SCREEN("recall_screen"),
@@ -36,6 +37,7 @@ enum class MobileAction(val wire: String) {
             "point_control", "point" -> POINT_CONTROL
             "label" -> LABEL
             "zoom" -> ZOOM
+            "pinch", "pinch_zoom", "multi_touch_pinch" -> PINCH
             "wait" -> WAIT
             "ask_user", "ask", "clarify", "handoff" -> ASK_USER
             "recall_screen", "recall", "rewind" -> RECALL_SCREEN
@@ -202,7 +204,8 @@ data class ActionStep(
     val effect: RiskEffect = RiskEffect.NONE,
     val reason: String? = null,
     val evidence: String? = null,
-    val abortPolicy: BatchGuardPolicy? = null
+    val abortPolicy: BatchGuardPolicy? = null,
+    val scale: Float? = null
 )
 
 data class RiskAssessment(
@@ -238,6 +241,13 @@ object ActionValidator {
                 "Swipe coordinates out of 0..1000 range" else null
         MobileAction.ZOOM ->
             if (ZoomMapper.fromStep(step) == null) "Invalid zoom region" else null
+        MobileAction.PINCH -> when {
+            (step.x != null && step.x !in 0..1000) || (step.y != null && step.y !in 0..1000) ->
+                "Pinch coordinates out of 0..1000 range"
+            step.scale != null && (step.scale <= 0f || step.scale.isNaN() || step.scale.isInfinite()) ->
+                "Pinch scale must be positive"
+            else -> null
+        }
         MobileAction.TYPE, MobileAction.OPEN_APP, MobileAction.CLICK_CONTROL, MobileAction.POINT_CONTROL, MobileAction.LABEL, MobileAction.ASK_USER ->
             if (step.text.isNullOrBlank()) "Missing text argument" else null
         MobileAction.CLICK_NUMBER ->

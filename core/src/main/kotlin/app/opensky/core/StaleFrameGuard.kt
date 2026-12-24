@@ -27,6 +27,7 @@ object StaleFrameGuard {
         MobileAction.CLICK_CONTROL,
         MobileAction.SWIPE,
         MobileAction.SCROLL,
+        MobileAction.PINCH,
         MobileAction.TYPE
     )
 
@@ -115,8 +116,11 @@ object StaleFrameGuard {
                 reason = "MID_BATCH_ABORT: Foreground app switched from $prevPkg to $livePkg after ${lastExecuted.action.wire}. Skipped remaining batch steps; re-observe."
             )
         }
-        // Typing into a newly focused input box or scrolling on the same package is expected to follow a tap
-        if (nextStep.action == MobileAction.TYPE || nextStep.abortPolicy == BatchGuardPolicy.ABORT_ON_PKG_CHANGE) {
+        // Typing into a newly focused input box, scrolling, or dynamically re-resolved CLICK_CONTROL
+        // on the same package is expected to follow a prior action without stale-coordinate risk.
+        if (nextStep.action == MobileAction.TYPE ||
+            nextStep.abortPolicy == BatchGuardPolicy.ABORT_ON_PKG_CHANGE
+        ) {
             return StaleFrameVerdict(StaleFrameStatus.FRESH)
         }
         val prevMutatedScreen = lastExecuted.action in setOf(
@@ -132,7 +136,8 @@ object StaleFrameGuard {
             MobileAction.LONG_PRESS,
             MobileAction.CLICK_NUMBER,
             MobileAction.CLICK_CONTROL,
-            MobileAction.SWIPE
+            MobileAction.SWIPE,
+            MobileAction.PINCH
         )
         if (prevMutatedScreen && nextNeedsStableCoords && prevUiFp != 0L && liveUiFp != 0L && prevUiFp != liveUiFp) {
             return StaleFrameVerdict(

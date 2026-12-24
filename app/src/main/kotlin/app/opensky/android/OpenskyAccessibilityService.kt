@@ -1014,6 +1014,32 @@ class OpenskyAccessibilityService : AccessibilityService() {
         return dispatch(GestureDescription.Builder().addStroke(holdStroke).build(), clampedHold)
     }
 
+    suspend fun pinchNormalized(
+        cxNorm: Int = 500,
+        cyNorm: Int = 500,
+        scale: Float = 1.8f,
+        durationMs: Long = 380L
+    ): Boolean {
+        if (GestureDescription.getMaxStrokeCount() < 2) return false
+        val (sw, sh) = screenSize()
+        val pair = app.opensky.core.MultiTouchGeometry.computePinch(cxNorm, cyNorm, scale, sw, sh)
+            ?: return false
+        val clampedDur = durationMs.coerceIn(180L, 1_200L)
+        val p1 = Path().apply {
+            moveTo(pair.f1StartX, pair.f1StartY)
+            lineTo(pair.f1EndX, pair.f1EndY)
+        }
+        val p2 = Path().apply {
+            moveTo(pair.f2StartX, pair.f2StartY)
+            lineTo(pair.f2EndX, pair.f2EndY)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p1, 0L, clampedDur))
+            .addStroke(GestureDescription.StrokeDescription(p2, 0L, clampedDur))
+            .build()
+        return dispatch(gesture, clampedDur)
+    }
+
     suspend fun scrollByDy(dy: Int): Boolean {
         val (sw, sh) = screenSize()
         val roots = orderedInteractiveRoots()

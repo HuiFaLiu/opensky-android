@@ -103,6 +103,10 @@ object PipelineEligibilityGate {
         return when (step.action) {
             MobileAction.OPEN_APP -> !step.text.isNullOrBlank()
             MobileAction.CLICK_NUMBER, MobileAction.TAP -> isTargetVerified
+            MobileAction.CLICK_CONTROL -> !step.text.isNullOrBlank()
+            MobileAction.SWIPE -> true
+            MobileAction.SCROLL -> true
+            MobileAction.PINCH -> true
             MobileAction.TYPE -> step.submit == false && !step.text.isNullOrBlank()
             else -> false
         }

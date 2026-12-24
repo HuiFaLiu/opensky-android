@@ -1267,7 +1267,7 @@ class AgentOrchestrator(
                     var targetStableProceed = false
                     if (isUiMutatedOnly && firstStep != null) {
                         when (firstStep.action) {
-                            MobileAction.SWIPE, MobileAction.SCROLL -> {
+                            MobileAction.SWIPE, MobileAction.SCROLL, MobileAction.PINCH -> {
                                 if (isVisualApp) targetStableProceed = true
                             }
                             MobileAction.CLICK_CONTROL -> {
@@ -1354,6 +1354,7 @@ class AgentOrchestrator(
                     } else {
                         rawStep
                     }
+                    var effectiveStep = step
 
                     // Mid-batch safety guard: abort stale tail coordinates if an earlier step mutated screen/app
                     val prevStep = lastBatchStep
@@ -1373,29 +1374,61 @@ class AgentOrchestrator(
                             if (midVerdict.status == app.opensky.core.StaleFrameStatus.STALE_UI_MUTATED) {
                                 when (step.action) {
                                     MobileAction.CLICK_CONTROL -> {
-                                        val freshControls = svc.captureControls(namedSearch = true, updateTierSignals = false)
-                                        val found = app.opensky.core.ControlNormalizer.findUniqueByName(
+                                        var freshControls = svc.captureControls(namedSearch = true, updateTierSignals = false)
+                                        var found = app.opensky.core.ControlNormalizer.findUniqueByName(
                                             freshControls,
                                             step.text.orEmpty()
                                         )
+                                        var attempt = 0
+                                        while (found == null && attempt < 2 && sessionGuard.isActive(token) &&
+                                            sessionState.isEpochCurrent(planningEpoch) &&
+                                            sessionState.pendingBargeInHint == null
+                                        ) {
+                                            attempt++
+                                            delay(160L)
+                                            freshControls = svc.captureControls(namedSearch = true, updateTierSignals = false)
+                                            found = app.opensky.core.ControlNormalizer.findUniqueByName(
+                                                freshControls,
+                                                step.text.orEmpty()
+                                            )
+                                        }
                                         if (found != null) {
                                             liveControls = freshControls
                                             regrounded = true
-                                            stepHistory.add("[批内语义重定位] ${found.name}")
+                                            val suffix = if (attempt > 0) "(重试${attempt}次)" else ""
+                                            stepHistory.add("[批内语义重定位$suffix] ${found.name}")
                                         }
                                     }
                                     MobileAction.CLICK_NUMBER -> {
                                         val origCtrl = step.number?.let { obs.controls.getOrNull(it - 1) }
                                         if (origCtrl != null) {
                                             val freshControls = svc.captureControls(maxNodesOverride = 120, updateTierSignals = false)
-                                            val stillThere = freshControls.firstOrNull { c ->
+                                            val samePosMatch = freshControls.firstOrNull { c ->
                                                 c.name == origCtrl.name &&
                                                     kotlin.math.abs(c.centerX - origCtrl.centerX) <= 24 &&
                                                     kotlin.math.abs(c.centerY - origCtrl.centerY) <= 24
                                             }
+                                            val isUniqueName = origCtrl.name.isNotBlank() &&
+                                                freshControls.count { it.name == origCtrl.name } == 1
+                                            val imeShiftedMatch = if (samePosMatch == null && isUniqueName) {
+                                                freshControls.firstOrNull { c ->
+                                                    c.name == origCtrl.name &&
+                                                        kotlin.math.abs(c.centerX - origCtrl.centerX) <= 40 &&
+                                                        kotlin.math.abs(c.centerY - origCtrl.centerY) <= 260
+                                                }
+                                            } else {
+                                                null
+                                            }
+                                            val stillThere = samePosMatch ?: imeShiftedMatch
                                             if (stillThere != null) {
+                                                liveControls = freshControls
+                                                effectiveStep = step.copy(
+                                                    action = MobileAction.CLICK_CONTROL,
+                                                    text = stillThere.name
+                                                )
                                                 regrounded = true
-                                                stepHistory.add("[批内坐标稳态确认] ${origCtrl.name}")
+                                                val tag = if (imeShiftedMatch != null) "批内偏移重定位" else "批内坐标稳态确认"
+                                                stepHistory.add("[$tag] ${stillThere.name}")
                                             }
                                         }
                                     }
@@ -1416,6 +1449,15 @@ class AgentOrchestrator(
                                     detail = midVerdict.reason.orEmpty()
                                 )
                                 break
+                            }
+                        } else if (step.action == MobileAction.CLICK_CONTROL &&
+                            (prevStep.action == MobileAction.TAP ||
+                                prevStep.action == MobileAction.CLICK_NUMBER ||
+                                prevStep.action == MobileAction.TYPE)
+                        ) {
+                            val freshControls = svc.captureControls(namedSearch = true, updateTierSignals = false)
+                            if (freshControls.isNotEmpty()) {
+                                liveControls = freshControls
                             }
                         }
                         batchAnchorPkg = livePkg
@@ -1478,8 +1520,17 @@ class AgentOrchestrator(
 
                     val isLastInBatch = (stepIdx == plan.steps.lastIndex)
                     val batchBadge = if (plan.steps.size > 1) stepIdx + 1 else null
-                    val activeControlsForStep = if (step.action == MobileAction.CLICK_NUMBER) obs.controls else liveControls
-                    val stepDesc = app.opensky.android.agent.StepDescriber.describe(step, activeControlsForStep)
+                    val activeControlsForStep = if (effectiveStep.action == MobileAction.CLICK_NUMBER) obs.controls else liveControls
+                    val stepDesc = if (effectiveStep.action == MobileAction.PINCH) {
+                        val s = effectiveStep.scale ?: 1.0f
+                        when {
+                            s > 1.05f -> "双指放大"
+                            s < 0.95f -> "双指缩小"
+                            else -> "双指缩放"
+                        }
+                    } else {
+                        app.opensky.android.agent.StepDescriber.describe(effectiveStep, activeControlsForStep)
+                    }
                     val progressText = if (stepDesc.startsWith("正在") || stepDesc.startsWith("等待") || stepDesc.startsWith("跳过")) {
                         stepDesc
                     } else {
@@ -1491,22 +1542,22 @@ class AgentOrchestrator(
                     )
                     callbacks.updateStatus(cleanStep.ifBlank { "执行第 ${turn} 步" }, isWorking = true)
                     val specMatch = stepIdx == 0 && speculativeResult != null && speculativeStep != null &&
-                        speculativeStep!!.action == step.action &&
-                        speculativeStep!!.number == step.number &&
-                        speculativeStep!!.text == step.text &&
-                        speculativeStep!!.x == step.x &&
-                        speculativeStep!!.y == step.y
+                        speculativeStep!!.action == effectiveStep.action &&
+                        speculativeStep!!.number == effectiveStep.number &&
+                        speculativeStep!!.text == effectiveStep.text &&
+                        speculativeStep!!.x == effectiveStep.x &&
+                        speculativeStep!!.y == effectiveStep.y
                     val res = if (specMatch) {
                         val sr = speculativeResult!!
                         speculativeResult = null
                         if (isLastInBatch && sr.ok && sr.afterControls == null) {
-                            pipeline.finalizeSpeculativeLastStep(step, svc, sessionState, sr)
+                            pipeline.finalizeSpeculativeLastStep(effectiveStep, svc, sessionState, sr)
                         } else {
                             sr
                         }
                     } else {
                         pipeline.executeStep(
-                            step,
+                            effectiveStep,
                             svc,
                             activeControlsForStep,
                             sessionState,
@@ -1526,24 +1577,24 @@ class AgentOrchestrator(
                             t = turn,
                             index = stepIdx,
                             total = plan.steps.size,
-                            action = step.action.name,
+                            action = effectiveStep.action.name,
                             ok = res.ok,
                             noOpStreak = sessionState.consecutiveNoOpTaps,
                             fpSame = res.stalled,
                             abort = if (!res.ok) res.summary else null
                         )
                     }
-                    lastBatchStep = step
-                    executedInStream.add(step)
+                    lastBatchStep = effectiveStep
+                    executedInStream.add(effectiveStep)
                     executedSummaries.add(res.summary)
                     sessionState.executedActionsCount++
                     sessionState.lastActionSummary = res.summary
-                    sessionState.lastExecutedAction = step.action
+                    sessionState.lastExecutedAction = effectiveStep.action
                     if (!specMatch) {
                         actionJournal.record(
                             epoch = planningEpoch,
-                            actionName = step.action.name,
-                            target = step.text.orEmpty().ifBlank { step.reason.orEmpty() }
+                            actionName = effectiveStep.action.name,
+                            target = effectiveStep.text.orEmpty().ifBlank { effectiveStep.reason.orEmpty() }
                         )
                     }
                     sessionState.completionGuard.onActionExecuted()
