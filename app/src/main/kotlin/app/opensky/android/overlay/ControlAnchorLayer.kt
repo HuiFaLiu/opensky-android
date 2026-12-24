@@ -14,11 +14,14 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.annotation.DrawableRes
 import androidx.core.widget.ImageViewCompat
@@ -59,7 +62,8 @@ class ControlAnchorLayer(
     private val onThumbPrimaryTap: () -> Unit,
     private val onThumbSecondaryTap: () -> Unit,
     private val onThumbDragEnd: (Float) -> Unit = {},
-    private val touchYieldEnabledProvider: () -> Boolean = { true }
+    private val touchYieldEnabledProvider: () -> Boolean = { true },
+    private val onOpenChatTap: () -> Unit = onIslandTap
 ) {
     private enum class IslandState { MINIMAL, COMPACT, EXPANDED }
 
@@ -77,6 +81,55 @@ class ControlAnchorLayer(
     }
 
     companion object {
+        internal enum class IslandGestureDecision {
+            NONE,
+            SWIPE_DISMISS_LEFT,
+            SWIPE_DISMISS_RIGHT,
+            SWIPE_COLLAPSE_UP
+        }
+
+        /**
+         * Zero-collision OEM de-duplication: suppress floating L2A_ISLAND whenever the native
+         * OEM Super Island / Live Updates is active or preferred, or when user swiped it away.
+         */
+        internal fun shouldSuppressL2AIsland(
+            systemIslandPromoted: Boolean,
+            preferNativeIsland: Boolean,
+            hiddenBySwipe: Boolean,
+            mode: OverlayMode
+        ): Boolean {
+            if (systemIslandPromoted) return true
+            if (preferNativeIsland) return true
+            if (hiddenBySwipe && mode != OverlayMode.CLARIFY && mode != OverlayMode.APPROVAL) return true
+            return false
+        }
+
+        /**
+         * Pure testable classifier for HyperOS 4 Super Island swipe-to-hide & swipe-up-to-collapse gestures.
+         */
+        internal fun classifyIslandSwipe(
+            dxPx: Float,
+            dyPx: Float,
+            vxPxPerSec: Float,
+            isExpanded: Boolean,
+            density: Float,
+            minFlingVelocity: Float
+        ): IslandGestureDecision {
+            if (isExpanded) {
+                return if (dyPx < -36f * density && abs(dyPx) > abs(dxPx) * 1.15f) {
+                    IslandGestureDecision.SWIPE_COLLAPSE_UP
+                } else {
+                    IslandGestureDecision.NONE
+                }
+            }
+            val dismissDist = 56f * density
+            val dismissVel = minFlingVelocity * 3f
+            if (abs(dxPx) > abs(dyPx) * 1.1f && (abs(dxPx) >= dismissDist || abs(vxPxPerSec) >= dismissVel)) {
+                return if (dxPx < 0f) IslandGestureDecision.SWIPE_DISMISS_LEFT else IslandGestureDecision.SWIPE_DISMISS_RIGHT
+            }
+            return IslandGestureDecision.NONE
+        }
+
         /**
          * Pure testable helper computing ultra-compact, strictly single-row, status-bar-confined
          * Dynamic Island geometry (`height <= min(statusBarH, 34dp)`, width `<= 108dp` idle / `<= 168dp` active).
@@ -377,11 +430,115 @@ class ControlAnchorLayer(
         ))
     }
 
-    // Kept GONE permanently in v4.2.0: Dynamic Island stays strictly single-row inside the status bar
-    private val islandBottomRow = FrameLayout(context).apply {
+    // v4.4.0 HyperOS 4 Super Island expandable 2-row OLED card (long-press to open, tap outside / swipe up to collapse)
+    private val islandExpandedStatus = TextView(context).apply {
+        textSize = 13f
+        setTextColor(0xFFF5F7FA.toInt())
+        maxLines = 2
+        ellipsize = TextUtils.TruncateAt.END
+        text = "Sora 待命中"
+    }
+
+    private val islandExpandedProgress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+        max = 100
+        progress = 0
+        isIndeterminate = false
+        progressTintList = ColorStateList.valueOf(0xFF4DA3FF.toInt())
+        progressBackgroundTintList = ColorStateList.valueOf(0x2EFFFFFF)
         visibility = View.GONE
     }
+
+    private fun makeIslandActionPill(label: String, textColor: Int, bgColor: Int, onClick: () -> Unit): TextView =
+        TextView(context).apply {
+            text = label
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textColor)
+            gravity = Gravity.CENTER
+            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 16f * dp
+                setColor(bgColor)
+            }
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onClick()
+            }
+        }
+
+    private val islandActionPrimary = makeIslandActionPill("暂停", 0xFFFFFFFF.toInt(), 0x334DA3FF) {
+        collapseExpandedIsland()
+        onThumbPrimaryTap()
+    }
+    private val islandActionStop = makeIslandActionPill("停止", 0xFFFF6961.toInt(), 0x2EFF453A) {
+        collapseExpandedIsland()
+        onThumbSecondaryTap()
+    }
+    private val islandActionChat = makeIslandActionPill("对话", 0xFFE5E7EB.toInt(), 0x24FFFFFF) {
+        collapseExpandedIsland()
+        onOpenChatTap()
+    }
+    private val islandActionCollapse = makeIslandActionPill("收起", 0xB3FFFFFF.toInt(), 0x1AFFFFFF) {
+        collapseExpandedIsland()
+    }
+
+    private val islandActionRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        val lp = { marginEndDp: Int ->
+            LinearLayout.LayoutParams(0, (34 * dp).toInt(), 1f).apply {
+                marginEnd = (marginEndDp * dp).toInt()
+            }
+        }
+        addView(islandActionPrimary, lp(6))
+        addView(islandActionStop, lp(6))
+        addView(islandActionChat, lp(6))
+        addView(islandActionCollapse, lp(0))
+    }
+
+    private val islandBottomRow = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        visibility = View.GONE
+        setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
+        addView(islandExpandedStatus, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        addView(islandExpandedProgress, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            (4 * dp).toInt()
+        ).apply {
+            topMargin = (7 * dp).toInt()
+        })
+        addView(islandActionRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = (10 * dp).toInt()
+        })
+    }
     private var lastIslandMetrics: IslandCutoutMetrics? = null
+    private var islandUserExpanded = false
+    private var islandHiddenBySwipe = false
+    private var islandSuppressedLastRender = false
+    private var lastSnapshot: OverlayUiSnapshot? = null
+    private var lastTopInsetPx: Int = (36 * dp).toInt()
+    private var lastConfig: android.content.res.Configuration = context.resources.configuration
+    private val touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val minFlingVelocityPx = ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat()
+    private val longPressTimeoutMs = ViewConfiguration.getLongPressTimeout().toLong()
+    private var islandDownRawX = 0f
+    private var islandDownRawY = 0f
+    private var islandLongPressed = false
+    private var islandSwipingHorizontal = false
+    private var islandVelocityTracker: VelocityTracker? = null
+    private val islandLongPressRunnable = Runnable {
+        if (!islandUserExpanded && !islandSwipingHorizontal && islandRoot.isAttachedToWindow) {
+            islandLongPressed = true
+            islandRoot.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            expandIslandCard()
+        }
+    }
 
     fun cancelPendingOutsideTouch() {
         pendingOutsideTouchRunnable?.let { islandRoot.removeCallbacks(it) }
@@ -495,48 +652,118 @@ class ControlAnchorLayer(
         return metrics
     }
 
-    private val islandRoot = object : LinearLayout(context) {
+    private val islandRoot: LinearLayout = object : LinearLayout(context) {
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
-                cancelPendingOutsideTouch()
-                arbiterProvider().onOwnOverlayTouchDown(ev.downTime)
-                animate().cancel()
-                if (!OverlayMotion.isReducedMotion(context)) {
-                    pivotY = lastTopRowHeightPx / 2f
-                    animate()
-                        .scaleX(0.96f)
-                        .scaleY(0.96f)
-                        .setDuration(85L)
-                        .setInterpolator(settleInterpolator)
-                        .withLayer()
-                        .start()
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    cancelPendingOutsideTouch()
+                    arbiterProvider().onOwnOverlayTouchDown(ev.downTime)
+                    islandDownRawX = ev.rawX
+                    islandDownRawY = ev.rawY
+                    islandLongPressed = false
+                    islandSwipingHorizontal = false
+                    islandVelocityTracker?.recycle()
+                    islandVelocityTracker = VelocityTracker.obtain().apply { addMovement(ev) }
+                    mainHandler.removeCallbacks(islandLongPressRunnable)
+                    if (!islandUserExpanded) {
+                        mainHandler.postDelayed(islandLongPressRunnable, longPressTimeoutMs)
+                    }
+                    animate().cancel()
+                    if (!OverlayMotion.isReducedMotion(context) && !islandUserExpanded) {
+                        pivotY = lastTopRowHeightPx / 2f
+                        animate()
+                            .scaleX(0.96f)
+                            .scaleY(0.96f)
+                            .setDuration(85L)
+                            .setInterpolator(settleInterpolator)
+                            .withLayer()
+                            .start()
+                    }
                 }
-            } else if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-                animate().cancel()
-                if (OverlayMotion.isReducedMotion(context)) {
-                    scaleX = 1f; scaleY = 1f
-                } else {
-                    pivotY = lastTopRowHeightPx / 2f
-                    animate()
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(150L)
-                        .setInterpolator(springInterpolator)
-                        .withLayer()
-                        .start()
-                }
-            } else if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                if (touchYieldEnabledProvider() && pendingOutsideTouchRunnable == null) {
-                    val downTime = ev.downTime
-                    val eventWallMs = System.currentTimeMillis()
-                    val r = Runnable {
-                        pendingOutsideTouchRunnable = null
-                        if (touchYieldEnabledProvider()) {
-                            arbiterProvider().onOutsideTouchDetected(downTime, eventWallMs)
+                MotionEvent.ACTION_MOVE -> {
+                    islandVelocityTracker?.addMovement(ev)
+                    val dx = ev.rawX - islandDownRawX
+                    val dy = ev.rawY - islandDownRawY
+                    if (abs(dx) > touchSlopPx || abs(dy) > touchSlopPx) {
+                        mainHandler.removeCallbacks(islandLongPressRunnable)
+                    }
+                    if (!islandUserExpanded && !islandLongPressed) {
+                        if (!islandSwipingHorizontal && abs(dx) > touchSlopPx * 2f && abs(dx) > abs(dy) * 1.2f) {
+                            islandSwipingHorizontal = true
+                            animate().cancel()
+                            scaleX = 1f
+                            scaleY = 1f
+                        }
+                        if (islandSwipingHorizontal) {
+                            translationX = dx
+                            alpha = (1f - (abs(dx) / (140f * dp)).coerceIn(0f, 0.72f))
+                            return true
                         }
                     }
-                    pendingOutsideTouchRunnable = r
-                    postDelayed(r, 24L)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    mainHandler.removeCallbacks(islandLongPressRunnable)
+                    islandVelocityTracker?.addMovement(ev)
+                    islandVelocityTracker?.computeCurrentVelocity(1000)
+                    val vx = islandVelocityTracker?.xVelocity ?: 0f
+                    islandVelocityTracker?.recycle()
+                    islandVelocityTracker = null
+                    val dx = ev.rawX - islandDownRawX
+                    val dy = ev.rawY - islandDownRawY
+                    val decision = if (ev.actionMasked == MotionEvent.ACTION_UP) {
+                        classifyIslandSwipe(dx, dy, vx, islandUserExpanded, dp, minFlingVelocityPx)
+                    } else {
+                        IslandGestureDecision.NONE
+                    }
+                    if (islandSwipingHorizontal) {
+                        islandSwipingHorizontal = false
+                        if (decision == IslandGestureDecision.SWIPE_DISMISS_LEFT ||
+                            decision == IslandGestureDecision.SWIPE_DISMISS_RIGHT
+                        ) {
+                            val dir = if (decision == IslandGestureDecision.SWIPE_DISMISS_LEFT) -1f else 1f
+                            dismissIslandBySwipe(dir)
+                        } else {
+                            animate().cancel()
+                            animate()
+                                .translationX(0f)
+                                .alpha(1f)
+                                .setDuration(180L)
+                                .setInterpolator(OverlayMotion.islandMorphSpring())
+                                .withLayer()
+                                .start()
+                        }
+                        return true
+                    }
+                    if (decision == IslandGestureDecision.SWIPE_COLLAPSE_UP) {
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        collapseExpandedIsland()
+                        return true
+                    }
+                    if (islandLongPressed) {
+                        islandLongPressed = false
+                        scaleX = 1f
+                        scaleY = 1f
+                        return true
+                    }
+                    animate().cancel()
+                    if (OverlayMotion.isReducedMotion(context)) {
+                        scaleX = 1f; scaleY = 1f
+                    } else {
+                        pivotY = lastTopRowHeightPx / 2f
+                        animate()
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(150L)
+                            .setInterpolator(springInterpolator)
+                            .withLayer()
+                            .start()
+                    }
+                }
+                MotionEvent.ACTION_OUTSIDE -> {
+                    if (islandUserExpanded) {
+                        collapseExpandedIsland()
+                    }
+                    scheduleOutsideTouchYield(ev.downTime)
                 }
             }
             return super.dispatchTouchEvent(ev)
@@ -544,6 +771,9 @@ class ControlAnchorLayer(
 
         override fun onDetachedFromWindow() {
             mainHandler.removeCallbacks(idleCollapseRunnable)
+            mainHandler.removeCallbacks(islandLongPressRunnable)
+            islandVelocityTracker?.recycle()
+            islandVelocityTracker = null
             pendingOutsideTouchRunnable?.let { removeCallbacks(it) }
             pendingOutsideTouchRunnable = null
             cancelIslandAnimations(resetScale = true)
@@ -567,7 +797,17 @@ class ControlAnchorLayer(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             (30 * dp).toInt()
         ))
-        setOnClickListener { onIslandTap() }
+        addView(islandBottomRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        setOnClickListener {
+            if (islandUserExpanded) {
+                collapseExpandedIsland()
+            } else {
+                onIslandTap()
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             setOnApplyWindowInsetsListener { v, insets ->
                 val metrics = syncIslandCutoutBridge(v)
@@ -579,7 +819,7 @@ class ControlAnchorLayer(
                 val targetX = cxOff + metrics.xBiasPx + lastIslandOffsetXPx
                 val targetY = (cyTop + lastIslandOffsetYPx).coerceAtLeast(0)
                 val curLp = v.layoutParams as? WindowManager.LayoutParams
-                if (curLp != null && (curLp.x != targetX || curLp.y != targetY || curLp.width != metrics.totalWidthPx || curLp.height != metrics.minHeightPx)) {
+                if (!islandUserExpanded && curLp != null && (curLp.x != targetX || curLp.y != targetY || curLp.width != metrics.totalWidthPx || curLp.height != metrics.minHeightPx)) {
                     curLp.x = targetX
                     curLp.y = targetY
                     curLp.width = metrics.totalWidthPx
@@ -723,8 +963,14 @@ class ControlAnchorLayer(
                     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     setThumbDocked(false)
                     scheduleThumbAutoDock(3_000L)
+                    if (islandHiddenBySwipe) {
+                        islandHiddenBySwipe = false
+                        lastSnapshot?.let { attachOrUpdate(it, lastTopInsetPx, lastIslandOffsetXPx, lastIslandOffsetYPx, lastThumbSide, currentThumbYRatio, lastConfig) }
+                    }
                     return true
                 }
+            } else if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                scheduleOutsideTouchYield(ev.downTime)
             }
             return super.dispatchTouchEvent(ev)
         }
@@ -775,10 +1021,94 @@ class ControlAnchorLayer(
         thumbDivider.setBackgroundColor(p.thumbDivider)
     }
 
+    private fun scheduleOutsideTouchYield(downTime: Long) {
+        if (touchYieldEnabledProvider() && pendingOutsideTouchRunnable == null) {
+            val eventWallMs = System.currentTimeMillis()
+            val r = Runnable {
+                pendingOutsideTouchRunnable = null
+                if (touchYieldEnabledProvider()) {
+                    arbiterProvider().onOutsideTouchDetected(downTime, eventWallMs)
+                }
+            }
+            pendingOutsideTouchRunnable = r
+            mainHandler.postDelayed(r, 24L)
+        }
+    }
+
+    private fun expandIslandCard() {
+        islandUserExpanded = true
+        lastSnapshot?.let {
+            attachOrUpdate(it, lastTopInsetPx, lastIslandOffsetXPx, lastIslandOffsetYPx, lastThumbSide, currentThumbYRatio, lastConfig)
+        }
+        if (!OverlayMotion.isReducedMotion(context)) {
+            islandRoot.pivotY = lastTopRowHeightPx / 2f
+            islandRoot.scaleX = 0.92f
+            islandRoot.scaleY = 0.88f
+            islandRoot.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(OverlayMotion.ISLAND_EXPAND_MS)
+                .setInterpolator(OverlayMotion.islandMorphSpring())
+                .withLayer()
+                .start()
+        }
+    }
+
+    private fun collapseExpandedIsland() {
+        if (!islandUserExpanded) return
+        islandUserExpanded = false
+        islandBottomRow.visibility = View.GONE
+        lastSnapshot?.let {
+            attachOrUpdate(it, lastTopInsetPx, lastIslandOffsetXPx, lastIslandOffsetYPx, lastThumbSide, currentThumbYRatio, lastConfig)
+        }
+    }
+
+    private fun dismissIslandBySwipe(direction: Float) {
+        val haptic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.GESTURE_END
+        } else {
+            HapticFeedbackConstants.CLOCK_TICK
+        }
+        islandRoot.performHapticFeedback(haptic)
+        islandUserExpanded = false
+        islandHiddenBySwipe = true
+        val finishHide = {
+            islandRoot.translationX = 0f
+            islandRoot.scaleX = 1f
+            islandRoot.scaleY = 1f
+            islandRoot.alpha = 1f
+            islandBottomRow.visibility = View.GONE
+            host.removeLayer(OverlayWindowHost.Layer.L2A_ISLAND)
+            lastSnapshot?.let { snap ->
+                val needOutside = snap.mode == OverlayMode.THINKING || snap.mode == OverlayMode.ACTING
+                if (needOutside) updateThumbPositionOnly(watchOutsideTouch = true)
+            }
+        }
+        if (OverlayMotion.isReducedMotion(context)) {
+            finishHide()
+            return
+        }
+        val epoch = lifecycleEpoch.get()
+        islandRoot.animate().cancel()
+        islandRoot.animate()
+            .translationX(direction * 180f * dp)
+            .scaleX(0.82f)
+            .scaleY(0.82f)
+            .alpha(0f)
+            .setDuration(OverlayMotion.ISLAND_SWIPE_DISMISS_MS)
+            .setInterpolator(OverlayMotion.swipeDismissAccelerate())
+            .withLayer()
+            .withEndAction {
+                if (epoch == lifecycleEpoch.get()) finishHide()
+            }
+            .start()
+    }
+
     private fun resolveIslandState(snapshot: OverlayUiSnapshot): IslandState = when {
+        islandUserExpanded -> IslandState.EXPANDED
         snapshot.mode == OverlayMode.IDLE && idleCollapsed ->
             IslandState.MINIMAL
-        snapshot.systemIslandPromoted && (snapshot.mode == OverlayMode.THINKING || snapshot.mode == OverlayMode.ACTING) ->
+        snapshot.systemIslandPromoted || snapshot.preferNativeIsland ->
             IslandState.MINIMAL
         snapshot.mode == OverlayMode.IDLE && (snapshot.statusText.isBlank() || snapshot.statusText == "Sora") ->
             IslandState.MINIMAL
@@ -796,19 +1126,26 @@ class ControlAnchorLayer(
         if (resetScale) {
             islandRoot.scaleX = 1f
             islandRoot.scaleY = 1f
+            islandRoot.translationX = 0f
             islandRoot.alpha = 1f
             islandBottomRow.translationY = 0f
         }
     }
 
     private fun applyIslandChromeForState() {
-        val hPad = (6 * dp).toInt()
+        val hPad = if (islandUserExpanded) (10 * dp).toInt() else (6 * dp).toInt()
+        val bPad = if (islandUserExpanded) (4 * dp).toInt() else 0
         if (islandRoot.paddingLeft != hPad || islandRoot.paddingTop != 0 ||
-            islandRoot.paddingRight != hPad || islandRoot.paddingBottom != 0
+            islandRoot.paddingRight != hPad || islandRoot.paddingBottom != bPad
         ) {
-            islandRoot.setPadding(hPad, 0, hPad, 0)
+            islandRoot.setPadding(hPad, 0, hPad, bPad)
         }
-        islandBgDrawable.cornerRadius = lastTopRowHeightPx / 2f
+        if (islandUserExpanded) {
+            islandBgDrawable.colors = intArrayOf(0xFF000000.toInt(), 0xFF0B0E14.toInt())
+            islandBgDrawable.cornerRadius = 24f * dp
+        } else {
+            islandBgDrawable.cornerRadius = lastTopRowHeightPx / 2f
+        }
     }
 
     private fun transitionIslandTo(target: IslandState, labelText: String, stepText: String?) {
@@ -877,13 +1214,13 @@ class ControlAnchorLayer(
             .start()
     }
 
-    private fun updateThumbPositionOnly() {
+    private fun updateThumbPositionOnly(watchOutsideTouch: Boolean = islandSuppressedLastRender && (lastSnapshot?.mode == OverlayMode.THINKING || lastSnapshot?.mode == OverlayMode.ACTING)) {
         val screenH = currentWindowHeightPx()
-        val thumbLp = buildThumbLp(screenH, lastThumbSide, currentThumbYRatio)
+        val thumbLp = buildThumbLp(screenH, lastThumbSide, currentThumbYRatio, watchOutsideTouch)
         host.attachOrUpdate(OverlayWindowHost.Layer.L2B_THUMB, thumbRoot, thumbLp, preferA11yOverlay = true)
     }
 
-    private fun buildThumbLp(screenH: Int, thumbSide: String, yRatio: Float): WindowManager.LayoutParams {
+    private fun buildThumbLp(screenH: Int, thumbSide: String, yRatio: Float, watchOutsideTouch: Boolean = false): WindowManager.LayoutParams {
         val w = if (thumbDocked) (22 * dp).toInt() else (54 * dp).toInt()
         val h = if (thumbDocked) (64 * dp).toInt() else (110 * dp).toInt()
         val minY = (screenH * 0.12f).toInt().coerceAtLeast((24 * dp).toInt())
@@ -908,6 +1245,7 @@ class ControlAnchorLayer(
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                (if (watchOutsideTouch) WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH else 0) or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
@@ -941,6 +1279,16 @@ class ControlAnchorLayer(
                 }
             }
             return
+        }
+        val prevMode = lastSnapshot?.mode
+        lastSnapshot = snapshot
+        lastTopInsetPx = topInsetPx
+        lastConfig = config
+        // Auto-restore swipe-hidden island when a brand-new active task starts
+        if (islandHiddenBySwipe && prevMode == OverlayMode.IDLE &&
+            (snapshot.mode == OverlayMode.THINKING || snapshot.mode == OverlayMode.ACTING || snapshot.mode == OverlayMode.LISTENING)
+        ) {
+            islandHiddenBySwipe = false
         }
         lastThumbSide = thumbSide
         if (!draggingThumb) currentThumbYRatio = thumbYRatio
@@ -1010,12 +1358,18 @@ class ControlAnchorLayer(
             snapshot.statusText.isNotBlank() -> snapshot.statusText
             else -> "Sora"
         }
-        // Zero-collision OEM de-duplication: when the native OEM island (HyperOS Super Island /
-        // Android 16 Live Updates / ColorOS Fluid Cloud / One UI Now Bar) is promoted during active
-        // execution, hide the floating overlay pill so two islands never overlap in the status bar.
-        val suppressForNativeIsland = snapshot.systemIslandPromoted &&
-            (snapshot.mode == OverlayMode.THINKING || snapshot.mode == OverlayMode.ACTING)
-        if (suppressForNativeIsland) {
+        // Zero-collision OEM de-duplication: suppress floating L2A_ISLAND whenever the native
+        // Xiaomi HyperOS 4 Super Island / Android 16 Live Updates owns the status bar, or user swiped it away.
+        val suppressL2A = shouldSuppressL2AIsland(
+            systemIslandPromoted = snapshot.systemIslandPromoted,
+            preferNativeIsland = snapshot.preferNativeIsland,
+            hiddenBySwipe = islandHiddenBySwipe,
+            mode = snapshot.mode
+        )
+        islandSuppressedLastRender = suppressL2A
+        if (suppressL2A) {
+            islandUserExpanded = false
+            islandBottomRow.visibility = View.GONE
             cancelIslandAnimations(resetScale = true)
             host.removeLayer(OverlayWindowHost.Layer.L2A_ISLAND)
         } else {
@@ -1023,6 +1377,34 @@ class ControlAnchorLayer(
                 "Sora"
             } else {
                 IslandStatusSanitizer.sanitize(rawLabel, isWorking = isActiveMode, maxChars = 8)
+            }
+            if (islandUserExpanded) {
+                val fullStatus = IslandStatusSanitizer.sanitize(rawLabel, isWorking = isActiveMode, maxChars = 48)
+                islandExpandedStatus.text = if (!stepText.isNullOrBlank()) "[$stepText] $fullStatus" else fullStatus
+                if (snapshot.totalSteps > 0 && (snapshot.mode == OverlayMode.THINKING || snapshot.mode == OverlayMode.ACTING)) {
+                    islandExpandedProgress.visibility = View.VISIBLE
+                    islandExpandedProgress.isIndeterminate = false
+                    islandExpandedProgress.progress = ((snapshot.stepIndex * 100) / snapshot.totalSteps.coerceAtLeast(1)).coerceIn(5, 100)
+                } else if (snapshot.mode == OverlayMode.THINKING || snapshot.mode == OverlayMode.ACTING) {
+                    islandExpandedProgress.visibility = View.VISIBLE
+                    islandExpandedProgress.isIndeterminate = true
+                } else {
+                    islandExpandedProgress.visibility = View.GONE
+                }
+                islandActionPrimary.text = when (snapshot.mode) {
+                    OverlayMode.THINKING, OverlayMode.ACTING -> "暂停"
+                    OverlayMode.HUMAN_YIELDED -> "恢复"
+                    OverlayMode.STALL_PAUSED -> "重试"
+                    OverlayMode.LISTENING -> "完成"
+                    else -> "语音"
+                }
+                islandActionStop.text = when (snapshot.mode) {
+                    OverlayMode.IDLE -> "隐藏"
+                    else -> "停止"
+                }
+                islandBottomRow.visibility = View.VISIBLE
+            } else {
+                islandBottomRow.visibility = View.GONE
             }
             transitionIslandTo(targetState, labelText, stepText)
 
@@ -1035,10 +1417,22 @@ class ControlAnchorLayer(
                 islandRoot
             )
             val effectiveTopY = (cutoutTopY + offsetYPx).coerceAtLeast(0)
+            val screenW = context.resources.displayMetrics.widthPixels
+            val targetLpW = if (islandUserExpanded) {
+                (screenW - (24 * dp).toInt()).coerceIn((280 * dp).toInt(), (368 * dp).toInt())
+            } else {
+                metrics.totalWidthPx
+            }
+            val targetLpH = if (islandUserExpanded) {
+                WindowManager.LayoutParams.WRAP_CONTENT
+            } else {
+                metrics.minHeightPx
+            }
+            val targetLpX = if (islandUserExpanded) 0 else (cutoutCenterOffX + metrics.xBiasPx + offsetXPx)
 
             val islandLp = WindowManager.LayoutParams(
-                metrics.totalWidthPx,
-                metrics.minHeightPx,
+                targetLpW,
+                targetLpH,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -1049,7 +1443,7 @@ class ControlAnchorLayer(
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                x = cutoutCenterOffX + metrics.xBiasPx + offsetXPx
+                x = targetLpX
                 y = effectiveTopY
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -1102,10 +1496,11 @@ class ControlAnchorLayer(
         applyThumbChromeForDockState(thumbDocked)
 
         val screenH = currentWindowHeightPx()
+        val thumbWatchOutside = suppressL2A && (snapshot.mode == OverlayMode.THINKING || snapshot.mode == OverlayMode.ACTING)
         host.attachOrUpdate(
             OverlayWindowHost.Layer.L2B_THUMB,
             thumbRoot,
-            buildThumbLp(screenH, thumbSide, currentThumbYRatio),
+            buildThumbLp(screenH, thumbSide, currentThumbYRatio, watchOutsideTouch = thumbWatchOutside),
             preferA11yOverlay = true
         )
     }
@@ -1125,6 +1520,10 @@ class ControlAnchorLayer(
         pendingOutsideTouchRunnable = null
         cancelIslandAnimations(resetScale = true)
         currentIslandState = null
+        islandUserExpanded = false
+        islandHiddenBySwipe = false
+        islandSuppressedLastRender = false
+        islandBottomRow.visibility = View.GONE
         idleCollapsed = false
         lastModeForCollapse = null
         lastIdleStatusText = ""

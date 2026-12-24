@@ -67,6 +67,23 @@ class TurnObservationManager(
     }
 
     companion object {
+        internal const val BLANK_TRANSITIONAL_JPEG_BYTES = 14_336
+
+        /**
+         * Detects ultra-small (<14KB) non-secure transitional blank/loading JPEGs (e.g., Douyin search
+         * results skeleton frame right after tapping Search) that warrant one brief settle retry.
+         */
+        internal fun isLikelyBlankTransitionalFrame(
+            base64Length: Int,
+            skippedUnchanged: Boolean,
+            isLikelySecureBlack: Boolean,
+            hasZoomRegion: Boolean
+        ): Boolean {
+            if (skippedUnchanged || isLikelySecureBlack || hasZoomRegion || base64Length <= 0) return false
+            val approxBytes = (base64Length * 3) / 4
+            return approxBytes in 1 until BLANK_TRANSITIONAL_JPEG_BYTES
+        }
+
         private val VISUAL_MEDIA_PACKAGES = setOf(
             "com.ss.android.ugc.aweme",        // 抖音
             "com.ss.android.ugc.aweme.lite",   // 抖音极速版
@@ -205,7 +222,7 @@ class TurnObservationManager(
             svc.captureControls(maxNodesOverride = profile.rawMaxNodes)
         }
         val (sw, sh) = svc.screenSize()
-        val controls = ControlNormalizer.selectNumbered(
+        var controls = ControlNormalizer.selectNumbered(
             controls = rawControls,
             maxCount = profile.maxControls,
             goalHint = goalHint,
@@ -214,7 +231,7 @@ class TurnObservationManager(
         )
         val visibleText = svc.captureVisiblePageText(maxChars = profile.maxVisibleTextChars)
         val pkg = if (recentlySettled && lastSettledPkg.isNotBlank()) lastSettledPkg else svc.currentPackageName()
-        val fp = if (recentlySettled && lastSettledFp != 0L) lastSettledFp else svc.fastUiFingerprint()
+        var fp = if (recentlySettled && lastSettledFp != 0L) lastSettledFp else svc.fastUiFingerprint()
         arbiter.updateObservationContext(pkg = pkg, treeHash = fp.toString())
         val health = svc.scoreTreeHealth(controls)
 
@@ -276,7 +293,7 @@ class TurnObservationManager(
                 !lastSentBase64.isNullOrEmpty()
             ) lastSentFrameHash else null
 
-            val shot = if (preHit != null) {
+            var shot = if (preHit != null) {
                 app.opensky.android.ScreenshotResult(
                     base64Jpeg = preHit.base64Jpeg,
                     frameHash = preHit.frameHash,
@@ -350,6 +367,40 @@ class TurnObservationManager(
                     yieldReason = "当前页面受系统隐私保护，已自动隐藏悬浮窗并交由你手动操作。",
                     takeoverReason = TakeoverReason.SECURITY_OR_PRIVACY_BARRIER
                 )
+            }
+            if (shot != null && arbiter.isScreenshotAllowed &&
+                isLikelyBlankTransitionalFrame(
+                    base64Length = shot.base64Jpeg.length,
+                    skippedUnchanged = shot.skippedUnchanged,
+                    isLikelySecureBlack = shot.isLikelySecureBlack,
+                    hasZoomRegion = zoomRegion != null
+                )
+            ) {
+                svc.waitForUiQuiet(quietMs = 260L, maxWaitMs = 800L)
+                val retryRaw = svc.captureControls(maxNodesOverride = profile.rawMaxNodes)
+                val retryControls = ControlNormalizer.selectNumbered(
+                    controls = retryRaw,
+                    maxCount = profile.maxControls,
+                    goalHint = goalHint,
+                    screenWidth = sw,
+                    screenHeight = sh
+                )
+                val retrySom = if (somList.isNotEmpty() && zoomRegion == null) retryControls else emptyList()
+                val retryShot = callbacks.withOverlayHiddenForCapture {
+                    svc.takeScreenJpeg(
+                        somControls = retrySom,
+                        cropRegion = zoomRegion,
+                        profile = profile,
+                        allowDisplayFallback = true,
+                        skipEncodeIfHashMatches = null,
+                        skipWindowCapture = true
+                    )
+                }
+                if (retryShot != null && retryShot.base64Jpeg.length > shot.base64Jpeg.length) {
+                    shot = retryShot
+                    fp = svc.fastUiFingerprint()
+                    controls = retryControls
+                }
             }
             if (shot != null) {
                 if (shot.isLikelySecureBlack && controls.size <= 2) {

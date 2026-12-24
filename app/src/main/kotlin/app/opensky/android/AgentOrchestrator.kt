@@ -993,7 +993,57 @@ class AgentOrchestrator(
                 }
                 if (staleVerdict.isStale) {
                     val isUiMutatedOnly = staleVerdict.status == app.opensky.core.StaleFrameStatus.STALE_UI_MUTATED
-                    if (isUiMutatedOnly && consecutiveStaleAborts >= 1) {
+                    val firstStep = plan.steps.firstOrNull()
+                    val isVisualApp = TurnObservationManager.isVisualMediaPackage(obs.packageName)
+                    var targetStableProceed = false
+                    if (isUiMutatedOnly && firstStep != null) {
+                        when (firstStep.action) {
+                            MobileAction.SWIPE, MobileAction.SCROLL -> {
+                                if (isVisualApp) targetStableProceed = true
+                            }
+                            MobileAction.CLICK_CONTROL -> {
+                                val fresh = svc.captureControls(namedSearch = true, updateTierSignals = false)
+                                if (app.opensky.core.ControlNormalizer.findUniqueByName(fresh, firstStep.text.orEmpty()) != null) {
+                                    targetStableProceed = true
+                                }
+                            }
+                            MobileAction.CLICK_NUMBER -> {
+                                val orig = firstStep.number?.let { obs.controls.getOrNull(it - 1) }
+                                if (orig != null) {
+                                    val fresh = svc.captureControls(maxNodesOverride = 120, updateTierSignals = false)
+                                    targetStableProceed = fresh.any { c ->
+                                        c.name == orig.name &&
+                                            kotlin.math.abs(c.centerX - orig.centerX) <= 24 &&
+                                            kotlin.math.abs(c.centerY - orig.centerY) <= 24
+                                    }
+                                }
+                            }
+                            MobileAction.TAP -> {
+                                val tx = firstStep.x
+                                val ty = firstStep.y
+                                if (tx != null && ty != null) {
+                                    val fresh = svc.captureControls(maxNodesOverride = 120, updateTierSignals = false)
+                                    val origAtTap = obs.controls.firstOrNull { c ->
+                                        kotlin.math.abs(c.centerX - tx) <= 32 && kotlin.math.abs(c.centerY - ty) <= 32
+                                    }
+                                    targetStableProceed = if (origAtTap != null) {
+                                        fresh.any { c ->
+                                            c.name == origAtTap.name &&
+                                                kotlin.math.abs(c.centerX - origAtTap.centerX) <= 24 &&
+                                                kotlin.math.abs(c.centerY - origAtTap.centerY) <= 24
+                                        }
+                                    } else {
+                                        isVisualApp && fresh.size >= (obs.controls.size * 0.7f).toInt()
+                                    }
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                    if (targetStableProceed) {
+                        consecutiveStaleAborts = 0
+                        stepHistory.add("[目标稳态确认] 界面微动但目标未漂移，直接执行")
+                    } else if (isUiMutatedOnly && consecutiveStaleAborts >= 1) {
                         // Never deadlock on dynamic UI (e.g., animated WebView, live ticker, or modal):
                         // same package confirmed -> proceed with execution instead of infinite retry.
                         consecutiveStaleAborts = 0
@@ -1172,7 +1222,11 @@ class AgentOrchestrator(
                     val res = if (specMatch) {
                         val sr = speculativeResult!!
                         speculativeResult = null
-                        sr
+                        if (isLastInBatch && sr.ok && sr.afterControls == null) {
+                            pipeline.finalizeSpeculativeLastStep(step, svc, sessionState, sr)
+                        } else {
+                            sr
+                        }
                     } else {
                         pipeline.executeStep(
                             step,

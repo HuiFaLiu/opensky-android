@@ -238,7 +238,8 @@ class OverlayService : Service(), OverlayCallbacks {
             onThumbPrimaryTap = { handleThumbPrimaryTap() },
             onThumbSecondaryTap = { handleThumbSecondaryTap() },
             onThumbDragEnd = { yRatio -> prefs.thumbHandleYRatio = yRatio },
-            touchYieldEnabledProvider = { prefs.humanFirstEnabled }
+            touchYieldEnabledProvider = { prefs.humanFirstEnabled },
+            onOpenChatTap = { openKeyboardCommandSheet() }
         )
         sheetLayer = InteractiveSheetLayer(
             context = this,
@@ -291,6 +292,7 @@ class OverlayService : Service(), OverlayCallbacks {
         displayManager = getSystemService(DISPLAY_SERVICE) as? DisplayManager
         lastDisplayRotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: -1
         runCatching { displayManager?.registerDisplayListener(displayListener, mainHandler) }
+        uiState.update { it.copy(preferNativeIsland = computePreferNativeIsland()) }
         OverlayForegroundHelper.startPhase1SpecialUse(this)
         serviceScope.launch { uiState.collectLatest { renderSnapshot(it) } }
         serviceScope.launch {
@@ -328,7 +330,7 @@ class OverlayService : Service(), OverlayCallbacks {
                     svc.humanPriorityArbiter.touchYieldEnabled = prefs.humanFirstEnabled
                     svc.privacyDenylistPackages = prefs.privacyDenylistPackages
                 }
-                uiState.update { it.copy(statusText = "Sora 待命中") }
+                uiState.update { it.copy(statusText = "Sora 待命中", preferNativeIsland = computePreferNativeIsland()) }
             }
             else -> if (prefs.alwaysReadyVoice) promoteToMicrophoneFgsAndRun { voiceManager.startAlwaysReadyStandby() }
         }
@@ -367,6 +369,9 @@ class OverlayService : Service(), OverlayCallbacks {
         serviceScope.cancel()
         super.onDestroy()
     }
+
+    private fun computePreferNativeIsland(): Boolean =
+        HyperIslandNotifier.isNativeIslandPreferred(this, prefs.hyperIslandEnabled, prefs.islandDisplayMode)
 
     private fun hasMicPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED

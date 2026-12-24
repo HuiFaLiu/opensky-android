@@ -64,6 +64,33 @@ class StepExecutionPipeline(
         return PipelineEligibilityGate.canSpeculativelyExecute(executedCount, step, verified)
     }
 
+    /**
+     * Finalizes a speculatively executed Step-0 when the full plan turns out to be single-step
+     * (`isLastInBatch == true`), populating `lastSettled*` cache so the next turn avoids stale
+     * transitional frames and redundant control tree captures.
+     */
+    suspend fun finalizeSpeculativeLastStep(
+        step: ActionStep,
+        svc: OpenskyAccessibilityService,
+        sessionState: TaskSessionState,
+        priorResult: StepExecResult
+    ): StepExecResult {
+        if (!priorResult.ok || priorResult.afterControls != null) return priorResult
+        val quietMs = if (step.action == MobileAction.TYPE) 120L else 180L
+        svc.waitForUiQuiet(quietMs = quietMs, maxWaitMs = 550L)
+        val afterPkg = svc.currentPackageName()
+        val afterFp = svc.fastUiFingerprint()
+        val afterControls = svc.captureControls(maxNodesOverride = 120)
+        if (afterPkg.isNotBlank()) {
+            svc.humanPriorityArbiter.updateObservationContext(pkg = afterPkg, treeHash = afterFp.toString())
+        }
+        sessionState.lastSettledPkg = afterPkg
+        sessionState.lastSettledFp = afterFp
+        sessionState.lastSettledAtMs = System.currentTimeMillis()
+        sessionState.lastSettledControls = afterControls
+        return priorResult.copy(afterControls = afterControls)
+    }
+
     suspend fun executeStep(
         step: ActionStep,
         svc: OpenskyAccessibilityService,

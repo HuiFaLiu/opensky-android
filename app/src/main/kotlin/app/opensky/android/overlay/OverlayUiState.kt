@@ -71,6 +71,7 @@ data class OverlayUiSnapshot(
     val glowMood: GlowMood = GlowMood.WORKING,
     val sheet: SheetContent = SheetContent.None,
     val systemIslandPromoted: Boolean = false,
+    val preferNativeIsland: Boolean = false,
     val yieldReason: TakeoverReason? = null,
     val isSecurityBarrier: Boolean = false,
     val somControls: List<NormalizedControl> = emptyList(),

@@ -13,6 +13,16 @@ import android.view.animation.PathInterpolator
  */
 object OverlayMotion {
 
+    const val ISLAND_EXPAND_MS = 280L
+    const val ISLAND_COLLAPSE_MS = 220L
+    const val ISLAND_SWIPE_DISMISS_MS = 190L
+
+    /** HyperOS 4 / iOS-style smooth morph curve for Super Island expand/collapse. */
+    fun islandMorphSpring(): TimeInterpolator = PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
+
+    /** Snappy accelerate curve for horizontal swipe-to-hide dismissal. */
+    fun swipeDismissAccelerate(): TimeInterpolator = PathInterpolator(0.4f, 0.0f, 1.0f, 1.0f)
+
     /** Fast spatial spring-like curve for pills, buttons, and island morphs. */
     fun springSpatial(tension: Float = 0.75f): TimeInterpolator = OvershootInterpolator(tension)
 

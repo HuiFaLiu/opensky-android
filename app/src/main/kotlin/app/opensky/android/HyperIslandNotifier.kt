@@ -213,13 +213,63 @@ class HyperIslandNotifier(private val context: Context) {
             ).toString()
         }
 
+        /**
+         * Pure helper deciding whether the native OEM island (Xiaomi HyperOS 4 Super Island /
+         * Android 16 Live Updates) should own the top status bar so the floating L2A pill never overlaps.
+         */
+        internal fun isNativeIslandPreferredForCaps(
+            hyperIslandEnabled: Boolean,
+            displayMode: app.opensky.core.IslandDisplayMode,
+            isXiaomi: Boolean,
+            supportsXiaomiIsland: Boolean,
+            canPostPromoted: Boolean
+        ): Boolean {
+            if (displayMode == app.opensky.core.IslandDisplayMode.EDGE_ORB) return true
+            if (displayMode == app.opensky.core.IslandDisplayMode.TOP_ISLAND) return false
+            if (!hyperIslandEnabled) return false
+            return (isXiaomi && supportsXiaomiIsland) || canPostPromoted
+        }
+
+        fun isNativeIslandPreferred(
+            ctx: Context,
+            hyperIslandEnabled: Boolean,
+            displayMode: app.opensky.core.IslandDisplayMode
+        ): Boolean = isNativeIslandPreferredForCaps(
+            hyperIslandEnabled = hyperIslandEnabled,
+            displayMode = displayMode,
+            isXiaomi = isXiaomiDevice(),
+            supportsXiaomiIsland = supportsHyperIsland() || focusProtocolVersion(ctx) >= 2,
+            canPostPromoted = canPostPromoted(ctx)
+        )
+
+        /**
+         * Pure helper evaluating whether an active notification is promoted on AOSP API 36+
+         * OR Xiaomi HyperOS 4 Super Island (where FLAG_PROMOTED_ONGOING may not be set when
+         * promoted via miui.focus.param / HyperOS SystemUI bridge).
+         */
+        internal fun evaluatePromotedActive(
+            sdkInt: Int,
+            hasNotification: Boolean,
+            flags: Int,
+            hasRequestedPromotedExtra: Boolean,
+            hasXiaomiFocusParam: Boolean,
+            isXiaomiSuperIslandCapable: Boolean
+        ): Boolean {
+            if (!hasNotification) return false
+            val flagPromoted = 0x00008000 // Notification.FLAG_PROMOTED_ONGOING (API 36)
+            if (sdkInt >= 36 && (flags and flagPromoted) != 0) return true
+            if (isXiaomiSuperIslandCapable && (hasXiaomiFocusParam || hasRequestedPromotedExtra)) return true
+            return false
+        }
+
         /** Builds standard AOSP Live Updates / HyperOS 4 Promoted Ongoing extras Bundle. */
         fun buildPromotedExtras(
             shortCriticalText: String,
             focusJson: String? = null,
             picIcon: Icon? = null,
             isOngoing: Boolean = true,
-            stopAction: Notification.Action? = null
+            stopAction: Notification.Action? = null,
+            includeFocusParamInExtras: Boolean = true
         ): Bundle = Bundle().apply {
             // Tier 1: AOSP Android 16+ / HyperOS 4 zero-whitelist Live Update promotion (ongoing only)
             if (isOngoing) {
@@ -228,7 +278,9 @@ class HyperIslandNotifier(private val context: Context) {
             }
             // Tier 2: Optional HyperOS Focus Notification payload
             if (!focusJson.isNullOrBlank()) {
-                putString("miui.focus.param", focusJson)
+                if (includeFocusParamInExtras) {
+                    putString("miui.focus.param", focusJson)
+                }
                 if (picIcon != null) {
                     putBundle("miui.focus.pics", Bundle().apply {
                         putParcelable("miui.focus.pic_opensky", picIcon)
@@ -269,6 +321,7 @@ class HyperIslandNotifier(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var autoDismissRunnable: Runnable? = null
     private var pendingPromotedRefreshRunnable: Runnable? = null
+    private var pendingPromotedConfirmRunnable: Runnable? = null
     private var sessionStartMs: Long = 0L
 
     init {
@@ -311,6 +364,8 @@ class HyperIslandNotifier(private val context: Context) {
         autoDismissRunnable = null
         pendingPromotedRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingPromotedRefreshRunnable = null
+        pendingPromotedConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingPromotedConfirmRunnable = null
     }
 
     fun showExecuting(statusText: String, suppressFloat: Boolean = false) = showExecuting(0, 0, statusText, suppressFloat)
@@ -381,7 +436,8 @@ class HyperIslandNotifier(private val context: Context) {
             focusJson = focusJson,
             picIcon = picIcon,
             isOngoing = true,
-            stopAction = if (focusJson != null) stopAction else null
+            stopAction = if (focusJson != null) stopAction else null,
+            includeFocusParamInExtras = false
         )
         val openPending = PendingIntent.getActivity(
             context, 2028,
@@ -398,7 +454,6 @@ class HyperIslandNotifier(private val context: Context) {
             .setContentTitle(title)
             .setContentText(cleanStatus)
             .setContentIntent(openPending)
-            .setSubText("Sora")
             .setColor(0xFF38BDF8.toInt())
             .setWhen(sessionStartMs)
             .setUsesChronometer(true)
@@ -408,6 +463,10 @@ class HyperIslandNotifier(private val context: Context) {
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .addAction(stopAction)
             .addExtras(extras)
+        // HyperOS 4 expanded Super Island renders duplicate lines if both contentText and subText are set
+        if (!isXiaomiDevice()) {
+            builder.setSubText("Sora")
+        }
 
         if (!applyAndroid16ProgressStyleIfSupported(builder, step, totalSteps)) {
             if (totalSteps > 0) {
@@ -417,17 +476,24 @@ class HyperIslandNotifier(private val context: Context) {
             }
         }
 
-        if (Build.VERSION.SDK_INT >= 36 && canPostPromoted(context)) {
+        val notif = builder.build()
+        // Official Xiaomi HyperOS Focus spec: attach miui.focus.param after builder.build()
+        if (!focusJson.isNullOrBlank()) {
+            notif.extras.putString("miui.focus.param", focusJson)
+        }
+        if ((Build.VERSION.SDK_INT >= 36 && canPostPromoted(context)) || xiaomiFocusAllowed) {
             _isPromotedActive.value = true
         }
-        runCatching { nm?.notify(NOTIFICATION_ID, builder.build()) }
+        runCatching { nm?.notify(NOTIFICATION_ID, notif) }
         schedulePromotedRefresh()
     }
 
     fun showCompleted(summaryText: String, suppressFloat: Boolean = false) {
         sessionStartMs = 0L
-        _isPromotedActive.value = false
-        if (!hasNotificationPermission()) return
+        if (!hasNotificationPermission()) {
+            _isPromotedActive.value = false
+            return
+        }
         clearAutoDismiss()
         val cleanSummary = summaryText.trim().ifBlank { "任务已执行完成" }
         val shortChip = buildShortCriticalText(0, 0, isCompleted = true)
@@ -447,7 +513,13 @@ class HyperIslandNotifier(private val context: Context) {
         } else null
 
         val picIcon = runCatching { Icon.createWithResource(context, R.drawable.ic_launcher_fg) }.getOrNull()
-        val extras = buildPromotedExtras(shortChip, focusJson, picIcon, isOngoing = false)
+        val extras = buildPromotedExtras(
+            shortCriticalText = shortChip,
+            focusJson = focusJson,
+            picIcon = picIcon,
+            isOngoing = false,
+            includeFocusParamInExtras = false
+        )
         val openPending = PendingIntent.getActivity(
             context, 2029,
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -469,7 +541,15 @@ class HyperIslandNotifier(private val context: Context) {
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .addExtras(extras)
 
-        runCatching { nm?.notify(NOTIFICATION_ID, builder.build()) }
+        val notif = builder.build()
+        if (!focusJson.isNullOrBlank()) {
+            notif.extras.putString("miui.focus.param", focusJson)
+        }
+        // Keep _isPromotedActive true during the 8s completed island window so L2A never overlaps it
+        if ((Build.VERSION.SDK_INT >= 36 && canPostPromoted(context)) || xiaomiFocusAllowed) {
+            _isPromotedActive.value = true
+        }
+        runCatching { nm?.notify(NOTIFICATION_ID, notif) }
 
         // HyperOS 4 ignores setTimeoutAfter on some promoted notifications; cancel reliably via Handler after 8s
         val r = Runnable { cancel() }
@@ -494,11 +574,15 @@ class HyperIslandNotifier(private val context: Context) {
     val isPromotedActive: kotlinx.coroutines.flow.StateFlow<Boolean> = _isPromotedActive
 
     private fun schedulePromotedRefresh() {
-        refreshPromotedFlag()
+        // Avoid synchronous 0ms check before NotificationManager registers activeNotifications
         pendingPromotedRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
-        val r = Runnable { refreshPromotedFlag() }
-        pendingPromotedRefreshRunnable = r
-        mainHandler.postDelayed(r, 150L)
+        pendingPromotedConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r1 = Runnable { refreshPromotedFlag(keepOptimisticIfMissing = true) }
+        val r2 = Runnable { refreshPromotedFlag(keepOptimisticIfMissing = false) }
+        pendingPromotedRefreshRunnable = r1
+        pendingPromotedConfirmRunnable = r2
+        mainHandler.postDelayed(r1, 250L)
+        mainHandler.postDelayed(r2, 800L)
     }
 
     fun showProgress(step: Int, totalSteps: Int, statusText: String) {
@@ -514,18 +598,22 @@ class HyperIslandNotifier(private val context: Context) {
         mainHandler.removeCallbacksAndMessages(null)
     }
 
-    private fun refreshPromotedFlag() {
-        val flagPromoted = 0x00008000 // Notification.FLAG_PROMOTED_ONGOING (API 36)
+    private fun refreshPromotedFlag(keepOptimisticIfMissing: Boolean = false) {
         val active = runCatching {
             nm?.activeNotifications?.firstOrNull { it.id == NOTIFICATION_ID }?.notification
         }.getOrNull()
-        val promoted = when {
-            active == null -> false
-            Build.VERSION.SDK_INT >= 36 -> (active.flags and flagPromoted) != 0
-            isXiaomiDevice() && supportsHyperIsland() && canShowFocus(context) ->
-                active.extras?.getString("miui.focus.param")?.isNotBlank() == true
-            else -> false
-        }
+        if (active == null && keepOptimisticIfMissing) return
+        val protoVer = focusProtocolVersion(context)
+        val xiaomiCapable = isXiaomiDevice() && (supportsHyperIsland() || protoVer >= 2) &&
+            (Build.VERSION.SDK_INT >= 36 || canShowFocus(context))
+        val promoted = evaluatePromotedActive(
+            sdkInt = Build.VERSION.SDK_INT,
+            hasNotification = active != null,
+            flags = active?.flags ?: 0,
+            hasRequestedPromotedExtra = active?.extras?.getBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, false) == true,
+            hasXiaomiFocusParam = active?.extras?.getString("miui.focus.param")?.isNotBlank() == true,
+            isXiaomiSuperIslandCapable = xiaomiCapable
+        )
         _isPromotedActive.value = promoted
     }
 }
