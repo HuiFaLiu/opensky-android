@@ -995,7 +995,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
             moveTo(sx, sy)
             lineTo(ex, ey)
         }
-        val clampedDur = durationMs.coerceIn(80L, 2200L)
+        val clampedDur = durationMs.coerceIn(140L, 1_200L)
         val clampedHold = holdAtEndMs.coerceIn(0L, 400L)
         if (clampedHold <= 0L) {
             val stroke = GestureDescription.StrokeDescription(path, 0L, clampedDur)

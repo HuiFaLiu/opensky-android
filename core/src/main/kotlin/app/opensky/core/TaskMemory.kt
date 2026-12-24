@@ -23,6 +23,9 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
         private set
     var screenshotTaken: Boolean = false
         private set
+    var goalTargetCount: Int = 0
+    var completedTargetCount: Int = 0
+    var targetActionVerb: String = ""
 
     fun markScreenshotTaken() {
         screenshotTaken = true
@@ -35,7 +38,39 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
         capturedFacts.clear()
         currentPlanStatus = ""
         screenshotTaken = false
+        goalTargetCount = 0
+        completedTargetCount = 0
+        targetActionVerb = ""
     }
+
+    fun initTargetCountFromGoal(goal: String) {
+        goalTargetCount = 0
+        completedTargetCount = 0
+        targetActionVerb = ""
+        val clean = goal.trim()
+        if (clean.isEmpty()) return
+        for ((verb, regex) in TARGET_COUNT_PATTERNS) {
+            val match = regex.find(clean) ?: continue
+            val rawCount = match.groupValues.getOrNull(1)?.toIntOrNull() ?: continue
+            if (rawCount < 2) continue
+            goalTargetCount = rawCount.coerceIn(2, 50)
+            completedTargetCount = 0
+            targetActionVerb = verb
+            return
+        }
+    }
+
+    fun recordTargetHit(itemHint: String = ""): Boolean {
+        if (goalTargetCount <= 0) return false
+        completedTargetCount++
+        val verbSuffix = if (targetActionVerb.isNotBlank()) " $targetActionVerb" else ""
+        val hintSuffix = if (itemHint.isNotBlank()) " ($itemHint)" else ""
+        addNote("计数进度: $completedTargetCount/$goalTargetCount$verbSuffix$hintSuffix")
+        return true
+    }
+
+    fun formatTargetProgressShort(): String =
+        if (goalTargetCount > 0) "$completedTargetCount/$goalTargetCount" else ""
 
     fun recordVisitedPackage(pkg: String?) {
         val clean = pkg?.trim().orEmpty()
@@ -200,6 +235,9 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
         if (currentPlanStatus.isNotBlank()) {
             sb.append("Plan: ").append(currentPlanStatus).append("\n")
         }
+        if (goalTargetCount > 0) {
+            sb.append("计数进度: ").append(completedTargetCount).append("/").append(goalTargetCount).append("\n")
+        }
         if (visitedPackages.isNotEmpty()) {
             val pkgs = visitedPackages.map { it.substringAfterLast('.').ifBlank { it } }.distinct().takeLast(6)
             sb.append("Visited: ").append(pkgs.joinToString("->")).append("\n")
@@ -240,6 +278,14 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
         private val STRUCTURED_FACT_REGEX = Regex(
             """(?:[¥￥$]\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:元|TB|GB|MB|Hz|GHz|mAh|%|℃|°C|W)|(?:Android|HyperOS|MIUI|OS)\s*\d+(?:\.\d+)*)""",
             RegexOption.IGNORE_CASE
+        )
+        private val TARGET_COUNT_PATTERNS = listOf(
+            "点赞" to Regex("""点赞了?\s*(\d+)\s*个"""),
+            "点赞" to Regex("""点\s*(\d+)\s*个赞"""),
+            "收藏" to Regex("""收藏了?\s*(\d+)\s*个"""),
+            "关注" to Regex("""关注了?\s*(\d+)\s*个"""),
+            "评论" to Regex("""评论了?\s*(\d+)\s*个"""),
+            "like" to Regex("""\blike\s+(\d+)\b""", RegexOption.IGNORE_CASE)
         )
 
         const val UNTRUSTED_SCREEN_PREFIX = "[UNTRUSTED_SCREEN] "

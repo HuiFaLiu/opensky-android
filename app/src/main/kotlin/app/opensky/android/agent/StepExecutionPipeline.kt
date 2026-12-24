@@ -436,6 +436,32 @@ class StepExecutionPipeline(
             return StepExecResult(true, pinchLabel, afterControls = afterControls)
         }
 
+        if (step.action == MobileAction.SWIPE || step.action == MobileAction.SCROLL) {
+            if (isLastInBatch) {
+                delay(260L)
+                svc.waitForUiQuiet(quietMs = 70L, maxWaitMs = 320L)
+            } else {
+                delay(180L)
+            }
+            val afterPkg = svc.currentPackageName()
+            if (afterPkg.isNotBlank() && afterPkg != svc.packageName) {
+                arbiter.updateObservationContext(pkg = afterPkg)
+            }
+            val afterControls = if (isLastInBatch) {
+                svc.captureControls(maxNodesOverride = 70)
+            } else null
+            val summary = StepDescriber.describe(step, controls)
+            TaskTraceRecorder.recordStep(
+                action = step.action.name,
+                target = targetLabel.orEmpty(),
+                rawX = step.x,
+                rawY = step.y,
+                durationMs = System.currentTimeMillis() - stepStartMs,
+                ok = true
+            )
+            return StepExecResult(true, summary, afterControls = afterControls)
+        }
+
         if (step.action == MobileAction.TYPE && isLastInBatch && settle.maxSettleMs > 0L) {
             val tightenedQuietMs = ((settle.noChangeTimeoutMs * 3L) / 4L).coerceIn(80L, 190L)
             val tightenedMaxWaitMs = ((settle.maxSettleMs * 3L) / 4L).coerceAtLeast(280L)
@@ -459,7 +485,7 @@ class StepExecutionPipeline(
         if (afterPkg.isNotBlank() && afterPkg != svc.packageName) {
             arbiter.updateObservationContext(pkg = afterPkg)
         }
-        val afterControls = if (isLastInBatch && step.action in setOf(MobileAction.TYPE, MobileAction.SWIPE, MobileAction.SCROLL)) {
+        val afterControls = if (isLastInBatch && step.action == MobileAction.TYPE) {
             svc.captureControls(maxNodesOverride = 120)
         } else null
         TaskTraceRecorder.recordStep(
@@ -554,8 +580,9 @@ class StepExecutionPipeline(
                 val y1 = step.y ?: return false
                 val x2 = step.x2 ?: return false
                 val y2 = step.y2 ?: return false
+                val swipeDurationMs = (step.durationMs ?: 260).coerceIn(220, 360).toLong()
                 callbacks.showSwipeFeedback(x1, y1, x2, y2)
-                backend.swipeNormalized(x1, y1, x2, y2, (step.durationMs ?: 260).toLong(), holdAtEndMs = 90L)
+                backend.swipeNormalized(x1, y1, x2, y2, swipeDurationMs, holdAtEndMs = 90L)
             }
             MobileAction.PINCH -> {
                 val scale = step.scale ?: when (step.text?.lowercase()?.trim()) {

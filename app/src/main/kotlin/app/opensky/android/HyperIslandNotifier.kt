@@ -100,6 +100,20 @@ class HyperIslandNotifier(private val context: Context) {
         private val soraPrefixRegex = Regex("""^Sora\s*[·:：\-]?\s*""", RegexOption.IGNORE_CASE)
         private val ongoingPrefixRegex = Regex("""^正在\s*""")
 
+        private fun compressCapsuleLabel(text: String): String? {
+            val key = text.trim().trimEnd('…')
+            return when {
+                key == "观察屏幕中" || key == "观察屏幕" || key == "感知屏幕中" || key == "感知屏幕" -> "看屏"
+                key == "向上滑动" || key == "向上滚动" -> "上滑"
+                key == "向下滑动" || key == "向下滚动" -> "下滑"
+                key == "向左滑动" -> "左滑"
+                key == "向右滑动" -> "右滑"
+                key.contains("未点赞") || key.contains("点赞") -> "点赞"
+                key == "思考中" || key == "思考" -> "思考"
+                else -> null
+            }
+        }
+
         /**
          * Strips boilerplate prefixes and sanitizes raw step status into a concise action label
          * suitable for HyperOS 4 Super Island and Android 16 status-bar chips.
@@ -115,12 +129,14 @@ class HyperIslandNotifier(private val context: Context) {
                     .trim()
             }
             if (cleaned.isEmpty() || cleaned.equals("Sora", ignoreCase = true)) return ""
+            compressCapsuleLabel(cleaned)?.let { return it.take(maxChars) }
             val sanitized = IslandStatusSanitizer.sanitize(cleaned, isWorking = true, maxChars = maxChars + 2)
                 .trim()
                 .trimEnd('…')
                 .replace(ongoingPrefixRegex, "")
                 .trim()
             if (sanitized.isEmpty() || sanitized.equals("Sora", ignoreCase = true)) return ""
+            compressCapsuleLabel(sanitized)?.let { return it.take(maxChars) }
             return sanitized.take(maxChars)
         }
 

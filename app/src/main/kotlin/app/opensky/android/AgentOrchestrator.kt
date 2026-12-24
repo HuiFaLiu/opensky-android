@@ -635,6 +635,7 @@ class AgentOrchestrator(
             pipeline.resetTaskState()
             sessionState.actionGuard.reset()
             sessionState.taskMemory.reset()
+            sessionState.taskMemory.initTargetCountFromGoal(goal)
             sessionState.prefixCache.reset()
             ingestUserPreferenceUtterance(goal, svc.applicationContext)
             val stableProfileText = refreshStableProfile(svc.applicationContext)
@@ -755,7 +756,12 @@ class AgentOrchestrator(
                     )
                 )
                 val tier = tierDecision.profile.tier
-                callbacks.onStepProgress(turn, maxTurns, "感知屏幕中…", tier)
+                val observeLabel = if (sessionState.taskMemory.goalTargetCount > 0) {
+                    "看屏 ${sessionState.taskMemory.formatTargetProgressShort()}"
+                } else {
+                    "感知屏幕中…"
+                }
+                callbacks.onStepProgress(turn, maxTurns, observeLabel, tier)
 
                 sessionState.forceDetailedVerifyNextTurn = false
                 // 0-token deterministic splash-ad dismissal (only on early turns or right after OPEN_APP)
@@ -1540,7 +1546,9 @@ class AgentOrchestrator(
                         progressText,
                         isWorking = true
                     )
-                    callbacks.updateStatus(cleanStep.ifBlank { "执行第 ${turn} 步" }, isWorking = true)
+                    val stepLabel = cleanStep.ifBlank { "执行第 ${turn} 步" }
+                    callbacks.updateStatus(stepLabel, isWorking = true)
+                    callbacks.onStepProgress(turn, maxTurns, stepLabel, tier)
                     val specMatch = stepIdx == 0 && speculativeResult != null && speculativeStep != null &&
                         speculativeStep!!.action == effectiveStep.action &&
                         speculativeStep!!.number == effectiveStep.number &&
@@ -1598,6 +1606,42 @@ class AgentOrchestrator(
                         )
                     }
                     sessionState.completionGuard.onActionExecuted()
+                    if (res.ok && sessionState.taskMemory.goalTargetCount > 0) {
+                        val verb = sessionState.taskMemory.targetActionVerb
+                        if (verb.isNotBlank()) {
+                            val resolvedControlName = effectiveStep.number
+                                ?.let { num -> activeControlsForStep.getOrNull(num - 1)?.name }
+                                .orEmpty()
+                            val haystack = buildString {
+                                append(stepDesc).append(' ')
+                                append(res.summary).append(' ')
+                                append(effectiveStep.text.orEmpty()).append(' ')
+                                append(resolvedControlName)
+                            }
+                            val matched = when (verb) {
+                                "点赞" -> (haystack.contains("点赞") || haystack.contains("喜欢") || haystack.contains("赞")) &&
+                                    !haystack.contains("已点赞") &&
+                                    !haystack.contains("取消点赞") &&
+                                    !haystack.contains("取消赞")
+                                "收藏" -> haystack.contains("收藏") &&
+                                    !haystack.contains("已收藏") &&
+                                    !haystack.contains("取消收藏")
+                                "关注" -> haystack.contains("关注") &&
+                                    !haystack.contains("已关注") &&
+                                    !haystack.contains("取消关注")
+                                "评论" -> haystack.contains("评论")
+                                else -> haystack.contains(verb)
+                            }
+                            if (matched && sessionState.taskMemory.recordTargetHit(res.summary.take(24))) {
+                                callbacks.onStepProgress(
+                                    turn,
+                                    maxTurns,
+                                    "${sessionState.taskMemory.targetActionVerb} ${sessionState.taskMemory.formatTargetProgressShort()}",
+                                    tier
+                                )
+                            }
+                        }
+                    }
                     if (res.ok && stepIdx == 0 && turn <= 3 && step.action == MobileAction.OPEN_APP) {
                         voiceOutput?.speakMilestone(res.summary.substringBefore(" · "))
                     }

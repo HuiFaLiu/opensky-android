@@ -136,7 +136,6 @@ object StaleFrameGuard {
             MobileAction.LONG_PRESS,
             MobileAction.CLICK_NUMBER,
             MobileAction.CLICK_CONTROL,
-            MobileAction.SWIPE,
             MobileAction.PINCH
         )
         if (prevMutatedScreen && nextNeedsStableCoords && prevUiFp != 0L && liveUiFp != 0L && prevUiFp != liveUiFp) {

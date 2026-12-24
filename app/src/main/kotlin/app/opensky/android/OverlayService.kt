@@ -649,6 +649,9 @@ class OverlayService : Service(), OverlayCallbacks {
         launchedJob.start()
     }
 
+    @Volatile private var lastIslandStep: Int = 0
+    @Volatile private var lastIslandTotal: Int = 0
+
     override fun updateStatus(message: String, isWorking: Boolean) {
         val clean = app.opensky.core.IslandStatusSanitizer.sanitize(message, isWorking = isWorking)
         uiState.update { cur ->
@@ -659,11 +662,16 @@ class OverlayService : Service(), OverlayCallbacks {
             }
             cur.copy(statusText = clean, mode = nextMode)
         }
+        if (isWorking && prefs.hyperIslandEnabled && clean.isNotBlank()) {
+            hyperIsland.showProgress(lastIslandStep, lastIslandTotal, clean)
+        }
     }
 
     @Volatile private var hasPendingCompletionNotif: Boolean = false
 
     override fun showResponseCard(card: ResponseCardState) {
+        lastIslandStep = 0
+        lastIslandTotal = 0
         uiState.update { cur ->
             val showToast = !cur.ownAppForeground
             cur.copy(
@@ -695,6 +703,8 @@ class OverlayService : Service(), OverlayCallbacks {
     }
 
     override fun clearResponseCard() {
+        lastIslandStep = 0
+        lastIslandTotal = 0
         hasPendingCompletionNotif = false
         hyperIsland.cancel()
         uiState.update { it.copy(mode = OverlayMode.IDLE, sheet = SheetContent.None) }
@@ -749,6 +759,8 @@ class OverlayService : Service(), OverlayCallbacks {
     }
 
     override fun onStepProgress(currentStep: Int, totalSteps: Int, stepText: String, tier: PerceptionTier?) {
+        lastIslandStep = currentStep
+        lastIslandTotal = totalSteps
         val clean = app.opensky.core.IslandStatusSanitizer.sanitize(stepText, isWorking = true)
         uiState.update { it.copy(mode = OverlayMode.ACTING, statusText = clean, stepIndex = currentStep, totalSteps = totalSteps, tier = tier, glowMood = GlowMood.WORKING) }
         if (prefs.hyperIslandEnabled) hyperIsland.showProgress(currentStep, totalSteps, clean)

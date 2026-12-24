@@ -44,6 +44,10 @@ object ControlNormalizer {
     const val MAX_HINTS = 32
     const val MAX_HINTS_CEILING = 64
     const val MAX_SNAPSHOT = 320
+    val GENERIC_CONTAINER_NAMES = setOf(
+        "图标按钮", "按钮", "容器", "控件", "视图",
+        "button", "icon", "view", "container"
+    )
     private val SPLASH_SKIP_WORDS = Regex("""(跳过广告|跳过|skip ad|skip)""", RegexOption.IGNORE_CASE)
     private val MODAL_DISMISS_WORDS = Regex("""(我知道了|暂不更新|以后再说|仅在使用中允许|dismiss)""", RegexOption.IGNORE_CASE)
 
@@ -244,7 +248,12 @@ object ControlNormalizer {
         screenHeight: Int = 2400
     ): NormalizedControl? {
         val eligible = controls.filter { c ->
+            val trimmedLowerName = c.name.trim().lowercase()
+            val isGenericOrBlank = trimmedLowerName.isBlank() || trimmedLowerName in GENERIC_CONTAINER_NAMES
+            val nearGenericCenter = !isGenericOrBlank ||
+                (kotlin.math.abs(x - c.centerX) <= 8 && kotlin.math.abs(y - c.centerY) <= 8)
             c.clickable && c.enabled &&
+                nearGenericCenter &&
                 (c.width * c.height) <= maxAreaNorm &&
                 c.role != "seekbar" && c.role != "slider" &&
                 !c.className.contains("seekbar", ignoreCase = true) &&
