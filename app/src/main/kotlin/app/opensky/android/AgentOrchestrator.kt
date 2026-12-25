@@ -731,6 +731,7 @@ class AgentOrchestrator(
         latencyTelemetry.clear()
         ensureReplayCacheLoaded(svc.applicationContext)
         val candidateReplayEdges = mutableListOf<TransitionEdge>()
+        val taskSessionId = java.util.UUID.randomUUID().toString()
         val maxTurns = prefs.maxAgentTurns.coerceIn(5, 100)
         val pills = mutableListOf<StepPillItem>()
         val canReuseState = isResume && sessionState.goal == goal
@@ -1218,6 +1219,8 @@ class AgentOrchestrator(
                     computed
                 }
                 val promptMs = ((System.nanoTime() - promptStartNs) / 1_000_000L).coerceAtLeast(0L)
+                val turnUserProbe = "T$turn pkg=${obs.packageName} controls=${obs.controls.size}"
+                val conversationHistoryForTurn = sessionState.prefixCache.buildMessagesWithEphemeralUser(turnUserProbe)
                 val plan: AiPlanResult? = try {
                     coroutineScope {
                         var speculativeJob: kotlinx.coroutines.Deferred<app.opensky.android.agent.StepExecResult>? = null
@@ -1227,8 +1230,8 @@ class AgentOrchestrator(
                                 controls = obs.controls,
                                 screenshotBase64 = effectiveScreenshotForPlan,
                                 stepHistory = compactHistoryForPrompt(stepHistory),
-                                // Strictly append-only task prefix (never fall back to shifting sliding-window memory)
-                                conversationHistory = sessionState.prefixCache.toConversationTurns(),
+                                // Strictly append-only task prefix + ephemeral probe (committed only for substantive turns)
+                                conversationHistory = conversationHistoryForTurn,
                                 turnIndex = turn,
                                 maxTurns = maxTurns,
                                 foregroundPackage = obs.packageName,
@@ -1243,6 +1246,8 @@ class AgentOrchestrator(
                                 profile = tierDecision.profile,
                                 forceActionRecovery = sessionState.consecutiveEmptyPlans > 0,
                                 textOnlyMode = useTier1TextOnly,
+                                sessionId = taskSessionId,
+                                executionTier = currentTurnTier,
                                 onStreamText = { partial ->
                                     if (sessionGuard.isActive(token) && partial.isNotBlank()) {
                                         val clean = app.opensky.core.IslandStatusSanitizer.sanitize(partial, isWorking = true)
@@ -1429,6 +1434,7 @@ class AgentOrchestrator(
                         severity = "CRITICAL",
                         turnOverride = turn
                     )
+                    sessionState.prefixCache.discardPendingEphemeral()
                     outcome = PlanOutcome.Failed(IllegalStateException("模型未返回有效规划（plan=null）"))
                     break
                 }
@@ -1497,6 +1503,7 @@ class AgentOrchestrator(
                 }
                 if (plan.steps.isEmpty()) {
                     if (plan.truncatedToolJson && internalRetries < maxInternalRetries) {
+                        sessionState.prefixCache.discardPendingEphemeral()
                         app.opensky.android.agent.TaskTraceRecorder.recordAnomaly(
                             app.opensky.android.agent.TraceAnomalyKind.VLM_TRUNCATED,
                             "工具 JSON 输出被截断，已触发单步重试",
@@ -1516,6 +1523,7 @@ class AgentOrchestrator(
                     }
                     // Fix #1: NEVER treat a non-done text-only or empty reply as task completion!
                     if (!plan.isDone) {
+                        sessionState.prefixCache.discardPendingEphemeral()
                         val willRetryEmpty = sessionState.consecutiveEmptyPlans < 3 && internalRetries < maxInternalRetries
                         app.opensky.android.agent.TaskTraceRecorder.recordAnomaly(
                             app.opensky.android.agent.TraceAnomalyKind.EMPTY_PLAN,
@@ -2159,17 +2167,26 @@ class AgentOrchestrator(
                 if (executedSummaries.isNotEmpty()) {
                     val turnSummary = executedSummaries.joinToString("; ")
                     sessionState.taskMemory.recordTurn(turn, turnSummary, obs.packageName)
-                    if (sessionState.pendingBargeInHint == null) {
-                        val userProbe = "T$turn pkg=${obs.packageName} controls=${obs.controls.size}"
-                        val estTokens = ((userProbe.length + turnSummary.length) / 2.5).toInt().coerceAtLeast(16)
-                        sessionState.prefixCache.appendCompletedTurn(
+                    val isPureTransientWait = executedInStream.isEmpty() || (
+                        executedInStream.all { it.action == MobileAction.WAIT } &&
+                            !pendingSpecialFlow &&
+                            !turnFailed
+                        )
+                    val afterFpForEvict = if (isPureTransientWait) svc.fastUiFingerprint() else 0L
+                    val waitHadNoScreenChange = isPureTransientWait && (afterFpForEvict == 0L || afterFpForEvict == obs.uiFingerprint)
+                    if (waitHadNoScreenChange) {
+                        sessionState.prefixCache.discardPendingEphemeral()
+                    } else if (sessionState.pendingBargeInHint == null) {
+                        val imageTag = if (!useTier1TextOnly && obs.screenshotBase64 != null) "[IMG:T$turn]" else null
+                        sessionState.prefixCache.recordTurnAndMaybeBatchEvict(
                             turnIndex = turn,
-                            userSummary = userProbe,
-                            assistantSummary = turnSummary,
-                            turnTokens = estTokens,
-                            hadImage = obs.screenshotBase64 != null
+                            textInstruction = "$turnUserProbe -> $turnSummary",
+                            imageTokenTag = imageTag,
+                            keepRecentImages = app.opensky.core.PrefixCacheSession.DEFAULT_KEEP_RECENT_IMAGES
                         )
                     }
+                } else {
+                    sessionState.prefixCache.discardPendingEphemeral()
                 }
 
                 // Evaluate ActionGuard for loop, repeat, oscillation, and unexpected app exit protection!

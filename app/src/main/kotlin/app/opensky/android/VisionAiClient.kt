@@ -85,6 +85,7 @@ data class ConnectionTestResult(
 )
 
 class VisionAiClient(private val prefs: PrefsStore) {
+    private val defaultClientSessionId: String = java.util.UUID.randomUUID().toString()
     private val strippedParamModels = ConcurrentHashMap.newKeySet<String>()
     private val nextAttemptId = AtomicLong(0L)
 
@@ -452,7 +453,10 @@ class VisionAiClient(private val prefs: PrefsStore) {
         textOnlyMode: Boolean = false,
         onStreamText: ((String) -> Unit)? = null,
         onStepPreview: ((ActionStep) -> Unit)? = null,
-        previouslyDispatchedSteps: List<ActionStep> = emptyList()
+        previouslyDispatchedSteps: List<ActionStep> = emptyList(),
+        sessionId: String? = null,
+        executionTier: app.opensky.core.ExecutionTier = app.opensky.core.ExecutionTier.TIER_2_VISION,
+        lockedEnableThinking: Boolean? = null
     ): AiPlanResult = withContext(Dispatchers.IO) {
         val key = prefs.apiKey.trim()
         val baseUrl = prefs.apiBaseUrl.trim().trimEnd('/')
@@ -518,6 +522,11 @@ class VisionAiClient(private val prefs: PrefsStore) {
             textOnlyMode = textOnlyMode
         )
 
+        val model = prefs.modelName.ifBlank {
+            if (isGeminiNative(key, baseUrl)) "gemini-2.5-flash" else "qwen3.8-flash"
+        }
+        val effectiveSessionId = sessionId?.takeIf { it.isNotBlank() } ?: defaultClientSessionId
+        val stableCacheKey = buildStableSessionCacheKey(effectiveSessionId, model, executionTier)
         val adaptiveThink = !forceActionRecovery && profile.enableThinking
         if (isGeminiNative(key, baseUrl)) {
             callGeminiNative(
@@ -529,6 +538,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 adaptiveThink = adaptiveThink,
                 profile = profile,
                 forceActionRecovery = forceActionRecovery,
+                executionTier = executionTier,
+                lockedEnableThinking = lockedEnableThinking,
                 onStreamText = onStreamText,
                 onStepPreview = onStepPreview,
                 previouslyDispatchedSteps = previouslyDispatchedSteps
@@ -544,7 +555,9 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 adaptiveThink = adaptiveThink,
                 profile = profile,
                 forceActionRecovery = forceActionRecovery,
-                sessionCacheKey = "sora_${userGoal.hashCode()}",
+                sessionCacheKey = stableCacheKey,
+                executionTier = executionTier,
+                lockedEnableThinking = lockedEnableThinking,
                 onStreamText = onStreamText,
                 onStepPreview = onStepPreview,
                 previouslyDispatchedSteps = previouslyDispatchedSteps
@@ -631,16 +644,19 @@ class VisionAiClient(private val prefs: PrefsStore) {
         adaptiveThink: Boolean = false,
         profile: PerceptionProfile = PerceptionProfile.FAST,
         forceActionRecovery: Boolean = false,
-        sessionCacheKey: String = ""
+        sessionCacheKey: String = "",
+        executionTier: app.opensky.core.ExecutionTier = app.opensky.core.ExecutionTier.TIER_2_VISION,
+        lockedEnableThinking: Boolean? = null
     ): JSONObject {
         val cacheKey = "${baseUrl.trimEnd('/')}|$model"
         val useVendorExt = isDashScopeOrQwen(baseUrl, model) && cacheKey !in strippedParamModels
+        val isRecoveryTurn = executionTier == app.opensky.core.ExecutionTier.TIER_3_RECOVERY
         // DashScope ignores max_pixels whenever vl_high_resolution_images=true (can explode to 16K tokens),
         // so reserve highRes strictly for RECOVERY or adaptiveThink turns.
-        val highRes = adaptiveThink || profile.tier == PerceptionTier.RECOVERY
+        val highRes = adaptiveThink || profile.tier == PerceptionTier.RECOVERY || isRecoveryTurn
         val maxPx = if (adaptiveThink) maxOf(524_288, profile.qwenMaxPixels) else profile.qwenMaxPixels
         val maxTokensCap = when {
-            adaptiveThink || profile.tier == PerceptionTier.RECOVERY -> 4096
+            adaptiveThink || profile.tier == PerceptionTier.RECOVERY || isRecoveryTurn -> 4096
             profile.tier == PerceptionTier.DETAILED -> 1280
             else -> 1024
         }
@@ -667,8 +683,14 @@ class VisionAiClient(private val prefs: PrefsStore) {
         }
         messages.put(JSONObject().put("role", "user").put("content", userContent))
 
-        val allowThink = !forceActionRecovery && (adaptiveThink || profile.enableThinking)
-        val thinkingDisabled = !useVendorExt || forceActionRecovery || (prefs.fastNoThinking && !allowThink)
+        // Lock enable_thinking consistently within a session for non-recovery turns so the
+        // cloud KV-cache prefix isn't invalidated by mid-session thinking mode toggles.
+        val effectiveEnableThinking = if (isRecoveryTurn) {
+            lockedEnableThinking ?: (!forceActionRecovery && (adaptiveThink || profile.enableThinking))
+        } else {
+            lockedEnableThinking ?: false
+        }
+        val thinkingDisabled = !useVendorExt || forceActionRecovery || !effectiveEnableThinking
         // DashScope Qwen3.x officially supports named object tool_choice ONLY when enable_thinking=false;
         // forcing mobile_action eliminates text-only steps=0 turns (e.g. T3/T5/T6 on qwen3.8-flash).
         val useNamedToolChoice = thinkingDisabled && "$cacheKey|named_tool_choice" !in strippedParamModels
@@ -693,9 +715,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         }
 
         if (useVendorExt) {
-            if (forceActionRecovery || (prefs.fastNoThinking && !allowThink)) {
-                payload.put("enable_thinking", false)
-            }
+            payload.put("enable_thinking", !thinkingDisabled)
             payload.put("vl_high_resolution_images", highRes)
             payload.put("parallel_tool_calls", false)
         }
@@ -721,6 +741,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         profile: PerceptionProfile = PerceptionProfile.FAST,
         forceActionRecovery: Boolean = false,
         sessionCacheKey: String = "",
+        executionTier: app.opensky.core.ExecutionTier = app.opensky.core.ExecutionTier.TIER_2_VISION,
+        lockedEnableThinking: Boolean? = null,
         onStreamText: ((String) -> Unit)?,
         onStepPreview: ((ActionStep) -> Unit)? = null,
         previouslyDispatchedSteps: List<ActionStep> = emptyList()
@@ -738,7 +760,9 @@ class VisionAiClient(private val prefs: PrefsStore) {
             adaptiveThink = adaptiveThink,
             profile = profile,
             forceActionRecovery = forceActionRecovery,
-            sessionCacheKey = sessionCacheKey
+            sessionCacheKey = sessionCacheKey,
+            executionTier = executionTier,
+            lockedEnableThinking = lockedEnableThinking
         )
 
         val reqBuilder = Request.Builder()
@@ -957,6 +981,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         adaptiveThink: Boolean = false,
         profile: PerceptionProfile = PerceptionProfile.FAST,
         forceActionRecovery: Boolean = false,
+        executionTier: app.opensky.core.ExecutionTier = app.opensky.core.ExecutionTier.TIER_2_VISION,
+        lockedEnableThinking: Boolean? = null,
         onStreamText: ((String) -> Unit)? = null,
         onStepPreview: ((ActionStep) -> Unit)? = null,
         previouslyDispatchedSteps: List<ActionStep> = emptyList()
@@ -988,18 +1014,19 @@ class VisionAiClient(private val prefs: PrefsStore) {
         }
         contents.put(JSONObject().put("role", "user").put("parts", parts))
 
-        val thinkBudget = if (forceActionRecovery) 0 else if (adaptiveThink) maxOf(512, profile.geminiThinkingBudget) else profile.geminiThinkingBudget
+        val sessionLockedBudget = if (lockedEnableThinking == true) 1024 else 0
+        val effectiveThinkBudget = ProviderCacheAdapter.resolveGeminiThinkingBudget(
+            tier = executionTier,
+            sessionLockedBudget = sessionLockedBudget
+        )
         val geminiMaxTokens = when {
-            adaptiveThink || profile.tier == PerceptionTier.RECOVERY -> 2048 + thinkBudget
+            adaptiveThink || profile.tier == PerceptionTier.RECOVERY || executionTier == app.opensky.core.ExecutionTier.TIER_3_RECOVERY -> 2048 + effectiveThinkBudget
             profile == PerceptionProfile.DETAILED -> 1280
             else -> 1024
         }
         val genCfg = JSONObject()
             .put("temperature", if (forceActionRecovery) 0.25 else 0.1)
             .put("maxOutputTokens", geminiMaxTokens)
-        if (forceActionRecovery || prefs.fastNoThinking) {
-            genCfg.put("thinkingConfig", JSONObject().put("thinkingBudget", thinkBudget))
-        }
 
         val payload = JSONObject()
             .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
@@ -1015,6 +1042,11 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 )
             )
             .put("generationConfig", genCfg)
+        ProviderCacheAdapter.applyGeminiThinkingConfig(
+            requestBody = payload,
+            tier = executionTier,
+            sessionLockedBudget = sessionLockedBudget
+        )
 
         val req = Request.Builder()
             .url(endpoint)
@@ -1067,11 +1099,12 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     val root = runCatching { JSONObject(jsonStr) }.getOrNull() ?: continue
                     val usageObj = root.optJSONObject("usageMetadata")
                     if (usageObj != null) {
+                        val stats = ProviderCacheAdapter.extractCachedTokens(usageObj)
                         val prev = latestUsage
                         latestUsage = app.opensky.core.ProviderTokenUsage(
-                            promptTokens = maxOf(prev?.promptTokens ?: 0, usageObj.optInt("promptTokenCount", 0)),
+                            promptTokens = maxOf(prev?.promptTokens ?: 0, stats.promptTokens),
                             completionTokens = maxOf(prev?.completionTokens ?: 0, usageObj.optInt("candidatesTokenCount", 0)),
-                            cachedPromptTokens = maxOf(prev?.cachedPromptTokens ?: 0, usageObj.optInt("cachedContentTokenCount", 0)),
+                            cachedPromptTokens = maxOf(prev?.cachedPromptTokens ?: 0, stats.cachedTokens),
                             source = "gemini_metadata"
                         )
                     }
@@ -1235,10 +1268,11 @@ class VisionAiClient(private val prefs: PrefsStore) {
         val finalSteps = if (truncated) emptyList() else steps
         val usageMeta = root.optJSONObject("usageMetadata")
         val usage = if (usageMeta != null) {
+            val stats = ProviderCacheAdapter.extractCachedTokens(usageMeta)
             app.opensky.core.ProviderTokenUsage(
-                promptTokens = usageMeta.optInt("promptTokenCount", 0),
+                promptTokens = stats.promptTokens,
                 completionTokens = usageMeta.optInt("candidatesTokenCount", 0),
-                cachedPromptTokens = usageMeta.optInt("cachedContentTokenCount", 0),
+                cachedPromptTokens = stats.cachedTokens,
                 source = "gemini_usage_metadata"
             )
         } else null
@@ -1539,6 +1573,27 @@ class VisionAiClient(private val prefs: PrefsStore) {
          */
         @Volatile
         var ssePostFinishDrainMs: Long = SSE_POST_FINISH_DRAIN_MS
+
+        /**
+         * Builds an immutable prompt-cache routing key scoped to a session and model.
+         * Never hashes mutable/per-goal text. Recovery turns get an isolated `:recovery` bucket.
+         */
+        fun buildStableSessionCacheKey(
+            sessionId: String?,
+            model: String,
+            tier: app.opensky.core.ExecutionTier = app.opensky.core.ExecutionTier.TIER_2_VISION
+        ): String {
+            val safeSession = sessionId?.trim()?.takeIf { it.isNotEmpty() } ?: "default"
+            val safeModel = model.trim().ifEmpty { "default" }
+                .lowercase()
+                .replace(Regex("[^a-z0-9._-]"), "_")
+            val base = "sora_${safeSession}_${safeModel}"
+            return if (tier == app.opensky.core.ExecutionTier.TIER_3_RECOVERY) {
+                "${base}:recovery"
+            } else {
+                base
+            }
+        }
 
         internal fun isBalancedClosedJsonObject(raw: String): Boolean {
             val s = raw.trim()

@@ -38,7 +38,8 @@ data class TurnObservation(
     val captureMs: Long = 0L,
     val captureRawMs: Long = captureMs,
     val skippedVisionByPolicy: Boolean = false,
-    val visionSkipDecision: VisionSkipDecision? = null
+    val visionSkipDecision: VisionSkipDecision? = null,
+    val thumbnailBase64: String? = null
 )
 
 /**
@@ -51,7 +52,8 @@ data class TurnObservation(
  */
 class TurnObservationManager(
     private val prefs: PrefsStore,
-    private val callbacks: OverlayCallbacks
+    private val callbacks: OverlayCallbacks,
+    private val imageEncodingFormat: ImageEncodingFormat = ImageEncodingFormat.JPEG
 ) {
     val visualMemory = VisualMemoryBuffer(maxFrames = 8)
     val preCaptureBuffer = PreCaptureFrameBuffer()
@@ -88,27 +90,118 @@ class TurnObservationManager(
         internal const val BLANK_RETRY_QUIET_MS = 130L
         internal const val BLANK_RETRY_MAX_WAIT_MS = 420L
 
-        // v5.7.0 FAST-mode image size budget (keep DETAILED crisp for dense UI)
+        // v7.0.0 Qwen3-VL 32x32 pixel-aligned resolution tiers (all max edges divisible by 32)
         internal const val FAST_JPEG_QUALITY = 55
-        internal const val FAST_MAX_EDGE_PX = 720
-        internal const val FAST_MAX_EDGE_NO_SOM_PX = 640
+        internal const val FAST_MAX_EDGE_PX = 704          // 22 * 32
+        internal const val FAST_MAX_EDGE_NO_SOM_PX = 640   // 20 * 32
         internal const val DETAILED_JPEG_QUALITY = 74
-        internal const val DETAILED_MAX_EDGE_PX = 880
-        internal const val DETAILED_MAX_EDGE_NO_SOM_PX = 760
+        internal const val DETAILED_MAX_EDGE_PX = 896      // 28 * 32
+        internal const val DETAILED_MAX_EDGE_NO_SOM_PX = 768 // 24 * 32
+        internal const val RECOVERY_MAX_EDGE_PX = 1024     // 32 * 32
+        internal const val RECOVERY_MAX_EDGE_NO_SOM_PX = 896 // 28 * 32
+        internal const val THUMBNAIL_MAX_EDGE_PX = 256     // 8 * 32
+        internal const val THUMBNAIL_JPEG_QUALITY = 45
+
+        enum class ImageEncodingFormat { JPEG, WEBP_LOSSY }
+
+        data class AlignedDimensions(val width: Int, val height: Int)
+
+        /**
+         * Rounds [px] to the nearest positive multiple of 32, clamped to at least [minPx]
+         * (rounded up to a multiple of 32 if needed). Guaranteed `result % 32 == 0`.
+         */
+        fun alignTo32(px: Int, minPx: Int = 64): Int {
+            val minAligned = ((minPx.coerceAtLeast(32) + 31) / 32) * 32
+            val rounded = ((px.coerceAtLeast(0) + 16) / 32) * 32
+            return rounded.coerceAtLeast(minAligned)
+        }
+
+        /**
+         * Scales [srcWidth]×[srcHeight] preserving aspect ratio so `max(w, h) <= maxEdgeAligned`
+         * and both dimensions are multiples of 32 (minimum 64×64).
+         */
+        fun computeAlignedDimensions(
+            srcWidth: Int,
+            srcHeight: Int,
+            maxEdgeAligned: Int
+        ): AlignedDimensions {
+            if (srcWidth <= 0 || srcHeight <= 0) return AlignedDimensions(64, 64)
+            val maxEdge = alignTo32(maxEdgeAligned, minPx = 64)
+            val longest = maxOf(srcWidth, srcHeight)
+            val scale = if (longest > maxEdge) maxEdge.toDouble() / longest.toDouble() else 1.0
+            val scaledW = kotlin.math.round(srcWidth * scale).toInt()
+            val scaledH = kotlin.math.round(srcHeight * scale).toInt()
+            return AlignedDimensions(
+                width = alignTo32(scaledW, minPx = 64).coerceAtMost(maxEdge),
+                height = alignTo32(scaledH, minPx = 64).coerceAtMost(maxEdge)
+            )
+        }
+
+        /**
+         * Generates a real low-resolution 32×32-aligned base64 thumbnail (~6–12 KB) from an
+         * encoded screenshot. Wrapped in [runCatching] so pure-JVM tests or malformed inputs
+         * safely return null without throwing.
+         */
+        fun generateThumbnailBase64(
+            sourceBase64: String?,
+            maxEdge: Int = THUMBNAIL_MAX_EDGE_PX,
+            jpegQuality: Int = THUMBNAIL_JPEG_QUALITY,
+            format: ImageEncodingFormat = ImageEncodingFormat.JPEG
+        ): String? {
+            if (sourceBase64.isNullOrBlank()) return null
+            return runCatching {
+                val bytes = android.util.Base64.decode(sourceBase64, android.util.Base64.DEFAULT)
+                if (bytes.isEmpty()) return@runCatching null
+                val src = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    ?: return@runCatching null
+                var scaled: android.graphics.Bitmap? = null
+                try {
+                    val target = computeAlignedDimensions(src.width, src.height, maxEdge)
+                    scaled = if (src.width == target.width && src.height == target.height) {
+                        src
+                    } else {
+                        android.graphics.Bitmap.createScaledBitmap(src, target.width, target.height, true)
+                    }
+                    val out = java.io.ByteArrayOutputStream()
+                    val compressFormat = when (format) {
+                        ImageEncodingFormat.JPEG -> android.graphics.Bitmap.CompressFormat.JPEG
+                        ImageEncodingFormat.WEBP_LOSSY -> {
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                                android.graphics.Bitmap.CompressFormat.WEBP_LOSSY
+                            } else {
+                                @Suppress("DEPRECATION")
+                                android.graphics.Bitmap.CompressFormat.WEBP
+                            }
+                        }
+                    }
+                    scaled.compress(compressFormat, jpegQuality.coerceIn(1, 100), out)
+                    android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+                        .ifEmpty { null }
+                } finally {
+                    if (scaled != null && scaled !== src) {
+                        scaled.recycle()
+                    }
+                    src.recycle()
+                }
+            }.getOrNull()
+        }
 
         internal fun tuneProfileForCapture(profile: PerceptionProfile): PerceptionProfile =
             when (profile.tier) {
                 PerceptionTier.FAST -> profile.copy(
-                    maxEdgePx = FAST_MAX_EDGE_PX,
-                    maxEdgeNoSomPx = FAST_MAX_EDGE_NO_SOM_PX,
+                    maxEdgePx = alignTo32(FAST_MAX_EDGE_PX),
+                    maxEdgeNoSomPx = alignTo32(FAST_MAX_EDGE_NO_SOM_PX),
                     jpegQuality = FAST_JPEG_QUALITY
                 )
                 PerceptionTier.DETAILED -> profile.copy(
-                    maxEdgePx = DETAILED_MAX_EDGE_PX,
-                    maxEdgeNoSomPx = DETAILED_MAX_EDGE_NO_SOM_PX,
+                    maxEdgePx = alignTo32(DETAILED_MAX_EDGE_PX),
+                    maxEdgeNoSomPx = alignTo32(DETAILED_MAX_EDGE_NO_SOM_PX),
                     jpegQuality = DETAILED_JPEG_QUALITY
                 )
-                PerceptionTier.RECOVERY -> profile
+                PerceptionTier.RECOVERY -> profile.copy(
+                    maxEdgePx = alignTo32(RECOVERY_MAX_EDGE_PX),
+                    maxEdgeNoSomPx = alignTo32(RECOVERY_MAX_EDGE_NO_SOM_PX)
+                )
             }
 
         /**
@@ -653,6 +746,17 @@ class TurnObservationManager(
             captureMs = ((System.nanoTime() - captureStartNs) / 1_000_000L).coerceAtLeast(0L)
         }
 
+        val thumbnailB64 = if (!shotB64.isNullOrBlank()) {
+            generateThumbnailBase64(
+                sourceBase64 = shotB64,
+                maxEdge = THUMBNAIL_MAX_EDGE_PX,
+                jpegQuality = THUMBNAIL_JPEG_QUALITY,
+                format = imageEncodingFormat
+            )
+        } else {
+            null
+        }
+
         visualMemory.record(
             VisualFrameRecord(
                 turn = turnIndex,
@@ -662,7 +766,7 @@ class TurnObservationManager(
                 uiFingerprint = fp,
                 actionSummary = "turn#$turnIndex (${controls.size} controls)",
                 visualCue = visibleText.take(240),
-                thumbnailBase64 = null
+                thumbnailBase64 = thumbnailB64
             )
         )
 
@@ -680,7 +784,8 @@ class TurnObservationManager(
             captureMs = captureMs,
             captureRawMs = if (needScreenshot) captureMs else 0L,
             skippedVisionByPolicy = false,
-            visionSkipDecision = visionSkipDecision
+            visionSkipDecision = visionSkipDecision,
+            thumbnailBase64 = thumbnailB64
         )
     }
 }

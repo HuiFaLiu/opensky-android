@@ -258,9 +258,10 @@ class EndToEndAgentTest {
             screenshotBase64 = "AAAA",
             conversationHistory = emptyList(),
             stream = true,
-            adaptiveThink = true
+            adaptiveThink = true,
+            executionTier = app.opensky.core.ExecutionTier.TIER_3_RECOVERY
         )
-        assertFalse(stuck.has("enable_thinking"))
+        assertEquals(true, stuck.optBoolean("enable_thinking", true))
         assertEquals(true, stuck.getBoolean("vl_high_resolution_images"))
         val stuckImg = stuck.getJSONArray("messages").getJSONObject(1).getJSONArray("content").getJSONObject(1)
         assertEquals("high", stuckImg.getJSONObject("image_url").getString("detail"))

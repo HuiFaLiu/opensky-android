@@ -57,9 +57,11 @@ class ObservationLatencyV570Test {
         assertEquals(TurnObservationManager.DETAILED_JPEG_QUALITY, detailed.jpegQuality)
         assertEquals(TurnObservationManager.DETAILED_MAX_EDGE_PX, detailed.maxEdgePx)
         assertEquals(TurnObservationManager.DETAILED_MAX_EDGE_NO_SOM_PX, detailed.maxEdgeNoSomPx)
-        assertEquals(PerceptionProfile.DETAILED, detailed)
+        assertEquals(0, detailed.maxEdgePx % 32)
+        assertEquals(0, detailed.maxEdgeNoSomPx % 32)
 
         val recovery = TurnObservationManager.tuneProfileForCapture(PerceptionProfile.RECOVERY)
-        assertEquals(PerceptionProfile.RECOVERY, recovery)
+        assertEquals(0, recovery.maxEdgePx % 32)
+        assertEquals(0, recovery.maxEdgeNoSomPx % 32)
     }
 }

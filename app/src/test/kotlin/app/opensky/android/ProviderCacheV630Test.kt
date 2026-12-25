@@ -5,6 +5,7 @@ import app.opensky.android.net.ProviderCacheAdapter
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,7 +57,9 @@ class ProviderCacheV630Test {
             cacheKey = "sora-session-dashscope-1"
         )
         assertEquals(CacheProviderKind.DASHSCOPE, dashScopeKind)
-        assertEquals("sora-session-dashscope-1", dashScopeBody.optString("prompt_cache_key"))
+        assertFalse(dashScopeBody.has("prompt_cache_key"))
+        val dsSysContent = dashScopeBody.getJSONArray("messages").getJSONObject(0).getJSONArray("content")
+        assertEquals("ephemeral", dsSysContent.getJSONObject(0).getJSONObject("cache_control").getString("type"))
     }
 
     @Test

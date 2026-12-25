@@ -46,8 +46,8 @@ class PrefixCacheSession(
     private val minCacheablePrefixTokens: Int = 1_024
 ) {
     companion object {
-        /** Calibrated for the v6.3.0 slimmed static core prompt (~2,200 chars -> ~720 tokens). */
-        const val DEFAULT_SYSTEM_PROMPT_TOKENS = 720
+        /** Calibrated for the v7.0.0 static core prompt (~1,050–1,250 tokens), crossing the 1,024-token cache floor. */
+        const val DEFAULT_SYSTEM_PROMPT_TOKENS = 1_120
 
         /** Evict historical image tags in one atomic batch every N turns to preserve KV-cache prefix stability. */
         const val BATCH_EVICTION_STRIDE = 16
@@ -218,6 +218,19 @@ class PrefixCacheSession(
             turnTokens = estTokens,
             hadImage = false
         )
+    }
+
+    /**
+     * Discards any pending ephemeral user probe without appending to [entries], so transient
+     * `noop` / `WAIT` probes never pollute the committed append-only KV prefix.
+     *
+     * @return true if a pending ephemeral probe was present and discarded, false otherwise.
+     */
+    @Synchronized
+    fun discardPendingEphemeral(): Boolean {
+        val hadPending = pendingEphemeralUser != null
+        pendingEphemeralUser = null
+        return hadPending
     }
 
     /**
