@@ -35,6 +35,7 @@ import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -85,6 +86,13 @@ data class ConnectionTestResult(
 
 class VisionAiClient(private val prefs: PrefsStore) {
     private val strippedParamModels = ConcurrentHashMap.newKeySet<String>()
+    private val nextAttemptId = AtomicLong(0L)
+
+    private data class AttemptCall(
+        val call: Call,
+        val response: Response,
+        val attemptId: Long
+    )
 
     private val http = AdaptiveHttpTransport.createOkHttpClient(
         connectTimeoutSec = 10L,
@@ -113,10 +121,11 @@ class VisionAiClient(private val prefs: PrefsStore) {
     private suspend fun executeCallWithTransientRetry(
         req: Request,
         onWaitStatus: ((String) -> Unit)? = null
-    ): Pair<Call, Response> {
+    ): AttemptCall {
         var lastErr: Throwable? = null
         for (attempt in 0..2) {
             coroutineContext.ensureActive()
+            val attemptId = nextAttemptId.incrementAndGet()
             try {
                 val call = http.newCall(req)
                 val resp = call.awaitResponse()
@@ -137,7 +146,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     }
                     continue
                 }
-                return call to resp
+                return AttemptCall(call, resp, attemptId)
             } catch (e: IOException) {
                 coroutineContext.ensureActive()
                 lastErr = e
@@ -155,7 +164,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
     private suspend fun executeWithTransientRetry(
         req: Request,
         onWaitStatus: ((String) -> Unit)? = null
-    ): Response = executeCallWithTransientRetry(req, onWaitStatus).second
+    ): Response = executeCallWithTransientRetry(req, onWaitStatus).response
 
     private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
         cont.invokeOnCancellation { cancel() }
@@ -442,7 +451,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         forceActionRecovery: Boolean = false,
         textOnlyMode: Boolean = false,
         onStreamText: ((String) -> Unit)? = null,
-        onStepPreview: ((ActionStep) -> Unit)? = null
+        onStepPreview: ((ActionStep) -> Unit)? = null,
+        previouslyDispatchedSteps: List<ActionStep> = emptyList()
     ): AiPlanResult = withContext(Dispatchers.IO) {
         val key = prefs.apiKey.trim()
         val baseUrl = prefs.apiBaseUrl.trim().trimEnd('/')
@@ -520,7 +530,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 profile = profile,
                 forceActionRecovery = forceActionRecovery,
                 onStreamText = onStreamText,
-                onStepPreview = onStepPreview
+                onStepPreview = onStepPreview,
+                previouslyDispatchedSteps = previouslyDispatchedSteps
             )
         } else {
             callOpenAiCompatibleStreaming(
@@ -535,7 +546,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 forceActionRecovery = forceActionRecovery,
                 sessionCacheKey = "sora_${userGoal.hashCode()}",
                 onStreamText = onStreamText,
-                onStepPreview = onStepPreview
+                onStepPreview = onStepPreview,
+                previouslyDispatchedSteps = previouslyDispatchedSteps
             )
         }
     }
@@ -710,7 +722,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         forceActionRecovery: Boolean = false,
         sessionCacheKey: String = "",
         onStreamText: ((String) -> Unit)?,
-        onStepPreview: ((ActionStep) -> Unit)? = null
+        onStepPreview: ((ActionStep) -> Unit)? = null,
+        previouslyDispatchedSteps: List<ActionStep> = emptyList()
     ): AiPlanResult {
         val endpoint = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
         val model = prefs.modelName.ifBlank { "qwen3.8-flash" }
@@ -737,7 +750,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
 
         val t0 = System.currentTimeMillis()
         val reqStartNs = System.nanoTime()
-        val (call, resp) = executeCallWithTransientRetry(reqBuilder.build())
+        val (call, resp, attemptId) = executeCallWithTransientRetry(reqBuilder.build())
         resp.use { r ->
             if (!r.isSuccessful) {
                 val err = r.body?.string().orEmpty()
@@ -787,7 +800,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                         .apply { if (key.isNotEmpty()) header("Authorization", "Bearer $key") }
                         .post(stripped.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()
-                    val (call2, resp2) = executeCallWithTransientRetry(retryReq)
+                    val (call2, resp2, attemptId2) = executeCallWithTransientRetry(retryReq)
                     resp2.use { r2 ->
                         if (!r2.isSuccessful) error("AI HTTP ${r2.code}: ${r2.body?.string()?.take(240)}")
                         val ct2 = r2.header("Content-Type").orEmpty().lowercase()
@@ -807,7 +820,9 @@ class VisionAiClient(private val prefs: PrefsStore) {
                             onStreamText = onStreamText,
                             onStepPreview = onStepPreview,
                             reqStartNs = reqStartNs,
-                            earlyReturnOnCompleteStep = profile.tier == PerceptionTier.FAST
+                            earlyReturnOnCompleteStep = profile.tier == PerceptionTier.FAST,
+                            attemptId = attemptId2,
+                            previouslyDispatchedSteps = previouslyDispatchedSteps
                         )
                         app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, res2.tokenUsage)
                         return res2
@@ -833,7 +848,9 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     onStreamText = onStreamText,
                     onStepPreview = onStepPreview,
                     reqStartNs = reqStartNs,
-                    earlyReturnOnCompleteStep = profile.tier == PerceptionTier.FAST
+                    earlyReturnOnCompleteStep = profile.tier == PerceptionTier.FAST,
+                    attemptId = attemptId,
+                    previouslyDispatchedSteps = previouslyDispatchedSteps
                 )
             }
             app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, res.tokenUsage)
@@ -847,11 +864,21 @@ class VisionAiClient(private val prefs: PrefsStore) {
         onStreamText: ((String) -> Unit)?,
         onStepPreview: ((ActionStep) -> Unit)? = null,
         reqStartNs: Long = System.nanoTime(),
-        earlyReturnOnCompleteStep: Boolean = false
+        earlyReturnOnCompleteStep: Boolean = false,
+        attemptId: Long = nextAttemptId.incrementAndGet(),
+        previouslyDispatchedSteps: List<ActionStep> = emptyList(),
+        drainTimeoutMs: Long = ssePostFinishDrainMs
     ): AiPlanResult {
         val bodyStream = resp.body?.byteStream() ?: error("Empty SSE stream")
         val reader = BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8))
-        val assembler = SseStreamAssembler(onStreamText, onStepPreview)
+        val assembler = SseStreamAssembler(
+            onStreamText = onStreamText,
+            onStepPreview = onStepPreview,
+            attemptId = attemptId,
+            previouslyDispatchedSteps = previouslyDispatchedSteps,
+            onDivergenceAbort = { runCatching { call.cancel() } }
+        )
+        val effectiveDrainMs = drainTimeoutMs.coerceAtLeast(0L)
         var firstChunkNs = 0L
         val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
             if (cause != null) runCatching { call.cancel() }
@@ -863,14 +890,21 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 if (firstChunkNs == 0L && line!!.isNotBlank()) {
                     firstChunkNs = System.nanoTime()
                 }
-                if (assembler.feedLine(line!!)) {
-                    if (earlyReturnOnCompleteStep && assembler.hasCompleteToolCallOrStep()) {
-                        runCatching { call.cancel() }
+                val shouldStop = assembler.feedLine(line!!)
+                if (assembler.hasDiverged()) {
+                    runCatching { call.cancel() }
+                    break
+                }
+                if (shouldStop) {
+                    if (effectiveDrainMs <= 0L) {
+                        if (earlyReturnOnCompleteStep && assembler.hasCompleteToolCallOrStep()) {
+                            runCatching { call.cancel() }
+                        }
                         break
                     }
-                    // Drain trailing DashScope/OpenAI usage chunk & [DONE] without relying on bodyStream.available()
-                    // (which returns 0 for in-flight HTTP/2 / chunked frames). Bounded to SSE_POST_FINISH_DRAIN_MS total.
-                    val drainDeadlineNs = System.nanoTime() + SSE_POST_FINISH_DRAIN_MS * 1_000_000L
+                    // Drain trailing DashScope/OpenAI usage chunk (incl. cached_tokens) & [DONE]
+                    // without relying on bodyStream.available(). Bounded to effectiveDrainMs total.
+                    val drainDeadlineNs = System.nanoTime() + effectiveDrainMs * 1_000_000L
                     while (!assembler.hasTerminalDoneOrUsage()) {
                         val remainingMs = (drainDeadlineNs - System.nanoTime()) / 1_000_000L
                         if (remainingMs <= 0L) {
@@ -887,6 +921,10 @@ class VisionAiClient(private val prefs: PrefsStore) {
                             break
                         } ?: break
                         assembler.feedLine(tailLine)
+                        if (assembler.hasDiverged()) {
+                            runCatching { call.cancel() }
+                            break
+                        }
                         if (tailLine.trim() == "data: [DONE]") break
                     }
                     break
@@ -920,7 +958,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         profile: PerceptionProfile = PerceptionProfile.FAST,
         forceActionRecovery: Boolean = false,
         onStreamText: ((String) -> Unit)? = null,
-        onStepPreview: ((ActionStep) -> Unit)? = null
+        onStepPreview: ((ActionStep) -> Unit)? = null,
+        previouslyDispatchedSteps: List<ActionStep> = emptyList()
     ): AiPlanResult {
         val model = prefs.modelName.ifBlank { "gemini-2.5-flash" }.removePrefix("models/")
         val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse"
@@ -986,7 +1025,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
 
         val t0 = System.currentTimeMillis()
         val reqStartNs = System.nanoTime()
-        val (call, rawResp) = executeCallWithTransientRetry(req)
+        val (call, rawResp, attemptId) = executeCallWithTransientRetry(req)
         var cancelHandle: kotlinx.coroutines.DisposableHandle? = null
         try {
         rawResp.use { resp ->
@@ -1009,8 +1048,10 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 var sawFinishReason = false
                 var firstChunkNs = 0L
                 val streamGuard = app.opensky.core.StreamGuard(
-                    attemptId = 1L,
-                    onOrderedStep = { _, step -> onStepPreview?.invoke(step) }
+                    attemptId = attemptId,
+                    previouslyDispatchedSteps = previouslyDispatchedSteps,
+                    onOrderedStep = { _, step -> onStepPreview?.invoke(step) },
+                    onDivergenceAbort = { runCatching { call.cancel() } }
                 )
                 var latestUsage: app.opensky.core.ProviderTokenUsage? = null
                 var line: String?
@@ -1063,10 +1104,14 @@ class VisionAiClient(private val prefs: PrefsStore) {
                         stepsAcc.addAll(parsedSteps)
                         if (onStepPreview != null && !truncated) {
                             parsedSteps.forEachIndexed { offset, step ->
-                                streamGuard.onChunk(baseOffset + offset, step, 1L)
+                                if (!streamGuard.onChunk(baseOffset + offset, step, attemptId)) {
+                                    return@forEachIndexed
+                                }
                             }
                         }
+                        if (streamGuard.diverged) break
                     }
+                    if (streamGuard.diverged) break
                 }
                 if (!sawFinishReason && stepsAcc.isEmpty() && textAcc.isNotEmpty()) {
                     truncated = true
@@ -1076,7 +1121,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 val ttftMs = if (firstChunkNs > 0L) ((firstChunkNs - reqStartNs) / 1_000_000L).coerceAtLeast(0L)
                     else ((doneNs - reqStartNs) / 1_000_000L).coerceAtLeast(0L)
                 val decodeMs = if (firstChunkNs > 0L) ((doneNs - firstChunkNs) / 1_000_000L).coerceAtLeast(0L) else 0L
-                val finalSteps = if (truncated) emptyList() else stepsAcc
+                val finalSteps = if (truncated || streamGuard.diverged) emptyList() else stepsAcc
                 val result = finalizePlan(textAcc.toString().trim(), finalSteps, noteOut, planStatusOut, truncatedToolJson = truncated)
                     .copy(
                         tokenUsage = latestUsage,
@@ -1221,7 +1266,9 @@ class VisionAiClient(private val prefs: PrefsStore) {
     class SseStreamAssembler(
         private val onStreamText: ((String) -> Unit)? = null,
         private val onStepPreview: ((ActionStep) -> Unit)? = null,
-        private val attemptId: Long = 1L
+        private val attemptId: Long = 1L,
+        previouslyDispatchedSteps: List<ActionStep> = emptyList(),
+        private val onDivergenceAbort: ((String) -> Unit)? = null
     ) {
         private val textBuf = StringBuilder()
         private val pendingDataLines = mutableListOf<String>()
@@ -1239,22 +1286,26 @@ class VisionAiClient(private val prefs: PrefsStore) {
         private var sawTerminalSignal = false
         private var sawDoneMarker = false
         fun hasTerminalDoneOrUsage(): Boolean = sawDoneMarker || capturedUsage != null
+        fun hasDiverged(): Boolean = streamGuard.diverged
+        fun divergenceReason(): String = streamGuard.divergenceReason
         fun hasCompleteToolCallOrStep(): Boolean {
-            if (finishedByLength) return false
-            if (previewOffset > 0) return true
-            for ((_, sb) in toolArgBuffers) {
-                val rawArgs = sb.toString().trim()
-                if (rawArgs.isEmpty()) continue
-                if (runCatching { JSONObject(rawArgs) }.isSuccess) return true
+            if (finishedByLength || streamGuard.diverged) return false
+            val nonEmptyToolArgs = toolArgBuffers.values.map { it.toString().trim() }.filter { it.isNotEmpty() }
+            if (nonEmptyToolArgs.isNotEmpty()) {
+                return nonEmptyToolArgs.all { rawArgs ->
+                    isBalancedClosedJsonObject(rawArgs) && runCatching { JSONObject(rawArgs) }.isSuccess
+                }
             }
-            return false
+            return dslModeActive && !dslParser.malformed && sawTerminalSignal && previewOffset > 0
         }
         private var malformedSseFrame = false
         private var previewOffset = 0
         private var capturedUsage: app.opensky.core.ProviderTokenUsage? = null
         private val streamGuard = app.opensky.core.StreamGuard(
             attemptId = attemptId,
-            onOrderedStep = { _, step -> onStepPreview?.invoke(step) }
+            previouslyDispatchedSteps = previouslyDispatchedSteps,
+            onOrderedStep = { _, step -> onStepPreview?.invoke(step) },
+            onDivergenceAbort = { reason -> onDivergenceAbort?.invoke(reason) }
         )
 
         /**
@@ -1467,7 +1518,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
             val hadTruncatedToolJson = finishedByLength ||
                 jsonParseFailed ||
                 (!sawTerminalSignal && steps.isEmpty() && (toolArgBuffers.isNotEmpty() || textBuf.isNotEmpty() || malformedSseFrame))
-            val finalSteps = if (hadTruncatedToolJson) emptyList() else steps
+            val finalSteps = if (hadTruncatedToolJson || streamGuard.diverged) emptyList() else steps
             streamGuard.finish()
             return finalizePlan(
                 content = content,
@@ -1481,6 +1532,48 @@ class VisionAiClient(private val prefs: PrefsStore) {
 
     companion object {
         internal const val SSE_POST_FINISH_DRAIN_MS = 60L
+
+        /**
+         * Configurable SSE post-finish drain window (e.g. `0L`, `60L`, `180L`) used to capture
+         * trailing `usage` chunks (including `cached_tokens`) and `[DONE]` after `finish_reason`.
+         */
+        @Volatile
+        var ssePostFinishDrainMs: Long = SSE_POST_FINISH_DRAIN_MS
+
+        internal fun isBalancedClosedJsonObject(raw: String): Boolean {
+            val s = raw.trim()
+            if (s.length < 2 || !s.startsWith('{') || !s.endsWith('}')) return false
+            var braceDepth = 0
+            var bracketDepth = 0
+            var inString = false
+            var escaped = false
+            for (i in s.indices) {
+                val ch = s[i]
+                if (inString) {
+                    when {
+                        escaped -> escaped = false
+                        ch == '\\' -> escaped = true
+                        ch == '"' -> inString = false
+                    }
+                } else {
+                    when (ch) {
+                        '"' -> inString = true
+                        '{' -> braceDepth++
+                        '}' -> {
+                            braceDepth--
+                            if (braceDepth < 0) return false
+                            if (braceDepth == 0 && bracketDepth == 0 && i != s.lastIndex) return false
+                        }
+                        '[' -> bracketDepth++
+                        ']' -> {
+                            bracketDepth--
+                            if (bracketDepth < 0) return false
+                        }
+                    }
+                }
+            }
+            return !inString && !escaped && braceDepth == 0 && bracketDepth == 0
+        }
 
         fun shouldAttachScreenshot(textOnlyMode: Boolean, screenshotBase64: String?): Boolean =
             !textOnlyMode && !screenshotBase64.isNullOrBlank()

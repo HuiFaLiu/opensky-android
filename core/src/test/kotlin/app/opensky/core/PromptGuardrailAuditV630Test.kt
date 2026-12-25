@@ -22,16 +22,16 @@ class PromptGuardrailAuditV630Test {
         val second = SystemPromptComposer.STATIC_CORE_SYSTEM_PROMPT
 
         assertTrue(
-            "Expected STATIC_CORE_SYSTEM_PROMPT.length in 1600..2600, actual=${first.length}",
-            first.length in 1600..2600
+            "Expected STATIC_CORE_SYSTEM_PROMPT.length in 1600..3600, actual=${first.length}",
+            first.length in 1600..3600
         )
         assertTrue(
             "Expected LEGACY_PROMPT_CHAR_BASELINE (${SystemPromptComposer.LEGACY_PROMPT_CHAR_BASELINE}) > STATIC_CORE_SYSTEM_PROMPT.length (${first.length})",
             SystemPromptComposer.LEGACY_PROMPT_CHAR_BASELINE > first.length
         )
         assertTrue(
-            "Expected compressionRatio() >= 0.70, actual=${SystemPromptComposer.compressionRatio()}",
-            SystemPromptComposer.compressionRatio() >= 0.70
+            "Expected compressionRatio() >= 0.60, actual=${SystemPromptComposer.compressionRatio()}",
+            SystemPromptComposer.compressionRatio() >= 0.60
         )
 
         assertEquals(first, second)

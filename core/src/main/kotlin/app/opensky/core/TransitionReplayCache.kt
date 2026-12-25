@@ -46,10 +46,44 @@ object GoalTemplateNormalizer {
         option = RegexOption.IGNORE_CASE
     )
 
+    private val compoundMarkers = listOf(
+        "并",
+        "并且",
+        "然后",
+        "再",
+        "接着",
+        "顺便",
+        "以及",
+        "之后",
+        "按价格",
+        "按销量",
+        "排序",
+        "筛选",
+        "点赞",
+        "收藏",
+        "评论",
+        "转发",
+        "发送",
+        "购买",
+        "下单",
+        "支付",
+        "截图",
+        "and then",
+        "then ",
+        "sort by",
+        "filter by"
+    )
+
     data class NormalizedGoal(
         val template: String,
         val parameter: String?
     )
+
+    fun isCompoundGoal(text: String): Boolean {
+        if (text.isBlank()) return false
+        val lower = text.lowercase()
+        return compoundMarkers.any { marker -> lower.contains(marker) }
+    }
 
     fun normalize(goal: String): NormalizedGoal {
         val trimmed = goal.trim().replace(whitespaceRegex, " ")
@@ -57,11 +91,18 @@ object GoalTemplateNormalizer {
             return NormalizedGoal(template = "", parameter = null)
         }
 
+        if (isCompoundGoal(trimmed)) {
+            return NormalizedGoal(template = trimmed, parameter = null)
+        }
+
         val match = searchPattern.matchEntire(trimmed) ?: navigationPattern.matchEntire(trimmed)
         if (match != null) {
             val prefix = match.groupValues[1]
             val param = match.groupValues[2]
             val suffix = match.groupValues[3]
+            if (isCompoundGoal(param) || isCompoundGoal(suffix)) {
+                return NormalizedGoal(template = trimmed, parameter = null)
+            }
             return NormalizedGoal(
                 template = "${prefix}${PARAM_TOKEN}${suffix}",
                 parameter = param
@@ -78,6 +119,7 @@ class TransitionReplayCache(
 ) {
     private val lock = Any()
     private val entries = LinkedHashMap<String, TransitionEdge>(64, 0.75f, true)
+    private val consecutiveMismatchCounts = HashMap<String, Int>()
 
     private fun buildKey(
         packageName: String,
@@ -90,8 +132,9 @@ class TransitionReplayCache(
         while (entries.size > limit) {
             val iterator = entries.entries.iterator()
             if (!iterator.hasNext()) break
-            iterator.next()
+            val removedKey = iterator.next().key
             iterator.remove()
+            consecutiveMismatchCounts.remove(removedKey)
         }
     }
 
@@ -112,6 +155,7 @@ class TransitionReplayCache(
                 lastUsedEpochMs = now
             )
             entries[key] = updated
+            consecutiveMismatchCounts.remove(key)
             evictIfNeededLocked()
         }
         return true
@@ -205,6 +249,60 @@ class TransitionReplayCache(
         )
     }
 
+    /**
+     * Verifies the post-replay UI state against [edge] and updates its consecutive
+     * mismatch circuit breaker.
+     *
+     * Checks:
+     *  (a) UI progressed (`afterUiSignature` is non-blank and differs from `beforeUiSignature`)
+     *  (b) If [TransitionEdge.expectedNextSignature] is non-blank, `afterPackage` matches
+     *      [TransitionEdge.packageName] and token Jaccard similarity >= [EXPECTED_SIGNATURE_JACCARD_THRESHOLD] (0.6).
+     *
+     * On mismatch, increments `consecutiveMismatchCount` for the edge key and
+     * auto-invalidates the edge when `invalidateOnSingleMismatch` is true or
+     * when `>= [MAX_CONSECUTIVE_MISMATCHES]` consecutive mismatches occur.
+     */
+    fun verifyPostReplayTransition(
+        edge: TransitionEdge,
+        afterPackage: String,
+        afterUiSignature: String,
+        beforeUiSignature: String,
+        invalidateOnSingleMismatch: Boolean = false
+    ): Boolean {
+        val progressed = afterUiSignature.isNotBlank() && afterUiSignature != beforeUiSignature
+        val expected = edge.expectedNextSignature
+        val signatureOk = if (!expected.isNullOrBlank()) {
+            val packageMatches = afterPackage.isNotBlank() &&
+                afterPackage.equals(edge.packageName, ignoreCase = true)
+            val similarity = computeSignatureJaccardSimilarity(expected, afterUiSignature)
+            packageMatches && similarity >= EXPECTED_SIGNATURE_JACCARD_THRESHOLD
+        } else {
+            true
+        }
+
+        val matched = progressed && signatureOk
+        val key = buildKey(edge.packageName, edge.normalizedGoalTemplate, edge.structuralUiSignature)
+        synchronized(lock) {
+            if (matched) {
+                consecutiveMismatchCounts.remove(key)
+            } else {
+                val count = (consecutiveMismatchCounts[key] ?: 0) + 1
+                consecutiveMismatchCounts[key] = count
+                if (invalidateOnSingleMismatch || count >= MAX_CONSECUTIVE_MISMATCHES) {
+                    entries.remove(key)
+                    consecutiveMismatchCounts.remove(key)
+                }
+            }
+            Unit
+        }
+        return matched
+    }
+
+    fun consecutiveMismatchCount(edge: TransitionEdge): Int {
+        val key = buildKey(edge.packageName, edge.normalizedGoalTemplate, edge.structuralUiSignature)
+        return synchronized(lock) { consecutiveMismatchCounts[key] ?: 0 }
+    }
+
     fun invalidate(
         packageName: String,
         normalizedGoalTemplate: String,
@@ -212,6 +310,7 @@ class TransitionReplayCache(
     ): Boolean {
         val key = buildKey(packageName, normalizedGoalTemplate, structuralUiSignature)
         synchronized(lock) {
+            consecutiveMismatchCounts.remove(key)
             return entries.remove(key) != null
         }
     }
@@ -226,6 +325,7 @@ class TransitionReplayCache(
     fun restore(edges: List<TransitionEdge>) {
         synchronized(lock) {
             entries.clear()
+            consecutiveMismatchCounts.clear()
             for (edge in edges) {
                 if (edge.packageName.isBlank() ||
                     edge.normalizedGoalTemplate.isBlank() ||
@@ -247,6 +347,30 @@ class TransitionReplayCache(
     fun clear() {
         synchronized(lock) {
             entries.clear()
+            consecutiveMismatchCounts.clear()
         }
+    }
+
+    companion object {
+        const val EXPECTED_SIGNATURE_JACCARD_THRESHOLD = 0.6
+        const val MAX_CONSECUTIVE_MISMATCHES = 2
+
+        private val signatureTokenSplitRegex = Regex("[\\s|,;:/]+")
+
+        fun computeSignatureJaccardSimilarity(sigA: String, sigB: String): Double {
+            val tokensA = tokenizeSignature(sigA)
+            val tokensB = tokenizeSignature(sigB)
+            if (tokensA.isEmpty() && tokensB.isEmpty()) return 1.0
+            if (tokensA.isEmpty() || tokensB.isEmpty()) return 0.0
+            val intersectionSize = tokensA.count { it in tokensB }
+            val unionSize = tokensA.size + tokensB.size - intersectionSize
+            return if (unionSize == 0) 0.0 else intersectionSize.toDouble() / unionSize.toDouble()
+        }
+
+        private fun tokenizeSignature(sig: String): Set<String> =
+            sig.lowercase()
+                .split(signatureTokenSplitRegex)
+                .filter { it.isNotBlank() }
+                .toSet()
     }
 }

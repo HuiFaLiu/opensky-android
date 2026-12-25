@@ -210,8 +210,14 @@ class AgentOrchestrator(
         replayPersistence?.let { return it }
         val appCtx = context?.applicationContext ?: OpenskyAccessibilityService.instance?.applicationContext ?: return null
         return synchronized(this) {
-            replayPersistence ?: ReplayCachePersistence(java.io.File(appCtx.filesDir, "sora_transition_replay.dat"))
-                .also { replayPersistence = it }
+            replayPersistence ?: runCatching {
+                ReplayCachePersistence.createEncrypted(java.io.File(appCtx.filesDir, "sora_transition_replay.dat"))
+            }.onFailure { err ->
+                app.opensky.android.agent.SoraLog.info(
+                    "REPLAY",
+                    "ENCRYPTED_PERSISTENCE_UNAVAILABLE err=${err.javaClass.simpleName} fallback=disabled"
+                )
+            }.getOrNull()?.also { replayPersistence = it }
         }
     }
 
@@ -1031,6 +1037,7 @@ class AgentOrchestrator(
                                             sessionState.pendingBargeInHint == null
                                     }
                                 )
+                                val afterPkg = svc.currentPackageName()
                                 val afterFpLong = svc.fastUiFingerprint()
                                 val afterSig = if (afterFpLong != 0L) afterFpLong.toString(16) else ""
                                 val replaySample = TurnLatencySample(
@@ -1058,8 +1065,16 @@ class AgentOrchestrator(
                                     outcome = PlanOutcome.Cancelled(listOf(resolvedStep))
                                     break
                                 }
-                                if (!replayRes.ok || afterSig == structuralSig) {
-                                    transitionReplayCache.invalidateEdge(matchedEdge)
+                                val postReplayOk = replayRes.ok && transitionReplayCache.verifyPostReplayTransition(
+                                    edge = matchedEdge,
+                                    afterPackage = afterPkg,
+                                    afterUiSignature = afterSig,
+                                    beforeUiSignature = structuralSig
+                                )
+                                if (!postReplayOk) {
+                                    if (!replayRes.ok) {
+                                        transitionReplayCache.invalidateEdge(matchedEdge)
+                                    }
                                     runCatching { resolveReplayPersistence(svc.applicationContext)?.save(transitionReplayCache) }
                                     forceVisionNextTurn = true
                                     forceScreenshotNextTurn = true
@@ -1067,9 +1082,14 @@ class AgentOrchestrator(
                                     sessionState.lastTurnFailed = true
                                     stepHistory.add("[回放失效回退] ${replayRes.summary}")
                                     while (stepHistory.size > 32) stepHistory.removeAt(0)
+                                    val reason = when {
+                                        !replayRes.ok -> "exec_failed"
+                                        afterSig == structuralSig -> "ui_stalled"
+                                        else -> "next_sig_mismatch"
+                                    }
                                     app.opensky.android.agent.SoraLog.info(
                                         "REPLAY",
-                                        "INVALIDATED route=${replayHit.route.name} reason=${if (!replayRes.ok) "exec_failed" else "ui_stalled"}"
+                                        "INVALIDATED route=${replayHit.route.name} reason=$reason afterPkg=$afterPkg"
                                     )
                                     continue
                                 }
@@ -1128,7 +1148,9 @@ class AgentOrchestrator(
                     else -> ExecutionTier.TIER_2_VISION
                 }
                 lastTurnWasTier1 = useTier1TextOnly
-                val effectiveCaptureMs = if (useTier1TextOnly) 0L else obs.captureMs
+                // Honest telemetry: observe() already ran takeScreenshot in v6.8.0;
+                // true zero-capture moves VisionSkipPolicy before takeScreenshot in v6.9.0.
+                val effectiveCaptureMs = obs.captureMs
                 val effectiveScreenshotForPlan = if (useTier1TextOnly) null else obs.screenshotBase64
                 val cachedRecall = sessionState.getCachedMemoryRecall(sessionState.goal, planningEpoch)
                 val recalledMemoryTail = if (cachedRecall != null) {
@@ -1212,8 +1234,12 @@ class AgentOrchestrator(
                                         )
                                         val packageChanged = preCheck.status == StaleFrameStatus.STALE_PACKAGE_CHANGED
                                         val staleFrameDetected = preCheck.isStale
+                                        val usesIndexedControls = previewStep.action == MobileAction.CLICK_NUMBER ||
+                                            previewStep.action == MobileAction.CLICK_CONTROL
+                                        val blockedStaleIndexedReuse = offset > 0 && usesIndexedControls
                                         val previousStepForGate = lastSpeculativeStep
                                         val canSpeculate = !risk.requiresApproval &&
+                                            !blockedStaleIndexedReuse &&
                                             PipelineEligibilityGate.canSpeculativelyExecuteSequenceStep(
                                                 stepIndex = offset,
                                                 step = previewStep,
@@ -1564,33 +1590,66 @@ class AgentOrchestrator(
                         val isEq = spec.action == finalStep.action &&
                             spec.number == finalStep.number &&
                             spec.text == finalStep.text &&
+                            spec.submit == finalStep.submit &&
                             spec.x == finalStep.x &&
-                            spec.y == finalStep.y
+                            spec.y == finalStep.y &&
+                            spec.x2 == finalStep.x2 &&
+                            spec.y2 == finalStep.y2 &&
+                            spec.dy == finalStep.dy &&
+                            spec.scale == finalStep.scale &&
+                            spec.durationMs == finalStep.durationMs &&
+                            spec.effect == finalStep.effect &&
+                            spec.abortPolicy == finalStep.abortPolicy
                         if (!isEq) break
                         matched++
                     }
                     matched
                 }
                 val specMatchesFinalStep0 = matchedPrefixCount > 0
-                if (executedSpecCount > 0 && !specMatchesFinalStep0 && internalRetries < maxInternalRetries) {
+                if (executedSpecCount > 0 && !specMatchesFinalStep0) {
+                    val rollbackPlan = actionJournal.planRollbackOnSteer(
+                        staleEpoch = planningEpoch,
+                        newEpoch = planningEpoch,
+                        patchKind = app.opensky.core.GoalPatchKind.MODIFY_PARAM,
+                        replacementTarget = plan.steps.firstOrNull()?.text
+                    )
+                    val compSummary = rollbackPlan.compensations.joinToString { "${it.op.name}:${it.target}" }
                     app.opensky.android.agent.TaskTraceRecorder.recordAnomaly(
                         app.opensky.android.agent.TraceAnomalyKind.SPECULATIVE_MISMATCH,
-                        "spec=${speculativeStepsExecuted.firstOrNull()?.action} vs final=${plan.steps.firstOrNull()?.action}",
+                        "spec=${speculativeStepsExecuted.firstOrNull()?.action} vs final=${plan.steps.firstOrNull()?.action} superseded=${rollbackPlan.supersededEntries.size} blockedIrreversible=${rollbackPlan.blockedIrreversible} compensations=[$compSummary]",
                         severity = "WARNING",
                         turnOverride = turn
                     )
+                    app.opensky.android.agent.SoraLog.info(
+                        "SPECULATIVE",
+                        "SPECULATIVE_MISMATCH dirty=true turn=$turn matched=0/$executedSpecCount superseded=${rollbackPlan.supersededEntries.size} blockedIrreversible=${rollbackPlan.blockedIrreversible} compensations=[$compSummary]"
+                    )
+                    forceScreenshotNextTurn = true
                     speculativeStepsExecuted.clear()
                     speculativeResults.clear()
-                    internalRetries++
-                    stepHistory.add("[预执行偏差] 流式首步与最终规划不一致，重新观察当前屏幕")
-                    continue
-                }
-                if (executedSpecCount > 0 && matchedPrefixCount < executedSpecCount) {
+                    if (internalRetries < maxInternalRetries) {
+                        internalRetries++
+                        stepHistory.add("[预执行偏差] 流式首步与最终规划不一致，已记录回滚建议并强制重拍屏幕")
+                        continue
+                    }
+                } else if (executedSpecCount > 0 && matchedPrefixCount < executedSpecCount) {
+                    val rollbackPlan = actionJournal.planRollbackOnSteer(
+                        staleEpoch = planningEpoch,
+                        newEpoch = planningEpoch,
+                        patchKind = app.opensky.core.GoalPatchKind.MODIFY_PARAM,
+                        replacementTarget = plan.steps.getOrNull(matchedPrefixCount)?.text
+                    )
+                    val compSummary = rollbackPlan.compensations.joinToString { "${it.op.name}:${it.target}" }
+                    forceScreenshotNextTurn = true
                     app.opensky.android.agent.TaskTraceRecorder.recordAnomaly(
                         app.opensky.android.agent.TraceAnomalyKind.SPECULATIVE_MISMATCH,
-                        "prefix_matched=$matchedPrefixCount/$executedSpecCount",
+                        "prefix_matched=$matchedPrefixCount/$executedSpecCount superseded=${rollbackPlan.supersededEntries.size} blockedIrreversible=${rollbackPlan.blockedIrreversible} compensations=[$compSummary]",
                         severity = "WARNING",
                         turnOverride = turn
+                    )
+                    app.opensky.android.agent.SoraLog.info(
+                        "SPECULATIVE",
+                        "SPECULATIVE_MISMATCH dirty=true turn=$turn matched=$matchedPrefixCount/$executedSpecCount superseded=${rollbackPlan.supersededEntries.size} blockedIrreversible=${rollbackPlan.blockedIrreversible} compensations=[$compSummary]"
                     )
                 }
 

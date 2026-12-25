@@ -28,7 +28,13 @@ data class TurnLatencySample(
     val promptTokens: Int = 0,
     val completionTokens: Int = 0,
     val speculativeStep0Used: Boolean = false,
-    val actionCount: Int = 0
+    val actionCount: Int = 0,
+    val captureRawMs: Long = 0L,
+    val somRenderMs: Long = 0L,
+    val encodeMs: Long = 0L,
+    val drainMs: Long = 0L,
+    val specMismatchDirty: Boolean = false,
+    val rollbackMs: Long = 0L
 )
 
 data class LatencyPercentiles(
@@ -66,13 +72,28 @@ data class SessionLatencySummary(
     val totalCompletionTokens: Long,
     val cacheHitRate: Double,
     val tierRatios: Map<ExecutionTier, Double> = emptyMap(),
-    val tierMeanMs: Map<ExecutionTier, Double> = emptyMap()
+    val tierMeanMs: Map<ExecutionTier, Double> = emptyMap(),
+    val captureRaw: LatencyPercentiles = LatencyPercentiles.EMPTY,
+    val somRender: LatencyPercentiles = LatencyPercentiles.EMPTY,
+    val encode: LatencyPercentiles = LatencyPercentiles.EMPTY,
+    val drain: LatencyPercentiles = LatencyPercentiles.EMPTY,
+    val rollback: LatencyPercentiles = LatencyPercentiles.EMPTY,
+    val specMismatchCount: Int = 0
 ) {
     fun formatCompactLog(): String {
         val tiers = ExecutionTier.values().joinToString(",") { tier ->
             "${tier.wire}:${tierCounts[tier] ?: 0}"
         }
         val cachePct = String.format(Locale.US, "%.1f", cacheHitRate * 100.0)
+        val extraParts = buildList {
+            if (captureRaw.maxMs > 0L) add("capRaw=${captureRaw.p50Ms}")
+            if (somRender.maxMs > 0L) add("som=${somRender.p50Ms}")
+            if (encode.maxMs > 0L) add("enc=${encode.p50Ms}")
+            if (drain.maxMs > 0L) add("drain=${drain.p50Ms}")
+            if (rollback.maxMs > 0L) add("rb=${rollback.p50Ms}")
+            if (specMismatchCount > 0) add("specDirty=$specMismatchCount")
+        }
+        val extraSuffix = if (extraParts.isNotEmpty()) " ${extraParts.joinToString(" ")}" else ""
         return "[LatencySummary] turns=$turnCount " +
             "mean=${total.meanMs.roundToLong()}ms " +
             "p50=${total.p50Ms}ms " +
@@ -83,7 +104,7 @@ data class SessionLatencySummary(
             "ttft=${ttft.p50Ms} " +
             "dec=${decode.p50Ms} " +
             "exec=${exec.p50Ms} " +
-            "settle=${settle.p50Ms} | " +
+            "settle=${settle.p50Ms}$extraSuffix | " +
             "tiers=$tiers | " +
             "cacheHit=$cachePct%"
     }
@@ -116,7 +137,12 @@ class TurnLatencyTelemetry {
             cacheHitTokens = sample.cacheHitTokens.coerceAtLeast(0),
             promptTokens = sample.promptTokens.coerceAtLeast(0),
             completionTokens = sample.completionTokens.coerceAtLeast(0),
-            actionCount = sample.actionCount.coerceAtLeast(0)
+            actionCount = sample.actionCount.coerceAtLeast(0),
+            captureRawMs = sample.captureRawMs.coerceAtLeast(0L),
+            somRenderMs = sample.somRenderMs.coerceAtLeast(0L),
+            encodeMs = sample.encodeMs.coerceAtLeast(0L),
+            drainMs = sample.drainMs.coerceAtLeast(0L),
+            rollbackMs = sample.rollbackMs.coerceAtLeast(0L)
         )
         synchronized(lock) {
             records.add(sanitized)
@@ -178,10 +204,16 @@ class TurnLatencyTelemetry {
         val decodeVals = LongArray(n)
         val execVals = LongArray(n)
         val settleVals = LongArray(n)
+        val captureRawVals = LongArray(n)
+        val somRenderVals = LongArray(n)
+        val encodeVals = LongArray(n)
+        val drainVals = LongArray(n)
+        val rollbackVals = LongArray(n)
 
         var totalCacheHitTokens = 0L
         var totalPromptTokens = 0L
         var totalCompletionTokens = 0L
+        var specMismatchCount = 0
 
         for (i in 0 until n) {
             val s = snapshot[i]
@@ -194,6 +226,12 @@ class TurnLatencyTelemetry {
             decodeVals[i] = s.decodeMs
             execVals[i] = s.execMs
             settleVals[i] = s.settleMs
+            captureRawVals[i] = s.captureRawMs
+            somRenderVals[i] = s.somRenderMs
+            encodeVals[i] = s.encodeMs
+            drainVals[i] = s.drainMs
+            rollbackVals[i] = s.rollbackMs
+            if (s.specMismatchDirty) specMismatchCount++
 
             tierCounts[s.tier] = (tierCounts[s.tier] ?: 0) + 1
             tierTotalMs[s.tier] = (tierTotalMs[s.tier] ?: 0.0) + s.totalMs.toDouble()
@@ -231,11 +269,26 @@ class TurnLatencyTelemetry {
             totalCompletionTokens = totalCompletionTokens,
             cacheHitRate = cacheHitRate,
             tierRatios = tierRatios.toMap(),
-            tierMeanMs = tierMeanMs.toMap()
+            tierMeanMs = tierMeanMs.toMap(),
+            captureRaw = computePercentiles(captureRawVals),
+            somRender = computePercentiles(somRenderVals),
+            encode = computePercentiles(encodeVals),
+            drain = computePercentiles(drainVals),
+            rollback = computePercentiles(rollbackVals),
+            specMismatchCount = specMismatchCount
         )
     }
 
     fun formatTurnLog(sample: TurnLatencySample): String {
+        val extraParts = buildList {
+            if (sample.captureRawMs > 0L) add("capRaw=${sample.captureRawMs}")
+            if (sample.somRenderMs > 0L) add("som=${sample.somRenderMs}")
+            if (sample.encodeMs > 0L) add("enc=${sample.encodeMs}")
+            if (sample.drainMs > 0L) add("drain=${sample.drainMs}")
+            if (sample.rollbackMs > 0L) add("rb=${sample.rollbackMs}")
+            if (sample.specMismatchDirty) add("specDirty=true")
+        }
+        val extraSuffix = if (extraParts.isNotEmpty()) " ${extraParts.joinToString(" ")}" else ""
         return "[TurnLatency] t=${sample.turn} " +
             "tier=${sample.tier.wire} " +
             "total=${sample.totalMs}ms | " +
@@ -246,7 +299,7 @@ class TurnLatencyTelemetry {
             "ttft=${sample.ttftMs} " +
             "dec=${sample.decodeMs} " +
             "exec=${sample.execMs} " +
-            "settle=${sample.settleMs} | " +
+            "settle=${sample.settleMs}$extraSuffix | " +
             "tok=${sample.promptTokens}/${sample.completionTokens} " +
             "hit=${sample.cacheHitTokens} " +
             "act=${sample.actionCount} " +

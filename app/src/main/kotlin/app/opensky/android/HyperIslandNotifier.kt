@@ -634,6 +634,84 @@ class HyperIslandNotifier(private val context: Context) {
         mainHandler.postDelayed(r, 3_500L)
     }
 
+    fun showPaused(statusText: String = "已交由人工操作", suppressFloat: Boolean = true) {
+        if (!hasNotificationPermission()) {
+            _isPromotedActive.value = false
+            return
+        }
+        clearAutoDismiss()
+        val cleanStatus = statusText.trim().ifBlank { "已交由人工操作" }
+        val protoVer = focusProtocolVersion(context)
+        val xiaomiFocusAllowed = isXiaomiDevice() &&
+            (supportsHyperIsland() || protoVer >= 2) &&
+            (Build.VERSION.SDK_INT >= 36 || canShowFocus(context))
+        val focusJson = if (xiaomiFocusAllowed) {
+            buildFocusParamJson(
+                title = "Sora · 已暂停",
+                content = cleanStatus,
+                step = 0,
+                totalSteps = 0,
+                isCompleted = false,
+                cancel = false,
+                enableFloat = !suppressFloat,
+                protocolVersion = protoVer.coerceIn(1, 3)
+            )
+        } else null
+        val stopIntent = Intent(context, OverlayService::class.java).apply {
+            action = ACTION_STOP_TASK
+        }
+        val stopPending = PendingIntent.getService(
+            context, 2027, stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopIcon = runCatching {
+            Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel)
+        }.getOrNull()
+        val stopAction = Notification.Action.Builder(stopIcon, "停止", stopPending).build()
+        val picIcon = runCatching { Icon.createWithResource(context, R.drawable.ic_launcher_fg) }.getOrNull()
+        val extras = buildPromotedExtras(
+            shortCriticalText = "已暂停",
+            focusJson = focusJson,
+            picIcon = picIcon,
+            isOngoing = true,
+            stopAction = if (focusJson != null) stopAction else null,
+            includeFocusParamInExtras = false
+        )
+        val openPending = PendingIntent.getActivity(
+            context, 2030,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(context, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION") Notification.Builder(context)
+        }
+            .setSmallIcon(R.drawable.ic_launcher_fg)
+            .setContentTitle("Sora · 已暂停")
+            .setContentText(cleanStatus)
+            .setContentIntent(openPending)
+            .setColor(0xFF38BDF8.toInt())
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_PROGRESS)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .addAction(stopAction)
+            .addExtras(extras)
+        if (!isXiaomiDevice()) {
+            builder.setSubText("Sora")
+        }
+        val notif = builder.build()
+        if (!focusJson.isNullOrBlank()) {
+            notif.extras.putString("miui.focus.param", focusJson)
+        }
+        if ((Build.VERSION.SDK_INT >= 36 && canPostPromoted(context)) || xiaomiFocusAllowed) {
+            _isPromotedActive.value = true
+        }
+        runCatching { nm?.notify(NOTIFICATION_ID, notif) }
+        schedulePromotedRefresh()
+    }
+
     fun cancel() {
         clearAutoDismiss()
         runCatching { nm?.cancel(NOTIFICATION_ID) }

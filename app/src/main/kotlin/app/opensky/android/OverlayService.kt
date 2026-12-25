@@ -202,6 +202,9 @@ class OverlayService : Service(), OverlayCallbacks {
                 } else {
                     windowHost.collapseForHumanYield()
                     ambientLayer.hide()
+                    if (prefs.hyperIslandEnabled) {
+                        hyperIsland.showPaused(nextStatus)
+                    }
                 }
                 val yieldMs = ((System.nanoTime() - tStartNs) / 1_000_000L).coerceAtLeast(0L)
                 app.opensky.android.agent.AgentTelemetryBus.recordHumanYield(yieldMs, snapshot.reason.name)
@@ -662,7 +665,7 @@ class OverlayService : Service(), OverlayCallbacks {
             }
             cur.copy(statusText = clean, mode = nextMode)
         }
-        if (isWorking && prefs.hyperIslandEnabled && clean.isNotBlank()) {
+        if (isWorking && prefs.hyperIslandEnabled && clean.isNotBlank() && !uiState.value.isSecurityBarrier) {
             hyperIsland.showProgress(lastIslandStep, lastIslandTotal, clean)
         }
     }
@@ -759,11 +762,17 @@ class OverlayService : Service(), OverlayCallbacks {
     }
 
     override fun onStepProgress(currentStep: Int, totalSteps: Int, stepText: String, tier: PerceptionTier?) {
+        if (uiState.value.isSecurityBarrier) return
         lastIslandStep = currentStep
         lastIslandTotal = totalSteps
         val clean = app.opensky.core.IslandStatusSanitizer.sanitize(stepText, isWorking = true)
-        uiState.update { it.copy(mode = OverlayMode.ACTING, statusText = clean, stepIndex = currentStep, totalSteps = totalSteps, tier = tier, glowMood = GlowMood.WORKING) }
-        if (prefs.hyperIslandEnabled) hyperIsland.showProgress(currentStep, totalSteps, clean)
+        uiState.update { cur ->
+            if (cur.isSecurityBarrier) cur
+            else cur.copy(mode = OverlayMode.ACTING, statusText = clean, stepIndex = currentStep, totalSteps = totalSteps, tier = tier, glowMood = GlowMood.WORKING)
+        }
+        if (prefs.hyperIslandEnabled && !uiState.value.isSecurityBarrier) {
+            hyperIsland.showProgress(currentStep, totalSteps, clean)
+        }
     }
 
     override suspend fun <T> withBarHiddenIfOverlapping(nx: Int, ny: Int, block: suspend () -> T): T {

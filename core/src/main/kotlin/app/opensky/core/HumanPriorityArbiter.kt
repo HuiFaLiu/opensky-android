@@ -99,7 +99,16 @@ class HumanPriorityArbiter(
     private val _lastOutsideTouchAtMs = AtomicLong(-1L)
     private val _preYieldSnapshot = AtomicReference<PreYieldSnapshot?>(null)
     @Volatile var touchYieldEnabled: Boolean = true
+    var humanFirstEnabled: Boolean
+        get() = touchYieldEnabled
+        set(value) {
+            touchYieldEnabled = value
+        }
     @Volatile private var selfCancellingGesture: Boolean = false
+    @Volatile private var _lastLeaseAcquiredAtMs: Long = -1L
+    @Volatile private var _lastLeaseIsAction: Boolean = false
+    @Volatile private var _lastRapidLeaseOverlapAtMs: Long = -1L
+    @Volatile private var _lastGestureCompletedAtMs: Long = -1L
     @Volatile private var currentForegroundPkg: String = ""
     @Volatile private var currentForegroundActivity: String = ""
     @Volatile private var currentTreeHash: String = ""
@@ -122,6 +131,10 @@ class HumanPriorityArbiter(
         currentForegroundActivity = activity
         currentTreeHash = treeHash
         _lastOutsideTouchAtMs.set(-1L)
+        _lastLeaseAcquiredAtMs = -1L
+        _lastLeaseIsAction = false
+        _lastRapidLeaseOverlapAtMs = -1L
+        _lastGestureCompletedAtMs = -1L
         if (launchGraceMs > 0L) {
             val id = _leaseSeq.incrementAndGet()
             _activeLease.set(
@@ -157,6 +170,10 @@ class HumanPriorityArbiter(
             _screenshotAllowed.set(false)
             _activeLease.set(null)
             _lastOutsideTouchAtMs.set(-1L)
+            _lastLeaseAcquiredAtMs = -1L
+            _lastLeaseIsAction = false
+            _lastRapidLeaseOverlapAtMs = -1L
+            _lastGestureCompletedAtMs = -1L
             _state.set(ArbiterState.IDLE)
         }
     }
@@ -167,6 +184,10 @@ class HumanPriorityArbiter(
             val newEpoch = _epochId.incrementAndGet()
             _screenshotAllowed.set(false)
             _activeLease.set(null)
+            _lastLeaseAcquiredAtMs = -1L
+            _lastLeaseIsAction = false
+            _lastRapidLeaseOverlapAtMs = -1L
+            _lastGestureCompletedAtMs = -1L
             val s = PreYieldSnapshot(
                 yieldedAtMs = nowMs,
                 reason = TakeoverReason.MANUAL_PAUSE_BUTTON,
@@ -191,6 +212,10 @@ class HumanPriorityArbiter(
             val newEpoch = _epochId.incrementAndGet()
             _screenshotAllowed.set(false)
             _activeLease.set(null)
+            _lastLeaseAcquiredAtMs = -1L
+            _lastLeaseIsAction = false
+            _lastRapidLeaseOverlapAtMs = -1L
+            _lastGestureCompletedAtMs = -1L
             val s = PreYieldSnapshot(
                 yieldedAtMs = nowMs,
                 reason = TakeoverReason.NO_OP_STALL,
@@ -223,6 +248,12 @@ class HumanPriorityArbiter(
         val lease = AgentActionLease(id, touchUntil, eventUntil, targetPkg, allowSystemUi)
         synchronized(transitionLock) {
             if (_state.get() == ArbiterState.AGENT_ACTIVE) {
+                val prev = _activeLease.get()
+                if (prev != null && _lastLeaseIsAction && nowMs <= prev.touchLeaseUntilMs) {
+                    _lastRapidLeaseOverlapAtMs = nowMs
+                }
+                _lastLeaseAcquiredAtMs = nowMs
+                _lastLeaseIsAction = true
                 _activeLease.set(lease)
             }
         }
@@ -238,7 +269,10 @@ class HumanPriorityArbiter(
                 touchLeaseUntilMs = minOf(cur.touchLeaseUntilMs, nowMs + 120L),
                 eventLeaseUntilMs = minOf(cur.eventLeaseUntilMs, nowMs + 250L)
             )
-            if (_activeLease.compareAndSet(cur, shortened)) return
+            if (_activeLease.compareAndSet(cur, shortened)) {
+                _lastGestureCompletedAtMs = nowMs
+                return
+            }
         }
     }
 
@@ -296,6 +330,16 @@ class HumanPriorityArbiter(
     fun onGestureCancelledBySystem(nowMs: Long = System.currentTimeMillis()): Boolean {
         if (selfCancellingGesture || !touchYieldEnabled) return false
         if (_state.get() != ArbiterState.AGENT_ACTIVE) return false
+        // Suppress self-induced cancellations during rapid batch clicks (e.g. calculator digits/operators)
+        // when no real outside physical touch has corroborated a human takeover.
+        if (!hasRecentOutsideTouch(withinMs = 600L, nowMs = nowMs)) {
+            val overlapAt = _lastRapidLeaseOverlapAtMs
+            if (overlapAt >= 0L && (nowMs - overlapAt) in 0L..400L) return false
+            val completedAt = _lastGestureCompletedAtMs
+            if (completedAt >= 0L && (nowMs - completedAt) in 0L..250L) return false
+            val acquiredAt = _lastLeaseAcquiredAtMs
+            if (_lastLeaseIsAction && acquiredAt >= 0L && (nowMs - acquiredAt) in 0L..320L) return false
+        }
         return triggerYield(TakeoverReason.GESTURE_CANCELLED_BY_HUMAN, nowMs, removeAllOverlays = false)
     }
 
@@ -417,6 +461,11 @@ class HumanPriorityArbiter(
         detail: String = ""
     ): Boolean {
         val isSecurity = removeAllOverlays || reason == TakeoverReason.SECURITY_OR_PRIVACY_BARRIER
+        val isAlwaysAllowedOverride = isSecurity ||
+            reason == TakeoverReason.HARDWARE_KEY_STOP ||
+            reason == TakeoverReason.MANUAL_PAUSE_BUTTON ||
+            reason == TakeoverReason.NO_OP_STALL
+        if (!touchYieldEnabled && !isAlwaysAllowedOverride) return false
         val snapAndSec = synchronized(transitionLock) {
             val currentState: ArbiterState = _state.get() ?: return false
             when (currentState) {

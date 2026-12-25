@@ -71,9 +71,11 @@ class OverlayWindowHost(
         layer: Layer,
         view: View,
         lp: WindowManager.LayoutParams,
-        preferA11yOverlay: Boolean = false
+        preferA11yOverlay: Boolean = true
     ) {
-        val a11yWm = if (preferA11yOverlay) a11yWindowManagerProvider() else null
+        val isNonFocusableStatusLayer = (lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0 &&
+            layer != Layer.L3_SHEET
+        val a11yWm = if (preferA11yOverlay || isNonFocusableStatusLayer) a11yWindowManagerProvider() else null
         val targetWm = a11yWm ?: appWindowManager
         lp.type = if (a11yWm != null) {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
@@ -81,8 +83,8 @@ class OverlayWindowHost(
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         }
 
-        // Enforce Android 12+ untrusted-touch opacity ceiling on L1 fallback TYPE_APPLICATION_OVERLAY
-        if (layer == Layer.L1_AMBIENT && a11yWm == null) {
+        // Enforce Android 12+ untrusted-touch opacity ceiling (<= 0.78f) on ANY fallback TYPE_APPLICATION_OVERLAY
+        if (a11yWm == null) {
             lp.alpha = minOf(lp.alpha.coerceIn(0f, 1f), maxObscuringOpacity())
         }
 
@@ -115,9 +117,7 @@ class OverlayWindowHost(
             // Fallback to TYPE_APPLICATION_OVERLAY if AccessibilityService disconnected mid-attach (BadTokenException)
             if (!added && a11yWm != null) {
                 lp.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                if (layer == Layer.L1_AMBIENT) {
-                    lp.alpha = minOf(lp.alpha.coerceIn(0f, 1f), maxObscuringOpacity())
-                }
+                lp.alpha = minOf(lp.alpha.coerceIn(0f, 1f), maxObscuringOpacity())
                 runCatching {
                     appWindowManager.addView(view, lp)
                     views[layer] = view
@@ -168,10 +168,15 @@ class OverlayWindowHost(
     }
 
     fun setLayerAlpha(layer: Layer, alpha: Float) {
-        val clamped = alpha.coerceIn(0f, 1f)
+        val requested = alpha.coerceIn(0f, 1f)
         val epoch = teardownEpoch.get()
         runOnMain {
             if (epoch != teardownEpoch.get()) return@runOnMain
+            val clamped = if (owners[layer] === appWindowManager) {
+                minOf(requested, maxObscuringOpacity())
+            } else {
+                requested
+            }
             views[layer]?.alpha = clamped
         }
     }
@@ -273,7 +278,11 @@ class OverlayWindowHost(
                         ) {
                             lp.flags = (lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()) or
                                 (saved.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
-                            lp.alpha = saved.alpha
+                            lp.alpha = if (wm === appWindowManager) {
+                                minOf(saved.alpha.coerceIn(0f, 1f), maxObscuringOpacity())
+                            } else {
+                                saved.alpha
+                            }
                             runCatching { wm.updateViewLayout(v, lp) }
                         }
                     }

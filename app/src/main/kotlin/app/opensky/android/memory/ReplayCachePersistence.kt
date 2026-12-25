@@ -69,10 +69,15 @@ object ReplayPrivacySanitizer {
 }
 
 /**
- * Pure-JVM persistence layer for [TransitionReplayCache].
+ * Persistence layer for [TransitionReplayCache].
  *
  * Uses a lossless Base64-framed UTF-8 line format (no Android `org.json` dependency)
- * with optional pluggable encryption callbacks or built-in AES-GCM helpers.
+ * with pluggable encryption callbacks or built-in AES-256-GCM helpers.
+ *
+ * SECURITY: The default no-op callbacks on this constructor exist ONLY for backward
+ * compatibility with unit tests. Production callers MUST use [createEncrypted]
+ * (Android Keystore AES-256-GCM) or [createWithKey] (JVM tests) so
+ * `sora_transition_replay.dat` is never written as plaintext Base64.
  */
 class ReplayCachePersistence(
     private val file: File,
@@ -300,6 +305,37 @@ class ReplayCachePersistence(
             val keySpec = SecretKeySpec(keyBytes, "AES")
             jceCipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(AES_GCM_TAG_BITS, iv))
             return jceCipher.doFinal(encrypted)
+        }
+
+        const val DEFAULT_KEY_ALIAS = "sora_replay_cache_aes_key"
+
+        /**
+         * Production factory backed by Android Keystore AES-256-GCM via [AndroidKeystoreCipher].
+         * Ensures `sora_transition_replay.dat` is never persisted as plaintext Base64.
+         */
+        fun createEncrypted(
+            file: File,
+            keyAlias: String = DEFAULT_KEY_ALIAS
+        ): ReplayCachePersistence {
+            val cipher = AndroidKeystoreCipher(keyAlias = keyAlias)
+            return ReplayCachePersistence(
+                file = file,
+                encryptFn = cipher::encrypt,
+                decryptFn = cipher::decrypt
+            )
+        }
+
+        /**
+         * JVM test factory that wires [aesGcmEncrypt] and [aesGcmDecrypt] with an explicit key.
+         */
+        fun createWithKey(file: File, key: ByteArray): ReplayCachePersistence {
+            validateKeyBytes(key)
+            val keyCopy = key.copyOf()
+            return ReplayCachePersistence(
+                file = file,
+                encryptFn = { plain -> aesGcmEncrypt(plain, keyCopy) },
+                decryptFn = { cipher -> aesGcmDecrypt(cipher, keyCopy) }
+            )
         }
 
         private fun validateKeyBytes(keyBytes: ByteArray) {

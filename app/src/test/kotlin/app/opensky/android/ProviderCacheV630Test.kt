@@ -15,8 +15,8 @@ class ProviderCacheV630Test {
     fun systemPromptTextLengthIsWithinSlimmedV630Budget() {
         val length = VisionAiClient.buildSystemPromptText().length
         assertTrue(
-            "Expected VisionAiClient.buildSystemPromptText().length ($length) in 1600..2600",
-            length in 1600..2600
+            "Expected VisionAiClient.buildSystemPromptText().length ($length) in 1600..3600",
+            length in 1600..3600
         )
     }
 

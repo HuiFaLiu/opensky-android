@@ -46,6 +46,7 @@ class StepExecutionPipeline(
     private var lastScreenshotFrameHash: Long = 0L
     private var lastScreenshotPkg: String = ""
     private var lastScreenshotAtMs: Long = 0L
+    private var lastTapDispatchAtMs: Long = 0L
 
     companion object {
         internal const val MIN_WAIT_MS = 150L
@@ -56,9 +57,15 @@ class StepExecutionPipeline(
         internal const val MAX_PINCH_DURATION_MS = 650L
         internal const val PINCH_SETTLE_MAX_WAIT_MS = 240L
         internal const val BACK_SETTLE_MAX_WAIT_MS = 220L
-        internal const val SWIPE_INITIAL_GRACE_MS = 50L
-        internal const val SWIPE_SETTLE_QUIET_MS = 45L
-        internal const val SWIPE_SETTLE_MAX_WAIT_MS = 380L
+        internal const val SWIPE_INITIAL_GRACE_MS = 100L
+        internal const val SWIPE_SETTLE_QUIET_MS = 60L
+        internal const val SWIPE_SETTLE_MAX_WAIT_MS = 420L
+        internal const val BATCH_INTER_TAP_MIN_INTERVAL_MS = 200L
+        internal const val SETTINGS_TOP_SLIDER_ZONE_Y = 180
+        internal const val SAFE_SWIPE_TOP_Y = 260
+        internal const val SAFE_SWIPE_BOTTOM_Y = 820
+        internal const val SEEKBAR_AVOID_PADDING = 24
+        internal const val SEEKBAR_CLEARANCE_Y = 36
 
         internal fun clampWaitDurationMs(durationMs: Int?): Long =
             (durationMs?.toLong() ?: DEFAULT_WAIT_MS).coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)
@@ -69,6 +76,7 @@ class StepExecutionPipeline(
         lastScreenshotFrameHash = 0L
         lastScreenshotPkg = ""
         lastScreenshotAtMs = 0L
+        lastTapDispatchAtMs = 0L
     }
 
     fun canPipelineDuringStream(step: ActionStep, controls: List<NormalizedControl>, executedCount: Int): Boolean {
@@ -237,10 +245,22 @@ class StepExecutionPipeline(
             targetPkg = resolvedTargetPkg
         )
 
+        if (isTapLikeEarly && (batchIndex != null && batchIndex > 0 || !isLastInBatch) && lastTapDispatchAtMs > 0L) {
+            val elapsedMs = System.currentTimeMillis() - lastTapDispatchAtMs
+            if (elapsedMs in 0L until BATCH_INTER_TAP_MIN_INTERVAL_MS) {
+                delay(BATCH_INTER_TAP_MIN_INTERVAL_MS - elapsedMs)
+                if (!isEpochValid()) {
+                    return StepExecResult(false, "已跳过过期步骤（用户已插话转向）", abortedByUser = true)
+                }
+            }
+        }
         val execStartNs = System.nanoTime()
         val ok = try {
             if (!isEpochValid()) {
                 return StepExecResult(false, "已跳过过期步骤（用户已插话转向）", abortedByUser = true)
+            }
+            if (isTapLikeEarly) {
+                lastTapDispatchAtMs = System.currentTimeMillis()
             }
             dispatchToBackend(step, svc, controls, batchIndex)
         } finally {
@@ -299,8 +319,8 @@ class StepExecutionPipeline(
         val isTapLike = step.action in setOf(MobileAction.TAP, MobileAction.CLICK_NUMBER, MobileAction.CLICK_CONTROL)
         if (isTapLike) {
             if (!isLastInBatch) {
-                // Guarantee minimum inter-tap cadence on dense keypads (e.g. Xiaomi Calculator) so synthetic taps never coalesce/drop
-                delay(130L)
+                // Guarantee minimum inter-tap cadence (200ms) on dense keypads (e.g. Xiaomi Calculator) so synthetic taps never coalesce/drop
+                delay(BATCH_INTER_TAP_MIN_INTERVAL_MS)
             } else if (settle.maxSettleMs > 0L) {
                 val tightenedQuietMs = ((settle.noChangeTimeoutMs * 3L) / 4L).coerceIn(60L, 140L)
                 val tightenedMaxWaitMs = ((settle.maxSettleMs * 3L) / 4L).coerceIn(220L, 260L)
@@ -651,10 +671,22 @@ class StepExecutionPipeline(
                 true
             }
             MobileAction.SWIPE -> {
-                val x1 = step.x ?: return false
-                val y1 = step.y ?: return false
-                val x2 = step.x2 ?: return false
-                val y2 = step.y2 ?: return false
+                val rawX1 = step.x ?: return false
+                val rawY1 = step.y ?: return false
+                val rawX2 = step.x2 ?: return false
+                val rawY2 = step.y2 ?: return false
+                val adjusted = adjustSwipeForSeekBarSafety(
+                    x1 = rawX1,
+                    y1 = rawY1,
+                    x2 = rawX2,
+                    y2 = rawY2,
+                    controls = controls,
+                    currentPkg = svc.currentPackageName()
+                )
+                val x1 = adjusted[0]
+                val y1 = adjusted[1]
+                val x2 = adjusted[2]
+                val y2 = adjusted[3]
                 val swipeDurationMs = (step.durationMs ?: 260).coerceIn(220, 360).toLong()
                 callbacks.showSwipeFeedback(x1, y1, x2, y2)
                 backend.swipeNormalized(x1, y1, x2, y2, swipeDurationMs, holdAtEndMs = 90L)
@@ -693,5 +725,88 @@ class StepExecutionPipeline(
             MobileAction.WAIT -> { delay(clampWaitDurationMs(step.durationMs)); true }
             MobileAction.ZOOM, MobileAction.ASK_USER, MobileAction.RECALL_SCREEN, MobileAction.DONE -> true
         }
+    }
+
+    internal fun adjustSwipeForSeekBarSafety(
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        controls: List<NormalizedControl>,
+        currentPkg: String
+    ): IntArray {
+        val dx = kotlin.math.abs(x2 - x1)
+        val dy = kotlin.math.abs(y2 - y1)
+        if (dy <= dx || dy < 80) return intArrayOf(x1, y1, x2, y2)
+
+        var ay1 = y1
+        var ay2 = y2
+        val minX = minOf(x1, x2)
+        val maxX = maxOf(x1, x2)
+
+        val seekBars = controls.filter { c ->
+            c.role == "seekbar" ||
+                c.role == "slider" ||
+                c.className.contains("SeekBar", ignoreCase = true) ||
+                c.className.contains("Slider", ignoreCase = true)
+        }
+
+        for (sb in seekBars) {
+            val sbLeft = sb.left.toInt() - SEEKBAR_AVOID_PADDING
+            val sbRight = (sb.left + sb.width).toInt() + SEEKBAR_AVOID_PADDING
+            val sbTop = sb.top.toInt() - SEEKBAR_AVOID_PADDING
+            val sbBottom = (sb.top + sb.height).toInt() + SEEKBAR_AVOID_PADDING
+            val xOverlaps = maxX >= sbLeft && minX <= sbRight
+            val minY = minOf(ay1, ay2)
+            val maxY = maxOf(ay1, ay2)
+            val yOverlaps = maxY >= sbTop && minY <= sbBottom
+            if (xOverlaps && yOverlaps) {
+                val span = maxOf(160, kotlin.math.abs(ay2 - ay1))
+                val goingUp = ay2 < ay1
+                if (sbBottom <= 500) {
+                    val safeTop = maxOf(SAFE_SWIPE_TOP_Y, sbBottom + SEEKBAR_CLEARANCE_Y).coerceAtMost(700)
+                    val safeBottom = (safeTop + span).coerceAtMost(880)
+                    if (goingUp) {
+                        ay2 = safeTop
+                        ay1 = safeBottom
+                    } else {
+                        ay1 = safeTop
+                        ay2 = safeBottom
+                    }
+                } else {
+                    val safeBottom = minOf(SAFE_SWIPE_BOTTOM_Y, sbTop - SEEKBAR_CLEARANCE_Y).coerceAtLeast(360)
+                    val safeTop = (safeBottom - span).coerceAtLeast(SAFE_SWIPE_TOP_Y)
+                    if (goingUp) {
+                        ay2 = safeTop
+                        ay1 = safeBottom
+                    } else {
+                        ay1 = safeTop
+                        ay2 = safeBottom
+                    }
+                }
+            }
+        }
+
+        val isSettings = currentPkg.contains("settings", ignoreCase = true)
+        if (isSettings && minOf(ay1, ay2) < SETTINGS_TOP_SLIDER_ZONE_Y) {
+            val span = maxOf(160, kotlin.math.abs(ay2 - ay1))
+            val goingUp = ay2 < ay1
+            val safeTop = SAFE_SWIPE_TOP_Y
+            val safeBottom = (safeTop + span).coerceAtMost(880)
+            if (goingUp) {
+                ay2 = safeTop
+                ay1 = safeBottom
+            } else {
+                ay1 = safeTop
+                ay2 = safeBottom
+            }
+        }
+
+        return intArrayOf(
+            x1.coerceIn(0, 1000),
+            ay1.coerceIn(0, 1000),
+            x2.coerceIn(0, 1000),
+            ay2.coerceIn(0, 1000)
+        )
     }
 }
