@@ -88,6 +88,18 @@ object SystemPromptComposer {
         return hints.joinToString("\n")
     }
 
+    /**
+     * Builds the decode-protocol instruction tail appended to the dynamic user turn.
+     * Never mutates [STATIC_CORE_SYSTEM_PROMPT].
+     */
+    fun buildDecodeModeTail(decodeMode: DecodeProtocolMode): String = when (decodeMode) {
+        DecodeProtocolMode.FAST_JSON -> ""
+        DecodeProtocolMode.COMPACT_DSL ->
+            "\n[DECODE_MODE=COMPACT_DSL]\n${CompactActionDsl.EXPLICIT_DSL_SYNTAX_GUIDE}"
+        DecodeProtocolMode.VDROID_SHORT ->
+            "\n[DECODE_MODE=VDROID_SHORT] Prefer short candidate code C<id> from the Tier-1 candidate list when confident; otherwise use standard click_number/tap."
+    }
+
     private fun isCompoundMultiStepGoal(normalizedGoal: String): Boolean {
         if (normalizedGoal.isEmpty()) return false
         if (COMPOUND_STEP_MARKERS.any { normalizedGoal.contains(it) }) return true

@@ -23,8 +23,10 @@ import app.opensky.core.TransitionReplayCache
 import app.opensky.core.ArbiterState
 import app.opensky.core.BargeInController
 import app.opensky.core.ActionLeaseKind
+import app.opensky.core.CandidateActionCoder
 import app.opensky.core.CompensationOp
 import app.opensky.core.ConversationMemory
+import app.opensky.core.DecodeProtocolMode
 import app.opensky.core.DeltaFeedbackFormatter
 import app.opensky.core.GuardSeverity
 import app.opensky.core.HumanPriorityArbiter
@@ -1218,6 +1220,19 @@ class AgentOrchestrator(
                     sessionState.putCachedMemoryRecall(sessionState.goal, planningEpoch, computed)
                     computed
                 }
+                val requestedDecodeMode = PrefsStore.parseDecodeProtocolMode(prefs.decodeProtocolMode)
+                val baseDecodeMode = latencyTelemetry.effectiveDecodeMode(requestedDecodeMode)
+                val vdroidEligible = (baseDecodeMode == DecodeProtocolMode.VDROID_SHORT || prefs.enableVDroidShortCoder) &&
+                    CandidateActionCoder.isEligible(useTier1TextOnly, obs.controls)
+                val vdroidCodebook = if (vdroidEligible) CandidateActionCoder.encode(obs.controls) else null
+                val effectiveDecodeMode = if (vdroidCodebook != null) DecodeProtocolMode.VDROID_SHORT else baseDecodeMode
+                val effectiveRecalledMemoryTail = if (vdroidCodebook != null) {
+                    listOf(recalledMemoryTail, vdroidCodebook.promptBlock)
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n")
+                } else {
+                    recalledMemoryTail
+                }
                 val promptMs = ((System.nanoTime() - promptStartNs) / 1_000_000L).coerceAtLeast(0L)
                 val turnUserProbe = "T$turn pkg=${obs.packageName} controls=${obs.controls.size}"
                 val conversationHistoryForTurn = sessionState.prefixCache.buildMessagesWithEphemeralUser(turnUserProbe)
@@ -1240,7 +1255,7 @@ class AgentOrchestrator(
                                 returnedFromZoom = returnedFromZoomForTurn,
                                 guardHint = effectiveGuardHint,
                                 memoryContext = sessionState.taskMemory.formatForPrompt(),
-                                recalledMemoryTail = recalledMemoryTail,
+                                recalledMemoryTail = effectiveRecalledMemoryTail,
                                 visiblePageText = obs.visibleText,
                                 softKeyboardVisible = svc.isSoftKeyboardVisible(),
                                 profile = tierDecision.profile,
@@ -1248,6 +1263,7 @@ class AgentOrchestrator(
                                 textOnlyMode = useTier1TextOnly,
                                 sessionId = taskSessionId,
                                 executionTier = currentTurnTier,
+                                decodeMode = effectiveDecodeMode,
                                 onStreamText = { partial ->
                                     if (sessionGuard.isActive(token) && partial.isNotBlank()) {
                                         val clean = app.opensky.core.IslandStatusSanitizer.sanitize(partial, isWorking = true)
@@ -2417,7 +2433,9 @@ class AgentOrchestrator(
                     promptTokens = plan.promptTokens.takeIf { it > 0 } ?: (plan.tokenUsage?.promptTokens ?: 0),
                     completionTokens = plan.completionTokens.takeIf { it > 0 } ?: (plan.tokenUsage?.completionTokens ?: 0),
                     speculativeStep0Used = turnSpeculativeUsed,
-                    actionCount = turnActionCount
+                    actionCount = turnActionCount,
+                    decodeMode = plan.decodeModeUsed,
+                    parseFallback = plan.parseFallback
                 )
                 latencyTelemetry.record(sample)
                 app.opensky.android.agent.SoraLog.info("LATENCY", latencyTelemetry.formatTurnLog(sample))

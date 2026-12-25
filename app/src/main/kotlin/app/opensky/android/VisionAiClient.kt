@@ -5,6 +5,7 @@ import app.opensky.core.ActionStep
 import app.opensky.core.CompactActionDsl
 import app.opensky.core.ControlNormalizer
 import app.opensky.core.ConversationTurn
+import app.opensky.core.DecodeProtocolMode
 import app.opensky.core.MobileAction
 import app.opensky.core.NormalizedControl
 import app.opensky.core.PerceptionProfile
@@ -52,7 +53,9 @@ data class AiPlanResult(
     val decodeMs: Long = 0L,
     val cacheHitTokens: Int = 0,
     val promptTokens: Int = 0,
-    val completionTokens: Int = 0
+    val completionTokens: Int = 0,
+    val parseFallback: Boolean = false,
+    val decodeModeUsed: DecodeProtocolMode = DecodeProtocolMode.FAST_JSON
 )
 
 object ModelDialectAdapter {
@@ -456,7 +459,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         previouslyDispatchedSteps: List<ActionStep> = emptyList(),
         sessionId: String? = null,
         executionTier: app.opensky.core.ExecutionTier = app.opensky.core.ExecutionTier.TIER_2_VISION,
-        lockedEnableThinking: Boolean? = null
+        lockedEnableThinking: Boolean? = null,
+        decodeMode: DecodeProtocolMode = DecodeProtocolMode.FAST_JSON
     ): AiPlanResult = withContext(Dispatchers.IO) {
         val key = prefs.apiKey.trim()
         val baseUrl = prefs.apiBaseUrl.trim().trimEnd('/')
@@ -465,7 +469,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
             return@withContext AiPlanResult(
                 spokenReply = "未配置模型 API Key。请在 Opensky 首页选择「阿里百炼 Qwen」或「Google Gemini」填入 Key 后即可自主执行任务。",
                 steps = emptyList(),
-                isDone = true
+                isDone = true,
+                decodeModeUsed = decodeMode
             )
         }
 
@@ -519,7 +524,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
             softKeyboardVisible = softKeyboardVisible,
             hasScreenshot = !effectiveScreenshot.isNullOrBlank(),
             forceActionRecovery = forceActionRecovery,
-            textOnlyMode = textOnlyMode
+            textOnlyMode = textOnlyMode,
+            decodeMode = decodeMode
         )
 
         val model = prefs.modelName.ifBlank {
@@ -540,6 +546,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 forceActionRecovery = forceActionRecovery,
                 executionTier = executionTier,
                 lockedEnableThinking = lockedEnableThinking,
+                decodeMode = decodeMode,
                 onStreamText = onStreamText,
                 onStepPreview = onStepPreview,
                 previouslyDispatchedSteps = previouslyDispatchedSteps
@@ -558,6 +565,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 sessionCacheKey = stableCacheKey,
                 executionTier = executionTier,
                 lockedEnableThinking = lockedEnableThinking,
+                decodeMode = decodeMode,
                 onStreamText = onStreamText,
                 onStepPreview = onStepPreview,
                 previouslyDispatchedSteps = previouslyDispatchedSteps
@@ -584,7 +592,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         softKeyboardVisible: Boolean = false,
         hasScreenshot: Boolean = true,
         forceActionRecovery: Boolean = false,
-        textOnlyMode: Boolean = false
+        textOnlyMode: Boolean = false,
+        decodeMode: DecodeProtocolMode = DecodeProtocolMode.FAST_JSON
     ): String = buildString {
         append("Goal: ").append(userGoal).append(" [T").append(turnIndex).append("/").append(maxTurns).append("]\n")
         if (foregroundPackage.isNotBlank()) append("Pkg: ").append(foregroundPackage).append("\n")
@@ -625,6 +634,12 @@ class VisionAiClient(private val prefs: PrefsStore) {
         if (dynamicRuleTail.isNotBlank()) {
             append("\n").append(dynamicRuleTail)
         }
+        if (decodeMode != DecodeProtocolMode.FAST_JSON) {
+            val decodeTail = SystemPromptComposer.buildDecodeModeTail(decodeMode)
+            if (decodeTail.isNotBlank()) {
+                append("\n").append(decodeTail)
+            }
+        }
         if (textOnlyMode) {
             append("\n[TIER1_TEXT_ONLY: Screenshot omitted because the A11y tree is healthy. Use numbered controls/click_control/type directly.]")
         }
@@ -646,7 +661,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         forceActionRecovery: Boolean = false,
         sessionCacheKey: String = "",
         executionTier: app.opensky.core.ExecutionTier = app.opensky.core.ExecutionTier.TIER_2_VISION,
-        lockedEnableThinking: Boolean? = null
+        lockedEnableThinking: Boolean? = null,
+        decodeMode: DecodeProtocolMode = DecodeProtocolMode.FAST_JSON
     ): JSONObject {
         val cacheKey = "${baseUrl.trimEnd('/')}|$model"
         val useVendorExt = isDashScopeOrQwen(baseUrl, model) && cacheKey !in strippedParamModels
@@ -708,8 +724,14 @@ class VisionAiClient(private val prefs: PrefsStore) {
             .put("max_tokens", maxTokensCap)
             .put("stream", stream)
             .put("messages", messages)
-            .put("tools", JSONArray().put(buildOpenAiToolSchema()))
-            .put("tool_choice", toolChoiceValue)
+        if (decodeMode == DecodeProtocolMode.COMPACT_DSL) {
+            payload.put("tool_choice", "none")
+        } else {
+            val slimFastSchema = executionTier != app.opensky.core.ExecutionTier.TIER_3_RECOVERY
+            payload
+                .put("tools", JSONArray().put(buildOpenAiToolSchema(slimFastSchema = slimFastSchema)))
+                .put("tool_choice", toolChoiceValue)
+        }
         if (stream && "$cacheKey|stream_options" !in strippedParamModels) {
             payload.put("stream_options", JSONObject().put("include_usage", true))
         }
@@ -743,6 +765,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         sessionCacheKey: String = "",
         executionTier: app.opensky.core.ExecutionTier = app.opensky.core.ExecutionTier.TIER_2_VISION,
         lockedEnableThinking: Boolean? = null,
+        decodeMode: DecodeProtocolMode = DecodeProtocolMode.FAST_JSON,
         onStreamText: ((String) -> Unit)?,
         onStepPreview: ((ActionStep) -> Unit)? = null,
         previouslyDispatchedSteps: List<ActionStep> = emptyList()
@@ -762,7 +785,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
             forceActionRecovery = forceActionRecovery,
             sessionCacheKey = sessionCacheKey,
             executionTier = executionTier,
-            lockedEnableThinking = lockedEnableThinking
+            lockedEnableThinking = lockedEnableThinking,
+            decodeMode = decodeMode
         )
 
         val reqBuilder = Request.Builder()
@@ -829,14 +853,15 @@ class VisionAiClient(private val prefs: PrefsStore) {
                         if (!r2.isSuccessful) error("AI HTTP ${r2.code}: ${r2.body?.string()?.take(240)}")
                         val ct2 = r2.header("Content-Type").orEmpty().lowercase()
                         val res2 = if (!ct2.contains("text/event-stream")) {
-                            val parsed2 = parseOpenAiResponse(r2.body?.string().orEmpty())
+                            val parsed2 = parseOpenAiResponse(r2.body?.string().orEmpty(), decodeMode = decodeMode)
                             val u2 = parsed2.tokenUsage
                             parsed2.copy(
                                 ttftMs = ((System.nanoTime() - reqStartNs) / 1_000_000L).coerceAtLeast(0L),
                                 decodeMs = 0L,
                                 cacheHitTokens = u2?.cachedPromptTokens ?: 0,
                                 promptTokens = u2?.promptTokens ?: 0,
-                                completionTokens = u2?.completionTokens ?: 0
+                                completionTokens = u2?.completionTokens ?: 0,
+                                decodeModeUsed = decodeMode
                             )
                         } else readSseStreamCancellable(
                             call = call2,
@@ -846,7 +871,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
                             reqStartNs = reqStartNs,
                             earlyReturnOnCompleteStep = profile.tier == PerceptionTier.FAST,
                             attemptId = attemptId2,
-                            previouslyDispatchedSteps = previouslyDispatchedSteps
+                            previouslyDispatchedSteps = previouslyDispatchedSteps,
+                            decodeMode = decodeMode
                         )
                         app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, res2.tokenUsage)
                         return res2
@@ -856,14 +882,15 @@ class VisionAiClient(private val prefs: PrefsStore) {
             }
             val ct = r.header("Content-Type").orEmpty().lowercase()
             val res = if (!ct.contains("text/event-stream")) {
-                val parsed = parseOpenAiResponse(r.body?.string().orEmpty())
+                val parsed = parseOpenAiResponse(r.body?.string().orEmpty(), decodeMode = decodeMode)
                 val u = parsed.tokenUsage
                 parsed.copy(
                     ttftMs = ((System.nanoTime() - reqStartNs) / 1_000_000L).coerceAtLeast(0L),
                     decodeMs = 0L,
                     cacheHitTokens = u?.cachedPromptTokens ?: 0,
                     promptTokens = u?.promptTokens ?: 0,
-                    completionTokens = u?.completionTokens ?: 0
+                    completionTokens = u?.completionTokens ?: 0,
+                    decodeModeUsed = decodeMode
                 )
             } else {
                 readSseStreamCancellable(
@@ -874,7 +901,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     reqStartNs = reqStartNs,
                     earlyReturnOnCompleteStep = profile.tier == PerceptionTier.FAST,
                     attemptId = attemptId,
-                    previouslyDispatchedSteps = previouslyDispatchedSteps
+                    previouslyDispatchedSteps = previouslyDispatchedSteps,
+                    decodeMode = decodeMode
                 )
             }
             app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, res.tokenUsage)
@@ -891,7 +919,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         earlyReturnOnCompleteStep: Boolean = false,
         attemptId: Long = nextAttemptId.incrementAndGet(),
         previouslyDispatchedSteps: List<ActionStep> = emptyList(),
-        drainTimeoutMs: Long = ssePostFinishDrainMs
+        drainTimeoutMs: Long = ssePostFinishDrainMs,
+        decodeMode: DecodeProtocolMode = DecodeProtocolMode.FAST_JSON
     ): AiPlanResult {
         val bodyStream = resp.body?.byteStream() ?: error("Empty SSE stream")
         val reader = BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8))
@@ -900,7 +929,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
             onStepPreview = onStepPreview,
             attemptId = attemptId,
             previouslyDispatchedSteps = previouslyDispatchedSteps,
-            onDivergenceAbort = { runCatching { call.cancel() } }
+            onDivergenceAbort = { runCatching { call.cancel() } },
+            decodeMode = decodeMode
         )
         val effectiveDrainMs = drainTimeoutMs.coerceAtLeast(0L)
         var firstChunkNs = 0L
@@ -968,7 +998,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
             decodeMs = decodeMs,
             cacheHitTokens = usage?.cachedPromptTokens ?: 0,
             promptTokens = usage?.promptTokens ?: 0,
-            completionTokens = usage?.completionTokens ?: 0
+            completionTokens = usage?.completionTokens ?: 0,
+            decodeModeUsed = decodeMode
         )
     }
 
@@ -983,6 +1014,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         forceActionRecovery: Boolean = false,
         executionTier: app.opensky.core.ExecutionTier = app.opensky.core.ExecutionTier.TIER_2_VISION,
         lockedEnableThinking: Boolean? = null,
+        decodeMode: DecodeProtocolMode = DecodeProtocolMode.FAST_JSON,
         onStreamText: ((String) -> Unit)? = null,
         onStepPreview: ((ActionStep) -> Unit)? = null,
         previouslyDispatchedSteps: List<ActionStep> = emptyList()
@@ -1031,17 +1063,21 @@ class VisionAiClient(private val prefs: PrefsStore) {
         val payload = JSONObject()
             .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
             .put("contents", contents)
-            .put("tools", JSONArray().put(JSONObject().put("function_declarations", JSONArray().put(buildGeminiFunctionDeclaration()))))
-            .put(
-                "tool_config",
-                JSONObject().put(
-                    "function_calling_config",
-                    JSONObject()
-                        .put("mode", "ANY")
-                        .put("allowed_function_names", JSONArray().put("mobile_action"))
-                )
-            )
             .put("generationConfig", genCfg)
+        if (decodeMode != DecodeProtocolMode.COMPACT_DSL) {
+            val slimFastSchema = executionTier != app.opensky.core.ExecutionTier.TIER_3_RECOVERY
+            payload
+                .put("tools", JSONArray().put(JSONObject().put("function_declarations", JSONArray().put(buildGeminiFunctionDeclaration(slimFastSchema = slimFastSchema)))))
+                .put(
+                    "tool_config",
+                    JSONObject().put(
+                        "function_calling_config",
+                        JSONObject()
+                            .put("mode", "ANY")
+                            .put("allowed_function_names", JSONArray().put("mobile_action"))
+                    )
+                )
+        }
         ProviderCacheAdapter.applyGeminiThinkingConfig(
             requestBody = payload,
             tier = executionTier,
@@ -1155,27 +1191,45 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     else ((doneNs - reqStartNs) / 1_000_000L).coerceAtLeast(0L)
                 val decodeMs = if (firstChunkNs > 0L) ((doneNs - firstChunkNs) / 1_000_000L).coerceAtLeast(0L) else 0L
                 val finalSteps = if (truncated || streamGuard.diverged) emptyList() else stepsAcc
-                val result = finalizePlan(textAcc.toString().trim(), finalSteps, noteOut, planStatusOut, truncatedToolJson = truncated)
+                val rawGeminiText = textAcc.toString().trim()
+                var geminiParseFallback = false
+                val effectiveSteps = if (!truncated && !streamGuard.diverged && finalSteps.isEmpty() && rawGeminiText.isNotEmpty() && decodeMode == DecodeProtocolMode.COMPACT_DSL) {
+                    val (parsedDslOrJson, fellBack) = parseActionsWithDslFallbackWithMeta(rawGeminiText, decodeMode) { raw ->
+                        if (raw.contains("\"steps\"") || raw.contains("\"action\"")) {
+                            extractStepsFromTextFallback(raw)
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    geminiParseFallback = fellBack
+                    parsedDslOrJson
+                } else {
+                    finalSteps
+                }
+                val result = finalizePlan(rawGeminiText, effectiveSteps, noteOut, planStatusOut, truncatedToolJson = truncated)
                     .copy(
                         tokenUsage = latestUsage,
                         ttftMs = ttftMs,
                         decodeMs = decodeMs,
                         cacheHitTokens = latestUsage?.cachedPromptTokens ?: 0,
                         promptTokens = latestUsage?.promptTokens ?: 0,
-                        completionTokens = latestUsage?.completionTokens ?: 0
+                        completionTokens = latestUsage?.completionTokens ?: 0,
+                        parseFallback = geminiParseFallback,
+                        decodeModeUsed = decodeMode
                     )
                 app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, latestUsage)
                 return result
             }
             val raw = resp.body?.string().orEmpty()
-            val parsed = parseGeminiResponse(raw)
+            val parsed = parseGeminiResponse(raw, decodeMode = decodeMode)
             val u = parsed.tokenUsage
             val enriched = parsed.copy(
                 ttftMs = ((System.nanoTime() - reqStartNs) / 1_000_000L).coerceAtLeast(0L),
                 decodeMs = 0L,
                 cacheHitTokens = u?.cachedPromptTokens ?: 0,
                 promptTokens = u?.promptTokens ?: 0,
-                completionTokens = u?.completionTokens ?: 0
+                completionTokens = u?.completionTokens ?: 0,
+                decodeModeUsed = decodeMode
             )
             app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, enriched.tokenUsage)
             return enriched
@@ -1185,17 +1239,21 @@ class VisionAiClient(private val prefs: PrefsStore) {
         }
     }
 
-    internal fun parseOpenAiResponse(rawJson: String): AiPlanResult {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return AiPlanResult(spokenReply = "", steps = emptyList(), isDone = false)
+    internal fun parseOpenAiResponse(
+        rawJson: String,
+        decodeMode: DecodeProtocolMode = DecodeProtocolMode.FAST_JSON
+    ): AiPlanResult {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return AiPlanResult(spokenReply = "", steps = emptyList(), isDone = false, decodeModeUsed = decodeMode)
         val choice = root.optJSONArray("choices")?.optJSONObject(0)
-            ?: return AiPlanResult(spokenReply = "", steps = emptyList(), isDone = false)
+            ?: return AiPlanResult(spokenReply = "", steps = emptyList(), isDone = false, decodeModeUsed = decodeMode)
         var hadTruncatedToolJson = choice.optString("finish_reason", "").equals("length", ignoreCase = true)
         val message = choice.optJSONObject("message")
-            ?: return AiPlanResult(spokenReply = "", steps = emptyList(), isDone = false, truncatedToolJson = hadTruncatedToolJson)
+            ?: return AiPlanResult(spokenReply = "", steps = emptyList(), isDone = false, truncatedToolJson = hadTruncatedToolJson, decodeModeUsed = decodeMode)
         val content = message.optString("content", "").trim()
         val steps = mutableListOf<ActionStep>()
         var noteOut = ""
         var planStatusOut = ""
+        var parseFallback = false
         val toolCalls = message.optJSONArray("tool_calls")
         if (toolCalls != null) {
             for (i in 0 until toolCalls.length()) {
@@ -1214,13 +1272,15 @@ class VisionAiClient(private val prefs: PrefsStore) {
             }
         }
         if (!hadTruncatedToolJson && steps.isEmpty() && content.isNotEmpty()) {
-            steps.addAll(parseActionsWithDslFallback(content) { raw ->
+            val (parsedContentSteps, fellBack) = parseActionsWithDslFallbackWithMeta(content, decodeMode) { raw ->
                 if (raw.contains("\"steps\"") || raw.contains("\"action\"")) {
                     extractStepsFromTextFallback(raw)
                 } else {
                     emptyList()
                 }
-            })
+            }
+            steps.addAll(parsedContentSteps)
+            parseFallback = fellBack
         }
         val finalSteps = if (hadTruncatedToolJson) emptyList() else steps
         val usageObj = root.optJSONObject("usage")
@@ -1234,23 +1294,34 @@ class VisionAiClient(private val prefs: PrefsStore) {
             )
         } else null
         return finalizePlan(content, finalSteps, note = noteOut, planStatus = planStatusOut, truncatedToolJson = hadTruncatedToolJson)
-            .copy(tokenUsage = usage)
+            .copy(
+                tokenUsage = usage,
+                cacheHitTokens = usage?.cachedPromptTokens ?: 0,
+                promptTokens = usage?.promptTokens ?: 0,
+                completionTokens = usage?.completionTokens ?: 0,
+                parseFallback = parseFallback,
+                decodeModeUsed = decodeMode
+            )
     }
 
-    internal fun parseGeminiResponse(rawJson: String): AiPlanResult {
+    internal fun parseGeminiResponse(
+        rawJson: String,
+        decodeMode: DecodeProtocolMode = DecodeProtocolMode.FAST_JSON
+    ): AiPlanResult {
         val root = runCatching { JSONObject(rawJson) }.getOrNull()
-            ?: return AiPlanResult(spokenReply = "", steps = emptyList(), isDone = false)
+            ?: return AiPlanResult(spokenReply = "", steps = emptyList(), isDone = false, decodeModeUsed = decodeMode)
         val candidates = root.optJSONArray("candidates")
-            ?: return AiPlanResult(spokenReply = "", steps = emptyList(), isDone = false)
+            ?: return AiPlanResult(spokenReply = "", steps = emptyList(), isDone = false, decodeModeUsed = decodeMode)
         val cand0 = candidates.optJSONObject(0)
-            ?: return AiPlanResult(spokenReply = "", steps = emptyList(), isDone = false)
+            ?: return AiPlanResult(spokenReply = "", steps = emptyList(), isDone = false, decodeModeUsed = decodeMode)
         val truncated = cand0.optString("finishReason", "").equals("MAX_TOKENS", ignoreCase = true)
         val parts = cand0.optJSONObject("content")?.optJSONArray("parts")
-            ?: return AiPlanResult(spokenReply = "", steps = emptyList(), isDone = false, truncatedToolJson = truncated)
+            ?: return AiPlanResult(spokenReply = "", steps = emptyList(), isDone = false, truncatedToolJson = truncated, decodeModeUsed = decodeMode)
         val textParts = mutableListOf<String>()
         val steps = mutableListOf<ActionStep>()
         var noteOut = ""
         var planStatusOut = ""
+        var parseFallback = false
         for (i in 0 until parts.length()) {
             val part = parts.optJSONObject(i) ?: continue
             val t = part.optString("text", "").trim()
@@ -1265,6 +1336,18 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 steps.addAll(parseStepsFromArgs(args))
             }
         }
+        val joinedText = textParts.joinToString("\n")
+        if (!truncated && steps.isEmpty() && joinedText.isNotEmpty() && decodeMode == DecodeProtocolMode.COMPACT_DSL) {
+            val (parsedContentSteps, fellBack) = parseActionsWithDslFallbackWithMeta(joinedText, decodeMode) { raw ->
+                if (raw.contains("\"steps\"") || raw.contains("\"action\"")) {
+                    extractStepsFromTextFallback(raw)
+                } else {
+                    emptyList()
+                }
+            }
+            steps.addAll(parsedContentSteps)
+            parseFallback = fellBack
+        }
         val finalSteps = if (truncated) emptyList() else steps
         val usageMeta = root.optJSONObject("usageMetadata")
         val usage = if (usageMeta != null) {
@@ -1276,11 +1359,18 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 source = "gemini_usage_metadata"
             )
         } else null
-        return finalizePlan(textParts.joinToString("\n"), finalSteps, note = noteOut, planStatus = planStatusOut, truncatedToolJson = truncated)
-            .copy(tokenUsage = usage)
+        return finalizePlan(joinedText, finalSteps, note = noteOut, planStatus = planStatusOut, truncatedToolJson = truncated)
+            .copy(
+                tokenUsage = usage,
+                cacheHitTokens = usage?.cachedPromptTokens ?: 0,
+                promptTokens = usage?.promptTokens ?: 0,
+                completionTokens = usage?.completionTokens ?: 0,
+                parseFallback = parseFallback,
+                decodeModeUsed = decodeMode
+            )
     }
 
-    private fun buildOpenAiToolSchema(): JSONObject =
+    private fun buildOpenAiToolSchema(slimFastSchema: Boolean = false): JSONObject =
         JSONObject()
             .put("type", "function")
             .put(
@@ -1288,21 +1378,22 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 JSONObject()
                     .put("name", "mobile_action")
                     .put("description", "Execute 1 to 8 deterministic next Android UI steps on the current screen toward the user's goal, zoom in to inspect details, or call done when finished.")
-                    .put("parameters", buildParamsSchema())
+                    .put("parameters", buildParamsSchema(slimFastSchema = slimFastSchema))
             )
 
-    private fun buildGeminiFunctionDeclaration(): JSONObject =
+    private fun buildGeminiFunctionDeclaration(slimFastSchema: Boolean = false): JSONObject =
         JSONObject()
             .put("name", "mobile_action")
             .put("description", "Execute 1 to 8 deterministic next Android UI steps on the current screen toward the user's goal, zoom in to inspect details, or call done when finished.")
-            .put("parameters", buildParamsSchema())
+            .put("parameters", buildParamsSchema(slimFastSchema = slimFastSchema))
 
     class SseStreamAssembler(
         private val onStreamText: ((String) -> Unit)? = null,
         private val onStepPreview: ((ActionStep) -> Unit)? = null,
         private val attemptId: Long = 1L,
         previouslyDispatchedSteps: List<ActionStep> = emptyList(),
-        private val onDivergenceAbort: ((String) -> Unit)? = null
+        private val onDivergenceAbort: ((String) -> Unit)? = null,
+        private val decodeMode: DecodeProtocolMode = DecodeProtocolMode.FAST_JSON
     ) {
         private val textBuf = StringBuilder()
         private val pendingDataLines = mutableListOf<String>()
@@ -1539,14 +1630,17 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 }
             }
             val content = textBuf.toString().trim()
+            var parseFallback = false
             if (!finishedByLength && !jsonParseFailed && steps.isEmpty() && content.isNotEmpty()) {
-                steps.addAll(parseActionsWithDslFallback(content) { raw ->
+                val (parsedContentSteps, fellBack) = parseActionsWithDslFallbackWithMeta(content, decodeMode) { raw ->
                     if (raw.contains("\"steps\"") || raw.contains("\"action\"")) {
                         extractStepsFromTextFallback(raw)
                     } else {
                         emptyList()
                     }
-                })
+                }
+                steps.addAll(parsedContentSteps)
+                parseFallback = fellBack
             }
             // Only flag truncation if finish_reason==length, tool JSON failed to parse, OR stream ended without terminal signal AND yielded zero valid steps
             val hadTruncatedToolJson = finishedByLength ||
@@ -1560,7 +1654,14 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 note = noteOut,
                 planStatus = planStatusOut,
                 truncatedToolJson = hadTruncatedToolJson
-            ).copy(tokenUsage = capturedUsage)
+            ).copy(
+                tokenUsage = capturedUsage,
+                cacheHitTokens = capturedUsage?.cachedPromptTokens ?: 0,
+                promptTokens = capturedUsage?.promptTokens ?: 0,
+                completionTokens = capturedUsage?.completionTokens ?: 0,
+                parseFallback = parseFallback,
+                decodeModeUsed = decodeMode
+            )
         }
     }
 
@@ -1633,19 +1734,27 @@ class VisionAiClient(private val prefs: PrefsStore) {
         fun shouldAttachScreenshot(textOnlyMode: Boolean, screenshotBase64: String?): Boolean =
             !textOnlyMode && !screenshotBase64.isNullOrBlank()
 
-        internal fun parseActionsWithDslFallback(
+        internal fun parseActionsWithDslFallbackWithMeta(
             rawContent: String,
+            decodeMode: DecodeProtocolMode = DecodeProtocolMode.FAST_JSON,
             jsonFallback: (String) -> List<ActionStep>
-        ): List<ActionStep> {
+        ): Pair<List<ActionStep>, Boolean> {
             val trimmed = rawContent.trim()
             if (CompactActionDsl.isLikelyDsl(trimmed)) {
                 val dslSteps = CompactActionDsl.parseLine(trimmed)
                 if (!dslSteps.isNullOrEmpty()) {
-                    return dslSteps
+                    return dslSteps to false
                 }
             }
-            return jsonFallback(rawContent)
+            val fallbackSteps = jsonFallback(rawContent)
+            val fellBack = decodeMode == DecodeProtocolMode.COMPACT_DSL
+            return fallbackSteps to fellBack
         }
+
+        internal fun parseActionsWithDslFallback(
+            rawContent: String,
+            jsonFallback: (String) -> List<ActionStep>
+        ): List<ActionStep> = parseActionsWithDslFallbackWithMeta(rawContent, DecodeProtocolMode.FAST_JSON, jsonFallback).first
 
         internal fun isMobileActionToolName(rawName: String): Boolean {
             val norm = rawName.trim().lowercase()
@@ -1882,81 +1991,85 @@ class VisionAiClient(private val prefs: PrefsStore) {
 
         internal fun buildSystemPromptText(): String = SystemPromptComposer.STATIC_CORE_SYSTEM_PROMPT
 
-        fun buildParamsSchema(): JSONObject =
-            JSONObject()
-                .put("type", "object")
+        fun buildParamsSchema(slimFastSchema: Boolean = false): JSONObject {
+            val stepProperties = JSONObject()
                 .put(
-                    "properties",
+                    "action",
                     JSONObject()
-                        .put("note", JSONObject().put("type", "string").put("description", "Save extracted facts/summaries needed in later cross-app steps"))
-                        .put("plan_status", JSONObject().put("type", "string").put("description", "Brief progress checkpoint e.g. 1/3 done -> next subgoal"))
+                        .put("type", "string")
                         .put(
-                        "steps",
-                        JSONObject()
-                            .put("type", "array")
-                            .put(
-                                "items",
-                                JSONObject()
-                                    .put("type", "object")
-                                    .put(
-                                        "properties",
-                                        JSONObject()
-                                            .put(
-                                                "action",
-                                                JSONObject()
-                                                    .put("type", "string")
-                                                    .put(
-                                                        "enum",
-                                                        JSONArray(
-                                                            listOf(
-                                                                "tap", "long_press", "swipe", "scroll",
-                                                                "type", "open_app", "system_action",
-                                                                "click_number", "click_control",
-                                                                "zoom", "pinch", "wait", "ask_user", "recall_screen", "done"
-                                                            )
-                                                        )
-                                                    )
-                                            )
-                                            .put("x", JSONObject().put("type", "integer").put("description", "Normalized x coordinate in 0..1000"))
-                                            .put("y", JSONObject().put("type", "integer").put("description", "Normalized y coordinate in 0..1000"))
-                                            .put("x2", JSONObject().put("type", "integer").put("description", "Normalized end x coordinate in 0..1000"))
-                                            .put("y2", JSONObject().put("type", "integer").put("description", "Normalized end y coordinate in 0..1000"))
-                                            .put("w", JSONObject().put("type", "integer").put("description", "Normalized width in 0..1000"))
-                                            .put("h", JSONObject().put("type", "integer").put("description", "Normalized height in 0..1000"))
-                                            .put("dy", JSONObject().put("type", "integer").put("description", "Scroll delta in normalized 0..1000 units (positive scrolls down, negative scrolls up)"))
-                                            .put("scale", JSONObject().put("type", "number").put("description", "Pinch scale factor for action='pinch': >1.0 zooms in (e.g. 1.8), <1.0 zooms out (e.g. 0.5)."))
-                                            .put("text", JSONObject().put("type", "string").put("description", "For action=type: text to enter. For action=done: concise user-facing final answer; for query/calculation goals MUST state the exact observed number/unit/status read from screen."))
-                                        .put(
-                                            "options",
-                                            JSONObject()
-                                                .put("type", "array")
-                                                .put("description", "Optional 2-4 concise quick-reply choices for ask_user")
-                                                .put("items", JSONObject().put("type", "string"))
-                                        )
-                                            .put("number", JSONObject().put("type", "integer"))
-                                            .put("submit", JSONObject().put("type", "boolean"))
-                                            .put("durationMs", JSONObject().put("type", "integer"))
-                                            .put(
-                                                "abort_policy",
-                                                JSONObject()
-                                                    .put("type", "string")
-                                                    .put("enum", JSONArray(listOf("abort_on_ui_change", "abort_on_pkg_change", "continue")))
-                                                    .put("description", "Use abort_on_pkg_change for same-screen keypad/calculator/toggle batches where display text updates in place.")
-                                            )
-                                            .put(
-                                                "effect",
-                                                JSONObject()
-                                                    .put("type", "string")
-                                                    .put("enum", JSONArray(listOf("none", "agree", "move", "record", "send", "run", "delete", "pay")))
-                                            )
-                                            .put("reason", JSONObject().put("type", "string"))
-                                            .put("evidence", JSONObject().put("type", "string").put("description", "Required for action=done: quote the exact visible text or UI state on the CURRENT screenshot proving EVERY part of Goal is complete"))
-                                    )
-                                    .put("required", JSONArray().put("action"))
+                            "enum",
+                            JSONArray(
+                                listOf(
+                                    "tap", "long_press", "swipe", "scroll",
+                                    "type", "open_app", "system_action",
+                                    "click_number", "click_control",
+                                    "zoom", "pinch", "wait", "ask_user", "recall_screen", "done"
+                                )
                             )
-                    )
+                        )
                 )
+                .put("x", JSONObject().put("type", "integer").put("description", "Normalized x coordinate in 0..1000"))
+                .put("y", JSONObject().put("type", "integer").put("description", "Normalized y coordinate in 0..1000"))
+                .put("x2", JSONObject().put("type", "integer").put("description", "Normalized end x coordinate in 0..1000"))
+                .put("y2", JSONObject().put("type", "integer").put("description", "Normalized end y coordinate in 0..1000"))
+                .put("w", JSONObject().put("type", "integer").put("description", "Normalized width in 0..1000"))
+                .put("h", JSONObject().put("type", "integer").put("description", "Normalized height in 0..1000"))
+                .put("dy", JSONObject().put("type", "integer").put("description", "Scroll delta in normalized 0..1000 units (positive scrolls down, negative scrolls up)"))
+                .put("scale", JSONObject().put("type", "number").put("description", "Pinch scale factor for action='pinch': >1.0 zooms in (e.g. 1.8), <1.0 zooms out (e.g. 0.5)."))
+                .put("text", JSONObject().put("type", "string").put("description", "For action=type: text to enter. For action=done: concise user-facing final answer; for query/calculation goals MUST state the exact observed number/unit/status read from screen."))
+                .put(
+                    "options",
+                    JSONObject()
+                        .put("type", "array")
+                        .put("description", "Optional 2-4 concise quick-reply choices for ask_user")
+                        .put("items", JSONObject().put("type", "string"))
+                )
+                .put("number", JSONObject().put("type", "integer"))
+                .put("submit", JSONObject().put("type", "boolean"))
+                .put("durationMs", JSONObject().put("type", "integer"))
+                .put(
+                    "abort_policy",
+                    JSONObject()
+                        .put("type", "string")
+                        .put("enum", JSONArray(listOf("abort_on_ui_change", "abort_on_pkg_change", "continue")))
+                        .put("description", "Use abort_on_pkg_change for same-screen keypad/calculator/toggle batches where display text updates in place.")
+                )
+                .put(
+                    "effect",
+                    JSONObject()
+                        .put("type", "string")
+                        .put("enum", JSONArray(listOf("none", "agree", "move", "record", "send", "run", "delete", "pay")))
+                )
+            if (!slimFastSchema) {
+                stepProperties
+                    .put("reason", JSONObject().put("type", "string"))
+                    .put("evidence", JSONObject().put("type", "string").put("description", "Required for action=done: quote the exact visible text or UI state on the CURRENT screenshot proving EVERY part of Goal is complete"))
+            }
+
+            val rootProperties = JSONObject()
+            if (!slimFastSchema) {
+                rootProperties
+                    .put("note", JSONObject().put("type", "string").put("description", "Save extracted facts/summaries needed in later cross-app steps"))
+                    .put("plan_status", JSONObject().put("type", "string").put("description", "Brief progress checkpoint e.g. 1/3 done -> next subgoal"))
+            }
+            rootProperties.put(
+                "steps",
+                JSONObject()
+                    .put("type", "array")
+                    .put(
+                        "items",
+                        JSONObject()
+                            .put("type", "object")
+                            .put("properties", stepProperties)
+                            .put("required", JSONArray().put("action"))
+                    )
+            )
+            return JSONObject()
+                .put("type", "object")
+                .put("properties", rootProperties)
                 .put("required", JSONArray().put("steps"))
+        }
     }
 }
 

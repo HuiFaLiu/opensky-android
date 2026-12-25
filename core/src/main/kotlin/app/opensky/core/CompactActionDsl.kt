@@ -20,12 +20,31 @@ package app.opensky.core
  * - `ask "<msg>"` -> ASK_USER
  * - `done "<msg>"` -> DONE
  */
+data class DslParseOutcome(
+    val steps: List<ActionStep>,
+    val fellBackToJson: Boolean,
+    val fallbackReason: String? = null
+)
+
 object CompactActionDsl {
     private const val DEFAULT_SCROLL_DY = 600
+
+    /**
+     * Crisp syntax specification for explicit `tool_choice="none"` DSL decode mode.
+     */
+    const val EXPLICIT_DSL_SYNTAX_GUIDE: String =
+        "Output ONLY actions in compact DSL (one action per line, no markdown fences or prose):\n" +
+            "- tap(x,y) | click(n) | type(\"txt\",submit=1)\n" +
+            "- swipe(x1,y1,x2,y2) | scroll(dy)\n" +
+            "- open(\"app\") | sys(\"back|home|enter\")\n" +
+            "- done(\"summary\") | ask(\"question\")\n" +
+            "Coords use 0..1000 normalized range. Omit submit=1 or set submit=0 when not submitting."
 
     private val KNOWN_VERBS = setOf(
         "c", "cc", "t", "tap", "lp", "sw", "sc", "p", "open", "sys", "w", "ask", "done"
     )
+
+    private val CALL_REGEX = Regex("""^([a-zA-Z_]+)\s*\((.*)\)\s*$""")
 
     fun isLikelyDsl(raw: String): Boolean {
         val trimmed = raw.trim()
@@ -175,6 +194,232 @@ object CompactActionDsl {
             result.add(step)
         }
         return if (result.isEmpty()) null else result
+    }
+
+    /**
+     * Parses either pipe-separated compact DSL lines or explicit one-action-per-line
+     * function-call DSL ([EXPLICIT_DSL_SYNTAX_GUIDE]). Returns an empty list on invalid,
+     * empty, or JSON/markdown-fenced inputs.
+     */
+    fun parse(rawText: String): List<ActionStep> {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("```")) {
+            return emptyList()
+        }
+        val lines = trimmed.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        if (lines.isEmpty()) return emptyList()
+
+        val result = mutableListOf<ActionStep>()
+        for (line in lines) {
+            val lineSteps = parseLine(line)
+                ?: parseFunctionCallLine(line)
+                ?: return emptyList()
+            result.addAll(lineSteps)
+        }
+        return result
+    }
+
+    /**
+     * Attempts DSL parsing first without throwing. If DSL yields non-empty valid steps,
+     * returns them with `fellBackToJson = false`. Otherwise invokes [jsonFallbackParser]
+     * safely and records the fallback reason.
+     */
+    fun parseWithFallbackStats(
+        rawText: String,
+        jsonFallbackParser: (String) -> List<ActionStep> = { emptyList() }
+    ): DslParseOutcome {
+        var dslError: Throwable? = null
+        val dslSteps = runCatching { parse(rawText) }
+            .onFailure { dslError = it }
+            .getOrNull()
+
+        if (dslError == null && !dslSteps.isNullOrEmpty()) {
+            return DslParseOutcome(steps = dslSteps, fellBackToJson = false, fallbackReason = null)
+        }
+
+        val reason = when {
+            dslError != null -> "dsl_exception:${dslError!!::class.simpleName ?: "Throwable"}"
+            rawText.isBlank() -> "empty_input"
+            rawText.trimStart().let { it.startsWith("{") || it.startsWith("[") || it.startsWith("```") } ->
+                "json_or_fenced_output"
+            else -> "no_valid_dsl_steps"
+        }
+        val fallbackSteps = runCatching { jsonFallbackParser(rawText) }.getOrDefault(emptyList())
+        return DslParseOutcome(steps = fallbackSteps, fellBackToJson = true, fallbackReason = reason)
+    }
+
+    private fun parseFunctionCallLine(line: String): List<ActionStep>? {
+        val match = CALL_REGEX.matchEntire(line) ?: return null
+        val name = match.groupValues[1].lowercase()
+        val argsRaw = match.groupValues[2].trim()
+        val args = if (argsRaw.isEmpty()) emptyList() else splitFunctionArgs(argsRaw) ?: return null
+
+        val step = when (name) {
+            "tap" -> {
+                if (args.size != 2) return null
+                val x = args[0].toIntOrNull() ?: return null
+                val y = args[1].toIntOrNull() ?: return null
+                ActionStep(action = MobileAction.TAP, x = x, y = y)
+            }
+            "click", "click_number" -> {
+                if (args.size != 1) return null
+                val num = args[0].toIntOrNull() ?: return null
+                ActionStep(action = MobileAction.CLICK_NUMBER, number = num)
+            }
+            "click_control" -> {
+                if (args.size != 1) return null
+                val label = unquoteOrNull(args[0]) ?: return null
+                ActionStep(action = MobileAction.CLICK_CONTROL, text = label)
+            }
+            "type" -> {
+                if (args.size !in 1..2) return null
+                val text = unquoteOrNull(args[0]) ?: return null
+                val submit = if (args.size == 2) {
+                    val rawSubmit = args[1].substringAfter("submit=", args[1]).trim().lowercase()
+                    when (rawSubmit) {
+                        "0", "false" -> false
+                        "1", "true" -> true
+                        else -> return null
+                    }
+                } else {
+                    false
+                }
+                ActionStep(action = MobileAction.TYPE, text = text, submit = submit)
+            }
+            "swipe" -> {
+                if (args.size !in 4..5) return null
+                val x1 = args[0].toIntOrNull() ?: return null
+                val y1 = args[1].toIntOrNull() ?: return null
+                val x2 = args[2].toIntOrNull() ?: return null
+                val y2 = args[3].toIntOrNull() ?: return null
+                val ms = if (args.size == 5) {
+                    val v = args[4].toIntOrNull() ?: return null
+                    if (v <= 0) return null
+                    v
+                } else {
+                    null
+                }
+                ActionStep(action = MobileAction.SWIPE, x = x1, y = y1, x2 = x2, y2 = y2, durationMs = ms)
+            }
+            "scroll" -> {
+                if (args.size != 1) return null
+                val unquoted = unquoteOrNull(args[0])
+                val candidate = (unquoted ?: args[0]).lowercase()
+                when (candidate) {
+                    "down" -> ActionStep(action = MobileAction.SCROLL, dy = DEFAULT_SCROLL_DY)
+                    "up" -> ActionStep(action = MobileAction.SCROLL, dy = -DEFAULT_SCROLL_DY)
+                    "left", "right" -> ActionStep(action = MobileAction.SCROLL, text = candidate)
+                    else -> {
+                        val dy = candidate.toIntOrNull() ?: return null
+                        if (dy == 0) return null
+                        ActionStep(action = MobileAction.SCROLL, dy = dy)
+                    }
+                }
+            }
+            "open" -> {
+                if (args.size != 1) return null
+                val app = unquoteOrNull(args[0]) ?: return null
+                ActionStep(action = MobileAction.OPEN_APP, text = app)
+            }
+            "sys" -> {
+                if (args.size != 1) return null
+                val action = unquoteOrNull(args[0]) ?: return null
+                ActionStep(action = MobileAction.SYSTEM_ACTION, text = action)
+            }
+            "done" -> {
+                if (args.size > 1) return null
+                val summary = if (args.size == 1) unquoteOrNull(args[0]) ?: return null else ""
+                ActionStep(action = MobileAction.DONE, text = summary)
+            }
+            "ask" -> {
+                if (args.size != 1) return null
+                val question = unquoteOrNull(args[0]) ?: return null
+                ActionStep(action = MobileAction.ASK_USER, text = question)
+            }
+            else -> return null
+        }
+
+        return if (ActionValidator.validate(step) == null) listOf(step) else null
+    }
+
+    private fun splitFunctionArgs(argsRaw: String): List<String>? {
+        val args = mutableListOf<String>()
+        val current = StringBuilder()
+        var inQuotes = false
+        var escaped = false
+
+        for (ch in argsRaw) {
+            if (escaped) {
+                current.append(ch)
+                escaped = false
+                continue
+            }
+            if (inQuotes) {
+                when (ch) {
+                    '\\' -> {
+                        escaped = true
+                        current.append(ch)
+                    }
+                    '"' -> {
+                        inQuotes = false
+                        current.append(ch)
+                    }
+                    else -> current.append(ch)
+                }
+            } else {
+                when (ch) {
+                    '"' -> {
+                        inQuotes = true
+                        current.append(ch)
+                    }
+                    ',' -> {
+                        val arg = current.toString().trim()
+                        if (arg.isEmpty()) return null
+                        args.add(arg)
+                        current.setLength(0)
+                    }
+                    else -> current.append(ch)
+                }
+            }
+        }
+        if (inQuotes || escaped) return null
+        val tail = current.toString().trim()
+        if (tail.isEmpty()) return null
+        args.add(tail)
+        return args
+    }
+
+    private fun unquoteOrNull(token: String): String? {
+        val trimmed = token.trim()
+        if (trimmed.length < 2 || trimmed.first() != '"' || trimmed.last() != '"') return null
+        val sb = StringBuilder(trimmed.length - 2)
+        var i = 1
+        val end = trimmed.length - 1
+        while (i < end) {
+            val ch = trimmed[i]
+            if (ch == '\\') {
+                if (i + 1 >= end) return null
+                when (val next = trimmed[i + 1]) {
+                    '"' -> sb.append('"')
+                    '\\' -> sb.append('\\')
+                    'n' -> sb.append('\n')
+                    'r' -> sb.append('\r')
+                    't' -> sb.append('\t')
+                    else -> sb.append(next)
+                }
+                i += 2
+            } else if (ch == '"') {
+                return null
+            } else {
+                sb.append(ch)
+                i++
+            }
+        }
+        return sb.toString()
     }
 
     fun formatToDsl(steps: List<ActionStep>): String {

@@ -12,6 +12,12 @@ enum class ExecutionTier(val wire: String) {
     TIER_3_RECOVERY("T3")
 }
 
+enum class DecodeProtocolMode {
+    FAST_JSON,
+    COMPACT_DSL,
+    VDROID_SHORT
+}
+
 data class TurnLatencySample(
     val turn: Int,
     val tier: ExecutionTier = ExecutionTier.TIER_2_VISION,
@@ -34,7 +40,9 @@ data class TurnLatencySample(
     val encodeMs: Long = 0L,
     val drainMs: Long = 0L,
     val specMismatchDirty: Boolean = false,
-    val rollbackMs: Long = 0L
+    val rollbackMs: Long = 0L,
+    val decodeMode: DecodeProtocolMode = DecodeProtocolMode.FAST_JSON,
+    val parseFallback: Boolean = false
 )
 
 data class LatencyPercentiles(
@@ -78,7 +86,12 @@ data class SessionLatencySummary(
     val encode: LatencyPercentiles = LatencyPercentiles.EMPTY,
     val drain: LatencyPercentiles = LatencyPercentiles.EMPTY,
     val rollback: LatencyPercentiles = LatencyPercentiles.EMPTY,
-    val specMismatchCount: Int = 0
+    val specMismatchCount: Int = 0,
+    val dslAttemptCount: Int = 0,
+    val dslFallbackCount: Int = 0,
+    val dslFallbackRate: Double = 0.0,
+    val avgCompletionTokens: Double = 0.0,
+    val decodeModeCounts: Map<DecodeProtocolMode, Int> = emptyMap()
 ) {
     fun formatCompactLog(): String {
         val tiers = ExecutionTier.values().joinToString(",") { tier ->
@@ -159,6 +172,53 @@ class TurnLatencyTelemetry {
         }
     }
 
+    fun dslFallbackRate(): Double = synchronized(lock) {
+        var attempts = 0
+        var fallbacks = 0
+        for (sample in records) {
+            if (sample.decodeMode == DecodeProtocolMode.COMPACT_DSL) {
+                attempts++
+                if (sample.parseFallback) fallbacks++
+            }
+        }
+        if (attempts > 0) fallbacks.toDouble() / attempts.toDouble() else 0.0
+    }
+
+    fun isDslCircuitBroken(
+        threshold: Double = DSL_FALLBACK_CIRCUIT_THRESHOLD,
+        minSamples: Int = DSL_CIRCUIT_MIN_SAMPLES
+    ): Boolean = synchronized(lock) {
+        var attempts = 0
+        var fallbacks = 0
+        for (sample in records) {
+            if (sample.decodeMode == DecodeProtocolMode.COMPACT_DSL) {
+                attempts++
+                if (sample.parseFallback) fallbacks++
+            }
+        }
+        val rate = if (attempts > 0) fallbacks.toDouble() / attempts.toDouble() else 0.0
+        attempts >= minSamples && rate > threshold
+    }
+
+    fun effectiveDecodeMode(
+        requested: DecodeProtocolMode,
+        threshold: Double = DSL_FALLBACK_CIRCUIT_THRESHOLD,
+        minSamples: Int = DSL_CIRCUIT_MIN_SAMPLES
+    ): DecodeProtocolMode {
+        return if (requested == DecodeProtocolMode.COMPACT_DSL &&
+            isDslCircuitBroken(threshold = threshold, minSamples = minSamples)
+        ) {
+            DecodeProtocolMode.FAST_JSON
+        } else {
+            requested
+        }
+    }
+
+    companion object {
+        const val DSL_FALLBACK_CIRCUIT_THRESHOLD: Double = 0.25
+        const val DSL_CIRCUIT_MIN_SAMPLES: Int = 4
+    }
+
     fun summarize(): SessionLatencySummary {
         val snapshot = samples()
         val tierCounts = EnumMap<ExecutionTier, Int>(ExecutionTier::class.java)
@@ -170,6 +230,10 @@ class TurnLatencyTelemetry {
             tierRatios[tier] = 0.0
             tierMeanMs[tier] = 0.0
             tierTotalMs[tier] = 0.0
+        }
+        val decodeModeCounts = EnumMap<DecodeProtocolMode, Int>(DecodeProtocolMode::class.java)
+        for (mode in DecodeProtocolMode.values()) {
+            decodeModeCounts[mode] = 0
         }
 
         if (snapshot.isEmpty()) {
@@ -190,7 +254,12 @@ class TurnLatencyTelemetry {
                 totalCompletionTokens = 0L,
                 cacheHitRate = 0.0,
                 tierRatios = tierRatios.toMap(),
-                tierMeanMs = tierMeanMs.toMap()
+                tierMeanMs = tierMeanMs.toMap(),
+                dslAttemptCount = 0,
+                dslFallbackCount = 0,
+                dslFallbackRate = 0.0,
+                avgCompletionTokens = 0.0,
+                decodeModeCounts = decodeModeCounts.toMap()
             )
         }
 
@@ -214,6 +283,8 @@ class TurnLatencyTelemetry {
         var totalPromptTokens = 0L
         var totalCompletionTokens = 0L
         var specMismatchCount = 0
+        var dslAttemptCount = 0
+        var dslFallbackCount = 0
 
         for (i in 0 until n) {
             val s = snapshot[i]
@@ -235,6 +306,11 @@ class TurnLatencyTelemetry {
 
             tierCounts[s.tier] = (tierCounts[s.tier] ?: 0) + 1
             tierTotalMs[s.tier] = (tierTotalMs[s.tier] ?: 0.0) + s.totalMs.toDouble()
+            decodeModeCounts[s.decodeMode] = (decodeModeCounts[s.decodeMode] ?: 0) + 1
+            if (s.decodeMode == DecodeProtocolMode.COMPACT_DSL) {
+                dslAttemptCount++
+                if (s.parseFallback) dslFallbackCount++
+            }
             totalCacheHitTokens += s.cacheHitTokens.toLong()
             totalPromptTokens += s.promptTokens.toLong()
             totalCompletionTokens += s.completionTokens.toLong()
@@ -251,6 +327,12 @@ class TurnLatencyTelemetry {
         } else {
             0.0
         }
+        val dslFallbackRate = if (dslAttemptCount > 0) {
+            dslFallbackCount.toDouble() / dslAttemptCount.toDouble()
+        } else {
+            0.0
+        }
+        val avgCompletionTokens = totalCompletionTokens.toDouble() / n.toDouble()
 
         return SessionLatencySummary(
             turnCount = n,
@@ -275,7 +357,12 @@ class TurnLatencyTelemetry {
             encode = computePercentiles(encodeVals),
             drain = computePercentiles(drainVals),
             rollback = computePercentiles(rollbackVals),
-            specMismatchCount = specMismatchCount
+            specMismatchCount = specMismatchCount,
+            dslAttemptCount = dslAttemptCount,
+            dslFallbackCount = dslFallbackCount,
+            dslFallbackRate = dslFallbackRate,
+            avgCompletionTokens = avgCompletionTokens,
+            decodeModeCounts = decodeModeCounts.toMap()
         )
     }
 
@@ -287,10 +374,12 @@ class TurnLatencyTelemetry {
             if (sample.drainMs > 0L) add("drain=${sample.drainMs}")
             if (sample.rollbackMs > 0L) add("rb=${sample.rollbackMs}")
             if (sample.specMismatchDirty) add("specDirty=true")
+            if (sample.parseFallback) add("fallback=1")
         }
         val extraSuffix = if (extraParts.isNotEmpty()) " ${extraParts.joinToString(" ")}" else ""
         return "[TurnLatency] t=${sample.turn} " +
             "tier=${sample.tier.wire} " +
+            "mode=${sample.decodeMode.name} " +
             "total=${sample.totalMs}ms | " +
             "obs=${sample.observeMs} " +
             "a11y=${sample.a11yMs} " +
@@ -301,6 +390,7 @@ class TurnLatencyTelemetry {
             "exec=${sample.execMs} " +
             "settle=${sample.settleMs}$extraSuffix | " +
             "tok=${sample.promptTokens}/${sample.completionTokens} " +
+            "outTok=${sample.completionTokens} " +
             "hit=${sample.cacheHitTokens} " +
             "act=${sample.actionCount} " +
             "spec0=${sample.speculativeStep0Used}"

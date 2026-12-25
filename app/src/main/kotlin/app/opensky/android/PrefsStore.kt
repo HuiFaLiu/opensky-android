@@ -2,6 +2,7 @@ package app.opensky.android
 
 import android.content.Context
 import app.opensky.core.ApprovalMode
+import app.opensky.core.DecodeProtocolMode
 import app.opensky.core.PiiScrubber
 import app.opensky.core.ProviderPreset
 import app.opensky.core.SavedWorkflow
@@ -270,4 +271,23 @@ class PrefsStore(context: Context) {
     var shizukuBackendEnabled: Boolean
         get() = prefs.getBoolean("shizuku_backend_enabled", false)
         set(value) = prefs.edit().putBoolean("shizuku_backend_enabled", value).apply()
+
+    var decodeProtocolMode: String
+        get() = parseDecodeProtocolMode(prefs.getString(KEY_DECODE_PROTOCOL_MODE, "FAST_JSON")).name
+        set(value) = prefs.edit()
+            .putString(KEY_DECODE_PROTOCOL_MODE, parseDecodeProtocolMode(value).name)
+            .apply()
+
+    var enableVDroidShortCoder: Boolean
+        get() = prefs.getBoolean(KEY_ENABLE_VDROID_SHORT_CODER, false)
+        set(value) = prefs.edit().putBoolean(KEY_ENABLE_VDROID_SHORT_CODER, value).apply()
+
+    companion object {
+        const val KEY_DECODE_PROTOCOL_MODE = "decode_protocol_mode"
+        const val KEY_ENABLE_VDROID_SHORT_CODER = "enable_vdroid_short_coder"
+
+        fun parseDecodeProtocolMode(raw: String?): DecodeProtocolMode =
+            DecodeProtocolMode.entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
+                ?: DecodeProtocolMode.FAST_JSON
+    }
 }
