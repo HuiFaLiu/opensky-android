@@ -44,10 +44,13 @@ import app.opensky.core.VoiceReplyMode
 import app.opensky.core.WorkflowCommandKind
 import app.opensky.core.ZoomMapper
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Slim AgentOrchestrator (v3.0.3):
@@ -717,6 +720,8 @@ class AgentOrchestrator(
         var anrWaitCount = 0
         var lastGuardHint: String? = null
 
+        var preCaptureJob: Job? = null
+        coroutineScope {
         try {
             while (turn <= maxTurns && internalRetries <= maxInternalRetries && sessionGuard.isActive(token)) {
                 val turnStartNs = System.nanoTime()
@@ -784,6 +789,19 @@ class AgentOrchestrator(
                         while (stepHistory.size > 32) stepHistory.removeAt(0)
                         svc.waitForUiQuiet(quietMs = 260L, maxWaitMs = 900L)
                     }
+                }
+                val pendingPreCapture = preCaptureJob
+                if (pendingPreCapture != null) {
+                    if (pendingPreCapture.isActive) {
+                        val completed = withTimeoutOrNull(120L) {
+                            pendingPreCapture.join()
+                            true
+                        } ?: false
+                        if (!completed) {
+                            pendingPreCapture.cancel()
+                        }
+                    }
+                    preCaptureJob = null
                 }
                 val obs = observationManager.observe(
                     svc = svc,
@@ -1508,6 +1526,8 @@ class AgentOrchestrator(
                     }
 
                     if (step.action == MobileAction.ASK_USER) {
+                        preCaptureJob?.cancel()
+                        preCaptureJob = null
                         val answer = callbacks.askUserClarification(step.text ?: "请补充说明", step.options)
                         stepHistory.add("[用户补充] ${answer ?: "超时未回复"}")
                         if (answer != null) {
@@ -1842,6 +1862,8 @@ class AgentOrchestrator(
                         val promptMsg = verdict.askUserPrompt
                             ?: buildStagnantTakeoverMessage(sessionState.actionGuard.stagnantStreak, targetHint)
                         stepHistory.add("[自动请求协助] $promptMsg")
+                        preCaptureJob?.cancel()
+                        preCaptureJob = null
                         val answer = callbacks.askUserClarification(
                             promptMsg,
                             listOf("我已手动点好，继续", "换种方式", "结束任务")
@@ -1944,10 +1966,28 @@ class AgentOrchestrator(
                 if (outcome is PlanOutcome.Completed ||
                     outcome is PlanOutcome.InterruptedByHumanTakeover ||
                     outcome is PlanOutcome.Cancelled
-                ) break
+                ) {
+                    preCaptureJob?.cancel()
+                    preCaptureJob = null
+                    break
+                }
+                if (sessionGuard.isActive(token) &&
+                    humanPriorityArbiter.state == ArbiterState.AGENT_ACTIVE &&
+                    !pendingSpecialFlow
+                ) {
+                    preCaptureJob?.cancel()
+                    preCaptureJob = launch(Dispatchers.IO) {
+                        observationManager.preCaptureBackgroundFrame(
+                            svc = OpenskyAccessibilityService.instance,
+                            profile = tierDecision.profile
+                        )
+                    }
+                }
                 turn++
             }
         } finally {
+            preCaptureJob?.cancel()
+            preCaptureJob = null
             if (latencyTelemetry.samples().isNotEmpty()) {
                 app.opensky.android.agent.SoraLog.info("LATENCY", latencyTelemetry.summarize().formatCompactLog())
             }
@@ -1955,6 +1995,7 @@ class AgentOrchestrator(
             if (humanPriorityArbiter.state == ArbiterState.AGENT_ACTIVE) {
                 humanPriorityArbiter.forceIdle()
             }
+        }
         }
 
         when (val out = outcome) {

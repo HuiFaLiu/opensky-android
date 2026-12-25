@@ -51,8 +51,14 @@ class StepExecutionPipeline(
         internal const val MIN_WAIT_MS = 150L
         internal const val MAX_WAIT_MS = 500L
         internal const val DEFAULT_WAIT_MS = 280L
+        internal const val DEFAULT_PINCH_DURATION_MS = 280L
+        internal const val MIN_PINCH_DURATION_MS = 180L
+        internal const val MAX_PINCH_DURATION_MS = 650L
         internal const val PINCH_SETTLE_MAX_WAIT_MS = 240L
         internal const val BACK_SETTLE_MAX_WAIT_MS = 220L
+        internal const val SWIPE_INITIAL_GRACE_MS = 50L
+        internal const val SWIPE_SETTLE_QUIET_MS = 45L
+        internal const val SWIPE_SETTLE_MAX_WAIT_MS = 380L
 
         internal fun clampWaitDurationMs(durationMs: Int?): Long =
             (durationMs?.toLong() ?: DEFAULT_WAIT_MS).coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)
@@ -472,8 +478,11 @@ class StepExecutionPipeline(
 
         if (step.action == MobileAction.SWIPE || step.action == MobileAction.SCROLL) {
             if (isLastInBatch) {
-                delay(260L)
-                svc.waitForUiQuiet(quietMs = 70L, maxWaitMs = 320L)
+                delay(SWIPE_INITIAL_GRACE_MS)
+                svc.waitForUiQuiet(
+                    quietMs = SWIPE_SETTLE_QUIET_MS,
+                    maxWaitMs = SWIPE_SETTLE_MAX_WAIT_MS
+                )
             } else {
                 delay(180L)
             }
@@ -647,7 +656,8 @@ class StepExecutionPipeline(
                     cxNorm = cx,
                     cyNorm = cy,
                     scale = scale,
-                    durationMs = (step.durationMs ?: 380).toLong()
+                    durationMs = (step.durationMs?.toLong() ?: DEFAULT_PINCH_DURATION_MS)
+                        .coerceIn(MIN_PINCH_DURATION_MS, MAX_PINCH_DURATION_MS)
                 )
             }
             MobileAction.SCROLL -> backend.scrollByDy(step.dy ?: 420)

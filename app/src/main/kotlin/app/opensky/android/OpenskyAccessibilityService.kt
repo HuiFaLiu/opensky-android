@@ -25,6 +25,7 @@ import android.view.KeyEvent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import android.view.Display
 import android.view.WindowManager
@@ -62,6 +63,11 @@ data class ScreenshotResult(
     val isLikelySecureBlack: Boolean = false,
     val captureChannel: CaptureChannel = CaptureChannel.DISPLAY_FALLBACK_ALPHA_ZERO,
     val skippedUnchanged: Boolean = false
+)
+
+data class ControlsAndPageText(
+    val controls: List<NormalizedControl>,
+    val visiblePageText: String
 )
 
 class OpenskyAccessibilityService : AccessibilityService() {
@@ -229,6 +235,8 @@ class OpenskyAccessibilityService : AccessibilityService() {
     @Volatile
     private var cachedHomeLaunchersAtMs: Long = 0L
     @Volatile private var lastScreenshotAtMs: Long = 0L
+    @Volatile private var lastScreenshotDHash: Long = 0L
+    @Volatile private var lastScreenshotDHashAtMs: Long = 0L
     @Volatile private var lastWindowShotErrorCode: Int = 0
     private val screenshotMutex = Mutex()
     private val captureExecutor = java.util.concurrent.Executors.newFixedThreadPool(2)
@@ -815,7 +823,19 @@ class OpenskyAccessibilityService : AccessibilityService() {
         namedSearch: Boolean = false,
         maxNodesOverride: Int? = null,
         updateTierSignals: Boolean = true
-    ): List<NormalizedControl> {
+    ): List<NormalizedControl> = captureControlsAndPageText(
+        namedSearch = namedSearch,
+        maxNodesOverride = maxNodesOverride,
+        updateTierSignals = updateTierSignals,
+        maxPageTextChars = 0
+    ).controls
+
+    fun captureControlsAndPageText(
+        namedSearch: Boolean = false,
+        maxNodesOverride: Int? = null,
+        updateTierSignals: Boolean = true,
+        maxPageTextChars: Int = 360
+    ): ControlsAndPageText {
         val localNodes = HashMap<String, AccessibilityNodeInfo>(128)
         nodeSeq.set(0)
         val (sw, sh) = screenSize()
@@ -829,12 +849,30 @@ class OpenskyAccessibilityService : AccessibilityService() {
         var sawDominantWebView = false
         var sawDominantSurfaceView = false
         val screenArea = (sw.toLong() * sh.toLong()).coerceAtLeast(1L)
+        val collectPageText = maxPageTextChars > 0
+        val pageTextLines = if (collectPageText) LinkedHashSet<String>() else null
+        var totalTextChars = 0
+        var visitedTextNodes = 0
 
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 35 || raw.size >= maxNodes) return
             if (!runCatching { node.isVisibleToUser }.getOrDefault(false)) return
             val nodePkg = runCatching { node.packageName?.toString() }.getOrNull()
             if (nodePkg == ownPkg) return
+
+            if (collectPageText && pageTextLines != null && depth <= 20 && visitedTextNodes < 220 && totalTextChars < maxPageTextChars) {
+                visitedTextNodes++
+                if (!runCatching { node.isPassword }.getOrDefault(false)) {
+                    val t = node.text?.toString()?.trim().takeIf { !it.isNullOrEmpty() }
+                        ?: node.contentDescription?.toString()?.trim().orEmpty()
+                    if (t.length >= 2 && !t.startsWith("sk-") && !t.startsWith("AIza") && !t.startsWith("rc-")) {
+                        val clean = t.replace(whitespaceRegex, " ").take(100)
+                        if (pageTextLines.add(clean)) {
+                            totalTextChars += clean.length + 3
+                        }
+                    }
+                }
+            }
 
             if (runCatching { node.isPassword && (node.isFocused || node.isAccessibilityFocused) }.getOrDefault(false)) {
                 sawFocusedPassword = true
@@ -1005,7 +1043,16 @@ class OpenskyAccessibilityService : AccessibilityService() {
             lastSawDominantWebView = sawDominantWebView
             lastSawDominantSurfaceView = sawDominantSurfaceView
         }
-        return ControlNormalizer.normalize(raw, sw, sh, namedSearch)
+        val visibleText = if (collectPageText && pageTextLines != null) {
+            lastVisibleTextTruncated = (totalTextChars >= maxPageTextChars || visitedTextNodes >= 220)
+            pageTextLines.joinToString(" | ").take(maxPageTextChars)
+        } else {
+            ""
+        }
+        return ControlsAndPageText(
+            controls = ControlNormalizer.normalize(raw, sw, sh, namedSearch),
+            visiblePageText = visibleText
+        )
     }
 
     /**
@@ -1290,7 +1337,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
         // Never verify readback or copy plaintext passwords into system clipboard!
         if (!isPwdField && ok && targetNorm.isNotEmpty()) {
             var verified = false
-            for (waitMs in longArrayOf(120L, 180L, 240L)) {
+            for (waitMs in longArrayOf(40L, 40L, 40L, 60L, 60L, 80L, 100L, 120L)) {
                 kotlinx.coroutines.delay(waitMs)
                 runCatching { target.refresh() }
                 if (matchesTargetText(readEffectiveText())) {
@@ -2042,6 +2089,10 @@ class OpenskyAccessibilityService : AccessibilityService() {
                                 sourceBmp = null
                             }
                             val (hash, isBlack) = computeFrameHashAndBlackCheck(scaled)
+                            if (cropRegion == null && !isBlack && hash != 0L) {
+                                lastScreenshotDHash = hash
+                                lastScreenshotDHashAtMs = SystemClock.elapsedRealtime()
+                            }
                             val hashUnchanged = !isBlack &&
                                 skipEncodeIfHashMatches != null &&
                                 skipEncodeIfHashMatches != 0L &&
@@ -2196,6 +2247,10 @@ class OpenskyAccessibilityService : AccessibilityService() {
                                 sourceBmp = null
                             }
                             val (hash, isBlack) = computeFrameHashAndBlackCheck(scaled)
+                            if (cropRegion == null && !isBlack && hash != 0L) {
+                                lastScreenshotDHash = hash
+                                lastScreenshotDHashAtMs = SystemClock.elapsedRealtime()
+                            }
                             val hashUnchanged = !isBlack &&
                                 skipEncodeIfHashMatches != null &&
                                 skipEncodeIfHashMatches != 0L &&
@@ -2257,47 +2312,71 @@ class OpenskyAccessibilityService : AccessibilityService() {
     suspend fun captureFrameHash(): Long {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return 0L
         if (!humanPriorityArbiter.isScreenshotAllowed) return 0L
-        return withTimeoutOrNull(700L) {
-            suspendCancellableCoroutine { cont ->
-                takeScreenshot(
-                    Display.DEFAULT_DISPLAY,
-                    captureExecutor,
-                    object : TakeScreenshotCallback {
-                        override fun onSuccess(res: AccessibilityService.ScreenshotResult) {
-                            if (!cont.isActive) {
-                                runCatching { res.hardwareBuffer.close() }
-                                return
-                            }
-                            var hw: Bitmap? = null
-                            var soft: Bitmap? = null
-                            try {
-                                hw = Bitmap.wrapHardwareBuffer(res.hardwareBuffer, res.colorSpace)
-                                soft = hw?.copy(Bitmap.Config.ARGB_8888, false)
-                                val hash = soft?.let { computeFrameHashAndBlackCheck(it).first } ?: 0L
-                                if (cont.isActive) cont.resume(hash)
-                            } catch (_: Throwable) {
-                                if (cont.isActive) cont.resume(0L)
-                            } finally {
-                                runCatching { res.hardwareBuffer.close() }
-                                runCatching { soft?.recycle() }
-                                runCatching { hw?.recycle() }
-                            }
-                        }
-
-                        override fun onFailure(errorCode: Int) {
-                            if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) {
-                                humanPriorityArbiter.onSecurityBarrierDetected(
-                                    "ERROR_TAKE_SCREENSHOT_SECURE_WINDOW",
-                                    System.currentTimeMillis()
-                                )
-                            }
-                            if (cont.isActive) cont.resume(0L)
-                        }
-                    }
-                )
+        val cachedNow = SystemClock.elapsedRealtime()
+        if (lastScreenshotDHash != 0L && (cachedNow - lastScreenshotDHashAtMs) in 0L..250L) {
+            return lastScreenshotDHash
+        }
+        return screenshotMutex.withLock {
+            if (!humanPriorityArbiter.isScreenshotAllowed) return@withLock 0L
+            val lockNow = SystemClock.elapsedRealtime()
+            if (lastScreenshotDHash != 0L && (lockNow - lastScreenshotDHashAtMs) in 0L..250L) {
+                return@withLock lastScreenshotDHash
             }
-        } ?: 0L
+            val sinceLast = System.currentTimeMillis() - lastScreenshotAtMs
+            val minIntervalMs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) 350L else 1050L
+            if (sinceLast in 0L until minIntervalMs) {
+                kotlinx.coroutines.delay(minIntervalMs - sinceLast)
+            }
+            withTimeoutOrNull(700L) {
+                suspendCancellableCoroutine { cont ->
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        captureExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(res: AccessibilityService.ScreenshotResult) {
+                                if (!cont.isActive) {
+                                    runCatching { res.hardwareBuffer.close() }
+                                    return
+                                }
+                                var hw: Bitmap? = null
+                                var soft: Bitmap? = null
+                                try {
+                                    hw = Bitmap.wrapHardwareBuffer(res.hardwareBuffer, res.colorSpace)
+                                    soft = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                                    val hash = soft?.let { computeDHash(it) } ?: 0L
+                                    if (hash != 0L) {
+                                        lastScreenshotDHash = hash
+                                        lastScreenshotDHashAtMs = SystemClock.elapsedRealtime()
+                                    }
+                                    if (cont.isActive) cont.resume(hash)
+                                } catch (_: Throwable) {
+                                    if (cont.isActive) cont.resume(0L)
+                                } finally {
+                                    lastScreenshotAtMs = System.currentTimeMillis()
+                                    runCatching { res.hardwareBuffer.close() }
+                                    runCatching { soft?.recycle() }
+                                    runCatching { hw?.recycle() }
+                                }
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                lastScreenshotAtMs = System.currentTimeMillis()
+                                if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) {
+                                    humanPriorityArbiter.onSecurityBarrierDetected(
+                                        "ERROR_TAKE_SCREENSHOT_SECURE_WINDOW",
+                                        System.currentTimeMillis()
+                                    )
+                                }
+                                if (cont.isActive) cont.resume(0L)
+                            }
+                        }
+                    )
+                }
+            } ?: 0L
+        }
     }
+
+    private fun computeDHash(bmp: Bitmap): Long = computeFrameHashAndBlackCheck(bmp).first
 
     private fun scaleDownIfNeeded(bmp: Bitmap, maxEdge: Int): Bitmap {
         val longest = maxOf(bmp.width, bmp.height)

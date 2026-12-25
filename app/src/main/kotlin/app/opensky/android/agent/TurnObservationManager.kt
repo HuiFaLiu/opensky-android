@@ -16,6 +16,7 @@ import app.opensky.core.PreCaptureFrameBuffer
 import app.opensky.core.PreCapturedFrame
 import app.opensky.core.VisualMemoryBuffer
 import app.opensky.core.ZoomRegion
+import kotlinx.coroutines.CancellationException
 
 data class TurnObservation(
     val packageName: String,
@@ -189,42 +190,52 @@ class TurnObservationManager(
      * so the next turn hits memory immediately when screen settled on the same fingerprint.
      */
     suspend fun preCaptureBackgroundFrame(
-        svc: OpenskyAccessibilityService,
+        svc: OpenskyAccessibilityService?,
         profile: PerceptionProfile = PerceptionProfile.FAST
     ) {
-        val arbiter = svc.humanPriorityArbiter
-        if (!arbiter.isScreenshotAllowed || !svc.canUseZeroFlickerWindowCapture()) return
-        if (svc.hasFocusedPasswordField || svc.hasAccessibilitySensitiveNode) return
-        val epoch = arbiter.currentEpochId
-        val pkg = svc.currentPackageName()
-        if (svc.privacyDenylistPackages.contains(pkg)) return
-        val fp = svc.fastUiFingerprint()
-        if (pkg.isBlank() || fp == 0L) return
-        val effectiveProfile = tuneProfileForCapture(profile)
-        val shot = svc.takeScreenJpeg(
-            somControls = emptyList(),
-            cropRegion = null,
-            profile = effectiveProfile,
-            allowDisplayFallback = false
-        ) ?: return
-        if (!arbiter.isScreenshotAllowed || !arbiter.isEpochCurrent(epoch)) return
-        if (svc.currentPackageName() != pkg || svc.fastUiFingerprint() != fp) return
-        preCaptureBuffer.store(
-            PreCapturedFrame(
-                epochId = epoch,
-                packageName = pkg,
-                uiFingerprint = fp,
-                frameHash = shot.frameHash,
-                base64Jpeg = shot.base64Jpeg,
-                width = shot.width,
-                height = shot.height,
-                isLikelySecureBlack = shot.isLikelySecureBlack,
-                maxEdgePx = effectiveProfile.maxEdgeNoSomPx,
-                capturedAtMs = System.currentTimeMillis(),
-                somControlCount = 0
-            ),
-            arbiter
-        )
+        if (svc == null) return
+        try {
+            val arbiter = svc.humanPriorityArbiter
+            if (!arbiter.isScreenshotAllowed || !svc.canUseZeroFlickerWindowCapture()) return
+            if (svc.hasFocusedPasswordField || svc.hasAccessibilitySensitiveNode) return
+            val epoch = arbiter.currentEpochId
+            val pkg = svc.currentPackageName()
+            if (svc.privacyDenylistPackages.contains(pkg)) return
+            val fp = svc.fastUiFingerprint()
+            if (pkg.isBlank() || fp == 0L) return
+            val effectiveProfile = tuneProfileForCapture(profile)
+            val shot = svc.takeScreenJpeg(
+                somControls = emptyList(),
+                cropRegion = null,
+                profile = effectiveProfile,
+                allowDisplayFallback = false
+            ) ?: return
+            if (!arbiter.isScreenshotAllowed || !arbiter.isEpochCurrent(epoch)) return
+            if (svc.currentPackageName() != pkg || svc.fastUiFingerprint() != fp) return
+            val stored = preCaptureBuffer.store(
+                PreCapturedFrame(
+                    epochId = epoch,
+                    packageName = pkg,
+                    uiFingerprint = fp,
+                    frameHash = shot.frameHash,
+                    base64Jpeg = shot.base64Jpeg,
+                    width = shot.width,
+                    height = shot.height,
+                    isLikelySecureBlack = shot.isLikelySecureBlack,
+                    maxEdgePx = effectiveProfile.maxEdgeNoSomPx,
+                    capturedAtMs = System.currentTimeMillis(),
+                    somControlCount = 0
+                ),
+                arbiter
+            )
+            if (stored) {
+                SoraLog.info("PRE_CAPTURE", "stored pkg=$pkg fp=$fp edge=${effectiveProfile.maxEdgeNoSomPx}")
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            SoraLog.info("PRE_CAPTURE", "skipped err=${t.javaClass.simpleName}")
+        }
     }
 
     suspend fun observe(
@@ -287,10 +298,18 @@ class TurnObservationManager(
         val canReuseSettledControls = recentlySettled &&
             tier == PerceptionTier.FAST &&
             lastSettledControls.isNotEmpty()
-        val rawControls = if (canReuseSettledControls) {
-            lastSettledControls
+        val rawControls: List<NormalizedControl>
+        val visibleText: String
+        if (canReuseSettledControls) {
+            rawControls = lastSettledControls
+            visibleText = svc.captureVisiblePageText(maxChars = profile.maxVisibleTextChars)
         } else {
-            svc.captureControls(maxNodesOverride = profile.rawMaxNodes)
+            val captured = svc.captureControlsAndPageText(
+                maxNodesOverride = profile.rawMaxNodes,
+                maxPageTextChars = profile.maxVisibleTextChars
+            )
+            rawControls = captured.controls
+            visibleText = captured.visiblePageText
         }
         val (sw, sh) = svc.screenSize()
         var controls = ControlNormalizer.selectNumbered(
@@ -300,7 +319,6 @@ class TurnObservationManager(
             screenWidth = sw,
             screenHeight = sh
         )
-        val visibleText = svc.captureVisiblePageText(maxChars = profile.maxVisibleTextChars)
         val pkg = if (recentlySettled && lastSettledPkg.isNotBlank()) lastSettledPkg else svc.currentPackageName()
         var fp = if (recentlySettled && lastSettledFp != 0L) lastSettledFp else svc.fastUiFingerprint()
         arbiter.updateObservationContext(pkg = pkg, treeHash = fp.toString())
@@ -365,6 +383,11 @@ class TurnObservationManager(
                     requiredSomCount = somList.size
                 )
             } else null
+
+            if (preHit != null) {
+                val ageMs = (System.currentTimeMillis() - preHit.capturedAtMs).coerceAtLeast(0L)
+                SoraLog.info("PRE_CAPTURE", "hit pkg=$pkg fp=$fp ageMs=$ageMs edge=${preHit.maxEdgePx}")
+            }
 
             val somSignature = computeSomSignature(somList)
             val canSkipEncodeHash = if (!mustCaptureFresh &&
