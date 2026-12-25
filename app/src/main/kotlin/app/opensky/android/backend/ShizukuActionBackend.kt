@@ -28,4 +28,12 @@ class ShizukuActionBackend(
     override suspend fun typeText(text: String, submit: Boolean): Boolean = fallback.typeText(text, submit)
     override suspend fun openApp(name: String): Boolean = fallback.openApp(name)
     override suspend fun runSystemAction(action: String, number: Int?): Boolean = fallback.runSystemAction(action, number)
+
+    companion object {
+        fun isEnabledForDispatch(
+            userToggleEnabled: Boolean,
+            shizukuAvailable: Boolean,
+            binderAlive: Boolean,
+        ): Boolean = userToggleEnabled && shizukuAvailable && binderAlive
+    }
 }

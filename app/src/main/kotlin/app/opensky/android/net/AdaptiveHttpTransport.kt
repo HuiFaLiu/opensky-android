@@ -58,6 +58,22 @@ object AdaptiveHttpTransport {
         )
     }
 
+    enum class TransportProfile {
+        STANDARD_H2,
+        WEAK_NET_HTTP3_EXPERIMENTAL,
+    }
+
+    fun selectTransportProfile(
+        experimentalWeakNetEnabled: Boolean,
+        isWeakNetwork: Boolean,
+        httpEngineAvailable: Boolean,
+    ): TransportProfile =
+        if (experimentalWeakNetEnabled && isWeakNetwork && httpEngineAvailable) {
+            TransportProfile.WEAK_NET_HTTP3_EXPERIMENTAL
+        } else {
+            TransportProfile.STANDARD_H2
+        }
+
     fun detectCapabilities(sdkInt: Int = Build.VERSION.SDK_INT): TransportCapabilities {
         return TransportCapabilities(
             selectedProtocol = TransportProtocol.OKHTTP_HTTP2,

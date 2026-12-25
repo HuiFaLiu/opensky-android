@@ -282,12 +282,30 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean(KEY_ENABLE_VDROID_SHORT_CODER, false)
         set(value) = prefs.edit().putBoolean(KEY_ENABLE_VDROID_SHORT_CODER, value).apply()
 
+    var experimentalWeakNetHttp3Enabled: Boolean
+        get() = prefs.getBoolean(KEY_EXPERIMENTAL_WEAK_NET_HTTP3_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_EXPERIMENTAL_WEAK_NET_HTTP3_ENABLED, value).apply()
+
+    var experimentalShizukuBackendEnabled: Boolean
+        get() = prefs.getBoolean(KEY_EXPERIMENTAL_SHIZUKU_BACKEND_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_EXPERIMENTAL_SHIZUKU_BACKEND_ENABLED, value).apply()
+
+    var onDemandOfflineAsrPackEnabled: Boolean
+        get() = prefs.getBoolean(KEY_ON_DEMAND_OFFLINE_ASR_PACK_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_ON_DEMAND_OFFLINE_ASR_PACK_ENABLED, value).apply()
+
     companion object {
         const val KEY_DECODE_PROTOCOL_MODE = "decode_protocol_mode"
         const val KEY_ENABLE_VDROID_SHORT_CODER = "enable_vdroid_short_coder"
+        const val KEY_EXPERIMENTAL_WEAK_NET_HTTP3_ENABLED = "experimental_weak_net_http3_enabled"
+        const val KEY_EXPERIMENTAL_SHIZUKU_BACKEND_ENABLED = "experimental_shizuku_backend_enabled"
+        const val KEY_ON_DEMAND_OFFLINE_ASR_PACK_ENABLED = "on_demand_offline_asr_pack_enabled"
 
         fun parseDecodeProtocolMode(raw: String?): DecodeProtocolMode =
             DecodeProtocolMode.entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
                 ?: DecodeProtocolMode.FAST_JSON
+
+        fun resolveOfflineAsrPackDir(externalFilesDir: java.io.File?): java.io.File? =
+            externalFilesDir?.let { java.io.File(it, "sora_models/offline_asr") }
     }
 }

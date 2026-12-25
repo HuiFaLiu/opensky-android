@@ -43,7 +43,7 @@ object OemPermissionHelper {
             )
             m.contains("vivo") || m.contains("iqoo") -> OemProfile(
                 romName = "OriginOS / FuntouchOS",
-                batteryTip = "请在电池与高耗电管理中允许 Opensky 后台高耗电与自启动",
+                batteryTip = "请在电池与高耗电管理中允许 Sora 后台高耗电与自启动",
                 overlayTip = "请在 i管家 -> 权限管理中开启悬浮窗与后台弹出界面",
                 autostartComponents = listOf(
                     "com.vivo.permissionmanager" to "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
@@ -53,7 +53,7 @@ object OemPermissionHelper {
             m.contains("honor") || m.contains("huawei") -> OemProfile(
                 romName = "MagicOS / HarmonyOS",
                 batteryTip = "请在应用启动管理中改为「手动管理」并允许自启动与后台活动",
-                overlayTip = "请在系统设置 -> 应用 -> 悬浮窗中允许 Opensky 显示",
+                overlayTip = "请在系统设置 -> 应用 -> 悬浮窗中允许 Sora 显示",
                 autostartComponents = listOf(
                     "com.hihonor.systemmanager" to "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
                     "com.huawei.systemmanager" to "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
@@ -62,14 +62,14 @@ object OemPermissionHelper {
             )
             m.contains("samsung") -> OemProfile(
                 romName = "One UI",
-                batteryTip = "建议在电池设置中将 Opensky 设为「不受限制」",
-                overlayTip = "请在「出现在其他应用上」中开启 Opensky",
+                batteryTip = "建议在电池设置中将 Sora 设为「不受限制」",
+                overlayTip = "请在「出现在其他应用上」中开启 Sora",
                 autostartComponents = emptyList()
             )
             else -> OemProfile(
                 romName = "标准 Android",
                 batteryTip = "关闭电池优化可确保悬浮胶囊与无障碍服务持续稳定运行",
-                overlayTip = "在系统权限页允许 Opensky 显示在其他应用上层",
+                overlayTip = "在系统权限页允许 Sora 显示在其他应用上层",
                 autostartComponents = emptyList()
             )
         }

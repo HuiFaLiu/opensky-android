@@ -13,3 +13,6 @@ prebuilt/
 *.apk
 *.aab
 *.ap_
+
+__pycache__/
+*.pyc

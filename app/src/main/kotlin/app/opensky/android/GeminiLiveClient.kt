@@ -484,7 +484,7 @@ class GeminiLiveClient(
             endOfSpeechSensitivity: String = DEFAULT_END_OF_SPEECH_SENSITIVITY
         ): JSONObject {
             val systemText = buildString {
-                append("You are Opensky on Android. You receive a live phone screen view. ")
+                append("You are Sora on Android. You receive a live phone screen view. ")
                 append("Wait for a spoken or typed request. Never act on a screen change alone. ")
                 append("Call mobile_action immediately without narration. Wait for its result and the new screen before the next batch. ")
                 append("Coordinates use 0..1000 normalized screen space. Prefer click_control or click_number when visible, open_app to launch apps, type with submit=false for search boxes then tap the search/enter button. ")

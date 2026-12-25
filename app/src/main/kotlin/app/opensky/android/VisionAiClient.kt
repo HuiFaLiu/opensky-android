@@ -467,7 +467,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         val isLocalOllama = baseUrl.contains("127.0.0.1") || baseUrl.contains("localhost")
         if (key.isEmpty() && !isLocalOllama) {
             return@withContext AiPlanResult(
-                spokenReply = "未配置模型 API Key。请在 Opensky 首页选择「阿里百炼 Qwen」或「Google Gemini」填入 Key 后即可自主执行任务。",
+                spokenReply = "未配置模型 API Key。请在 Sora 首页选择「阿里百炼 Qwen」或「Google Gemini」填入 Key 后即可自主执行任务。",
                 steps = emptyList(),
                 isDone = true,
                 decodeModeUsed = decodeMode

@@ -503,7 +503,7 @@ class AgentOrchestrator(
                     }
                     val svc = OpenskyAccessibilityService.instance
                     if (svc == null && !overlayOnly) {
-                        finishError("无障碍未开启", "请先在系统设置中开启 Opensky 无障碍服务。")
+                        finishError("无障碍未开启", "请先在系统设置中开启 Sora 无障碍服务。")
                         return
                     }
                     sessionState = TaskSessionState(goal = input, maxTurns = 1)
@@ -694,7 +694,7 @@ class AgentOrchestrator(
                     return
                 }
                 val svc = OpenskyAccessibilityService.instance ?: run {
-                    finishError("无障碍未开启", "请先开启 Opensky 无障碍服务。")
+                    finishError("无障碍未开启", "请先开启 Sora 无障碍服务。")
                     return
                 }
                 sessionState = TaskSessionState(goal = wf.name, maxTurns = wf.commands.size)
@@ -722,7 +722,7 @@ class AgentOrchestrator(
 
     private suspend fun runVisionAgentLoop(goal: String, token: Long, t0: Long, isResume: Boolean = false) {
         val svc = OpenskyAccessibilityService.instance ?: run {
-            finishError("无障碍未开启", "请先在系统设置中开启 Opensky 无障碍服务。")
+            finishError("无障碍未开启", "请先在系统设置中开启 Sora 无障碍服务。")
             return
         }
         if (prefs.apiKey.isBlank() && !prefs.apiBaseUrl.contains("127.0.0.1") && !prefs.apiBaseUrl.contains("localhost")) {
