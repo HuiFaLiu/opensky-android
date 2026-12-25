@@ -762,8 +762,8 @@ class AgentOrchestrator(
         var forceScreenshotNextTurn = false
         var forceVisionNextTurn = false
         var lastTurnFailed = false
-        var lastTurnWasTier1 = false
-        var currentTurnTier = ExecutionTier.TIER_2_VISION
+        var lastTurnWasTier1: Boolean
+        var currentTurnTier: ExecutionTier
         var turn = if (canReuseState && sessionState.lastTurnIndex in 1..maxTurns) sessionState.lastTurnIndex else 1
         var internalRetries = 0
         val maxInternalRetries = maxOf(14, maxTurns / 2)
@@ -833,7 +833,13 @@ class AgentOrchestrator(
                     (turn <= 2 || sessionState.lastExecutedAction == MobileAction.OPEN_APP) &&
                     humanPriorityArbiter.state == ArbiterState.AGENT_ACTIVE
                 ) {
-                    val dismissedSplash = runCatching { svc.dismissSplashAdIfPresent() }.getOrDefault(false)
+                    val dismissedSplash = try {
+                        svc.dismissSplashAdIfPresent()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        false
+                    }
                     if (dismissedSplash) {
                         app.opensky.android.agent.AgentTelemetryBus.recordSelfHeal("SPLASH")
                         app.opensky.android.agent.SoraLog.info("SELF_HEAL", "kind=SPLASH dismissed=true")

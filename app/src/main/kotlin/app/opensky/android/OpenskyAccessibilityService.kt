@@ -234,9 +234,9 @@ class OpenskyAccessibilityService : AccessibilityService() {
     private var cachedHomeLaunchers: Set<String> = emptySet()
     @Volatile
     private var cachedHomeLaunchersAtMs: Long = 0L
+    private class DHashCacheEntry(val hash: Long, val atMs: Long)
     @Volatile private var lastScreenshotAtMs: Long = 0L
-    @Volatile private var lastScreenshotDHash: Long = 0L
-    @Volatile private var lastScreenshotDHashAtMs: Long = 0L
+    @Volatile private var lastScreenshotDHashEntry: DHashCacheEntry? = null
     @Volatile private var lastWindowShotErrorCode: Int = 0
     private val screenshotMutex = Mutex()
     private val captureExecutor = java.util.concurrent.Executors.newFixedThreadPool(2)
@@ -2090,8 +2090,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
                             }
                             val (hash, isBlack) = computeFrameHashAndBlackCheck(scaled)
                             if (cropRegion == null && !isBlack && hash != 0L) {
-                                lastScreenshotDHash = hash
-                                lastScreenshotDHashAtMs = SystemClock.elapsedRealtime()
+                                lastScreenshotDHashEntry = DHashCacheEntry(hash, SystemClock.elapsedRealtime())
                             }
                             val hashUnchanged = !isBlack &&
                                 skipEncodeIfHashMatches != null &&
@@ -2248,8 +2247,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
                             }
                             val (hash, isBlack) = computeFrameHashAndBlackCheck(scaled)
                             if (cropRegion == null && !isBlack && hash != 0L) {
-                                lastScreenshotDHash = hash
-                                lastScreenshotDHashAtMs = SystemClock.elapsedRealtime()
+                                lastScreenshotDHashEntry = DHashCacheEntry(hash, SystemClock.elapsedRealtime())
                             }
                             val hashUnchanged = !isBlack &&
                                 skipEncodeIfHashMatches != null &&
@@ -2312,15 +2310,17 @@ class OpenskyAccessibilityService : AccessibilityService() {
     suspend fun captureFrameHash(): Long {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return 0L
         if (!humanPriorityArbiter.isScreenshotAllowed) return 0L
+        val cachedEntry = lastScreenshotDHashEntry
         val cachedNow = SystemClock.elapsedRealtime()
-        if (lastScreenshotDHash != 0L && (cachedNow - lastScreenshotDHashAtMs) in 0L..250L) {
-            return lastScreenshotDHash
+        if (cachedEntry != null && cachedEntry.hash != 0L && (cachedNow - cachedEntry.atMs) in 0L..250L) {
+            return cachedEntry.hash
         }
         return screenshotMutex.withLock {
             if (!humanPriorityArbiter.isScreenshotAllowed) return@withLock 0L
+            val lockEntry = lastScreenshotDHashEntry
             val lockNow = SystemClock.elapsedRealtime()
-            if (lastScreenshotDHash != 0L && (lockNow - lastScreenshotDHashAtMs) in 0L..250L) {
-                return@withLock lastScreenshotDHash
+            if (lockEntry != null && lockEntry.hash != 0L && (lockNow - lockEntry.atMs) in 0L..250L) {
+                return@withLock lockEntry.hash
             }
             val sinceLast = System.currentTimeMillis() - lastScreenshotAtMs
             val minIntervalMs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) 350L else 1050L
@@ -2345,8 +2345,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
                                     soft = hw?.copy(Bitmap.Config.ARGB_8888, false)
                                     val hash = soft?.let { computeDHash(it) } ?: 0L
                                     if (hash != 0L) {
-                                        lastScreenshotDHash = hash
-                                        lastScreenshotDHashAtMs = SystemClock.elapsedRealtime()
+                                        lastScreenshotDHashEntry = DHashCacheEntry(hash, SystemClock.elapsedRealtime())
                                     }
                                     if (cont.isActive) cont.resume(hash)
                                 } catch (_: Throwable) {

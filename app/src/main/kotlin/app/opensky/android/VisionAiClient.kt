@@ -337,6 +337,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     ConnectionTestResult(false, elapsed, "HTTP ${r.code}: $err")
                 }
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             ConnectionTestResult(false, System.currentTimeMillis() - t0, "连接失败：${t.message ?: "网络错误"}")
         }
@@ -863,6 +865,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 }
                 if (assembler.feedLine(line!!)) {
                     if (earlyReturnOnCompleteStep && assembler.hasCompleteToolCallOrStep()) {
+                        runCatching { call.cancel() }
                         break
                     }
                     // Drain trailing DashScope/OpenAI usage chunk & [DONE] without relying on bodyStream.available()
