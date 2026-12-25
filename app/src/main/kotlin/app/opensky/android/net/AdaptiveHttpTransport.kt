@@ -1,6 +1,5 @@
 package app.opensky.android.net
 
-import android.content.Context
 import android.os.Build
 import okhttp3.Call
 import okhttp3.Callback
@@ -15,7 +14,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 enum class TransportProtocol {
-    HTTP3_QUIC_ENGINE,
     OKHTTP_HTTP2
 }
 
@@ -26,32 +24,46 @@ data class TransportCapabilities(
     val quicEnabled: Boolean
 )
 
+/**
+ * Honest runtime report of the active network transport stack.
+ * Production requests execute over OkHttp HTTP/2 (with HTTP/1.1 fallback);
+ * HTTP/3 via Android HttpEngine is not wired in this release.
+ */
+data class TransportCapabilityReport(
+    val activeProtocol: String = ACTIVE_PROTOCOL_LABEL,
+    val http3Enabled: Boolean = false,
+    val http3Reason: String = HTTP3_DEFERRED_REASON,
+    val androidSdkInt: Int = Build.VERSION.SDK_INT
+) {
+    companion object {
+        const val ACTIVE_PROTOCOL_LABEL = "HTTP/2 (OkHttp)"
+        const val HTTP3_DEFERRED_REASON = "Reserved for v7.3.0 optional HttpEngine streaming A/B"
+    }
+}
+
 object AdaptiveHttpTransport {
-    private const val MIN_HTTP_ENGINE_SDK = 34
-    private const val HTTP_ENGINE_CLASS = "android.net.http.HttpEngine"
-    private const val HTTP_ENGINE_BUILDER_CLASS = "android.net.http.HttpEngine\$Builder"
     private const val WARMUP_COOLDOWN_MS = 30_000L
+    private const val CONNECTION_POOL_MAX_IDLE = 8
+    private const val CONNECTION_POOL_KEEP_ALIVE_MINUTES = 5L
+    private const val HTTP2_PING_INTERVAL_SECONDS = 25L
 
     private val warmupTimestamps = ConcurrentHashMap<String, Long>()
 
-    fun isHttp3EngineUsable(sdkInt: Int = Build.VERSION.SDK_INT): Boolean {
-        if (sdkInt < MIN_HTTP_ENGINE_SDK) return false
-        return runCatching {
-            Class.forName(HTTP_ENGINE_CLASS)
-        }.isSuccess
+    fun capabilityReport(sdkInt: Int = Build.VERSION.SDK_INT): TransportCapabilityReport {
+        return TransportCapabilityReport(
+            activeProtocol = TransportCapabilityReport.ACTIVE_PROTOCOL_LABEL,
+            http3Enabled = false,
+            http3Reason = TransportCapabilityReport.HTTP3_DEFERRED_REASON,
+            androidSdkInt = sdkInt
+        )
     }
 
     fun detectCapabilities(sdkInt: Int = Build.VERSION.SDK_INT): TransportCapabilities {
-        val available = isHttp3EngineUsable(sdkInt)
         return TransportCapabilities(
-            selectedProtocol = if (available) {
-                TransportProtocol.HTTP3_QUIC_ENGINE
-            } else {
-                TransportProtocol.OKHTTP_HTTP2
-            },
+            selectedProtocol = TransportProtocol.OKHTTP_HTTP2,
             androidSdkInt = sdkInt,
-            httpEngineAvailable = available,
-            quicEnabled = available
+            httpEngineAvailable = false,
+            quicEnabled = false
         )
     }
 
@@ -61,10 +73,16 @@ object AdaptiveHttpTransport {
         writeTimeoutSec: Long = 15L
     ): OkHttpClient {
         return OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .connectionPool(
+                ConnectionPool(
+                    CONNECTION_POOL_MAX_IDLE,
+                    CONNECTION_POOL_KEEP_ALIVE_MINUTES,
+                    TimeUnit.MINUTES
+                )
+            )
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .retryOnConnectionFailure(true)
-            .pingInterval(25, TimeUnit.SECONDS)
+            .pingInterval(HTTP2_PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
             .connectTimeout(connectTimeoutSec, TimeUnit.SECONDS)
             .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
             .writeTimeout(writeTimeoutSec, TimeUnit.SECONDS)
@@ -102,28 +120,6 @@ object AdaptiveHttpTransport {
                 }
             })
         }
-    }
-
-    fun tryCreateHttpEngine(context: Context, sdkInt: Int = Build.VERSION.SDK_INT): Any? {
-        if (sdkInt < MIN_HTTP_ENGINE_SDK) return null
-        return runCatching {
-            val builderClass = Class.forName(HTTP_ENGINE_BUILDER_CLASS)
-            val constructor = builderClass.getConstructor(Context::class.java)
-            val builder = constructor.newInstance(context)
-
-            runCatching {
-                builderClass
-                    .getMethod("setEnableQuic", Boolean::class.javaPrimitiveType)
-                    .invoke(builder, true)
-            }
-            runCatching {
-                builderClass
-                    .getMethod("setEnableHttp2", Boolean::class.javaPrimitiveType)
-                    .invoke(builder, true)
-            }
-
-            builderClass.getMethod("build").invoke(builder)
-        }.getOrNull()
     }
 
     internal fun resetWarmupCooldownForTest() {

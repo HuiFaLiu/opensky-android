@@ -1,5 +1,16 @@
 package app.opensky.core
 
+enum class FastVerbKind {
+    SCROLL_UP,
+    SCROLL_DOWN,
+    SWIPE_LEFT,
+    SWIPE_RIGHT,
+    GO_BACK,
+    GO_HOME,
+    PAUSE_AGENT,
+    STOP_AGENT
+}
+
 class LocalCommandRouter(private val clockMs: () -> Long = { System.currentTimeMillis() }) {
     private var lastScrollAtMs: Long = 0L
     private var lastScrollDirection: Int = 0
@@ -398,5 +409,41 @@ class LocalCommandRouter(private val clockMs: () -> Long = { System.currentTimeM
             }
         }
         return null
+    }
+
+    /**
+     * Pure, deterministic 0-LLM matcher for short, unambiguous single-verb voice commands.
+     * Rejects utterances longer than 12 trimmed characters, compound conjunctions/action verbs,
+     * and digit+quantifier expressions.
+     */
+    fun matchFastVerb(utterance: String): FastVerbKind? {
+        val trimmed = utterance.trim()
+        if (trimmed.isEmpty() || trimmed.length > 12) return null
+        if (FAST_VERB_COMPOUND_GUARD.containsMatchIn(trimmed)) return null
+
+        val normalized = trimmed
+            .replace(Regex("""[。！？.!?，,；;]+$"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .lowercase()
+        if (normalized.isEmpty()) return null
+
+        return when (normalized) {
+            "向下滑", "往下滑", "下滑", "scroll down" -> FastVerbKind.SCROLL_DOWN
+            "向上滑", "往上滑", "上滑", "scroll up" -> FastVerbKind.SCROLL_UP
+            "向左滑", "往左滑", "左滑", "swipe left" -> FastVerbKind.SWIPE_LEFT
+            "向右滑", "往右滑", "右滑", "swipe right" -> FastVerbKind.SWIPE_RIGHT
+            "返回", "后退", "上一页", "go back", "back" -> FastVerbKind.GO_BACK
+            "回桌面", "回到桌面", "返回桌面", "go home" -> FastVerbKind.GO_HOME
+            "暂停", "先暂停", "pause" -> FastVerbKind.PAUSE_AGENT
+            "停止", "别动", "停下", "取消任务", "stop" -> FastVerbKind.STOP_AGENT
+            else -> null
+        }
+    }
+
+    companion object {
+        private val FAST_VERB_COMPOUND_GUARD = Regex(
+            """(并|然后|再|打开|搜索|点赞|\d+\s*[个次下条页步])"""
+        )
     }
 }

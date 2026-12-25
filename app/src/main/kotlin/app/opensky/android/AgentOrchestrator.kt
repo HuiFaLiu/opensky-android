@@ -127,6 +127,8 @@ class AgentOrchestrator(
     @Volatile private var activePlanJob: Job? = null
     @Volatile private var activeSpeculativeJob: Job? = null
     private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sessionEpochCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    val currentSessionEpochId: Long get() = sessionEpochCounter.get()
     @Volatile private var voicePrewarmJob: Job? = null
 
     private val resumeExactPhrases = setOf(
@@ -271,6 +273,7 @@ class AgentOrchestrator(
     }
 
     fun cancelActiveTask() {
+        sessionEpochCounter.incrementAndGet()
         if (sessionState.goal.isNotBlank() && !isResumeIntent(sessionState.goal)) {
             saveResumableContext(sessionState.goal, app.opensky.core.TaskTerminationReason.CANCELLED)
         }
@@ -300,6 +303,7 @@ class AgentOrchestrator(
         when (decision.action) {
             BargeInController.Action.HARD_STOP -> cancelActiveTask()
             BargeInController.Action.STEER_IN_PLACE -> {
+                sessionEpochCounter.incrementAndGet()
                 val patchText = decision.cleanedText.ifBlank { decision.cleanedDirective }
                 val staleEpoch = sessionState.steerEpoch
                 val newEpoch = sessionState.applyGoalPatch(
@@ -422,6 +426,7 @@ class AgentOrchestrator(
             if (sessionState.goal != cleanGoal) sessionState = savedState
         }
         val token = sessionGuard.beginSession()
+        sessionEpochCounter.incrementAndGet()
         running = true
         lastPausedGoal = null
         syncRuntimeBindings(OpenskyAccessibilityService.instance)
@@ -471,6 +476,7 @@ class AgentOrchestrator(
         }
 
         val token = sessionGuard.beginSession()
+        sessionEpochCounter.incrementAndGet()
         running = true
         lastPausedGoal = null
         syncRuntimeBindings(OpenskyAccessibilityService.instance)
@@ -546,6 +552,8 @@ class AgentOrchestrator(
                         app.opensky.android.agent.SoraLog.info("LATENCY", latencyTelemetry.formatTurnLog(t0Sample))
                         lastCompletedTaskContext = "上次任务目标: $input\n执行结果: ${route.summary.take(260)}"
                         finishSuccess("本地直达完成", route.summary, "极速本地直达", t0, pills)
+                    } else if (tryLaunchTier0SafeIntent(input, t0)) {
+                        return
                     } else if (prefs.apiKey.isNotBlank() || prefs.apiBaseUrl.contains("127.0.0.1")) {
                         runVisionAgentLoop(input, token, t0)
                     } else {
@@ -595,7 +603,11 @@ class AgentOrchestrator(
                     conversationMemory.recordAssistant(reply)
                     finishSuccess("Sora 回复", reply, "纯文本对话", t0)
                 }
-                is ProtocolRouteDecision.EscalateToVision -> runVisionAgentLoop(input, token, t0)
+                is ProtocolRouteDecision.EscalateToVision -> {
+                    if (!tryLaunchTier0SafeIntent(input, t0)) {
+                        runVisionAgentLoop(input, token, t0)
+                    }
+                }
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -617,6 +629,46 @@ class AgentOrchestrator(
                 }
             }
         }
+    }
+
+    private fun tryLaunchTier0SafeIntent(goal: String, t0: Long): Boolean {
+        val safeSpec = protocolRouter.resolveSafeIntentDecision(goal) ?: return false
+        val appCtx = OpenskyAccessibilityService.instance?.applicationContext ?: return false
+        val launched = protocolRouter.launchSafeIntent(
+            context = appCtx,
+            spec = safeSpec,
+            foregroundPackageProvider = { OpenskyAccessibilityService.instance?.currentPackageName() }
+        )
+        if (!launched) {
+            app.opensky.android.agent.SoraLog.info(
+                "TIER0",
+                "safe_intent_fallback kind=${safeSpec.actionKind.name} reason=launch_failed"
+            )
+            return false
+        }
+        val t0Sample = TurnLatencySample(
+            turn = 0,
+            tier = ExecutionTier.TIER_0_LOCAL,
+            captureMs = 0L,
+            captureRawMs = 0L,
+            totalMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+            actionCount = 1
+        )
+        latencyTelemetry.record(t0Sample)
+        app.opensky.android.agent.SoraLog.info(
+            "TIER0",
+            "safe_intent_ok kind=${safeSpec.actionKind.name} pkg=${safeSpec.preferredPackage.orEmpty()} total=${t0Sample.totalMs}ms"
+        )
+        app.opensky.android.agent.SoraLog.info("LATENCY", latencyTelemetry.formatTurnLog(t0Sample))
+        val summary = when (safeSpec.actionKind) {
+            app.opensky.core.IntentActionKind.SETTINGS -> "已直接打开系统设置（${safeSpec.settingsAction.orEmpty()}）"
+            app.opensky.core.IntentActionKind.DIAL -> "已直接打开拨号界面"
+            app.opensky.core.IntentActionKind.SENDTO -> "已直接打开通讯应用"
+            app.opensky.core.IntentActionKind.VIEW -> "已直接打开目标链接/地图"
+        }
+        lastCompletedTaskContext = "上次任务目标: $goal\n执行结果: $summary"
+        finishSuccess("本地直达完成", summary, "Tier-0 安全意图直达", t0)
+        return true
     }
 
     private suspend fun handleWorkflowAction(action: ProtocolRouteDecision.WorkflowAction, t0: Long) {
@@ -879,7 +931,13 @@ class AgentOrchestrator(
                     lastSettledAtMs = sessionState.lastSettledAtMs,
                     lastSettledControls = sessionState.lastSettledControls,
                     goalHint = sessionState.effectiveGoal(),
-                    isStepFailed = (tierDecision.reason == "step_failed" || sessionState.lastTurnFailed || lastTurnFailed)
+                    isStepFailed = (tierDecision.reason == "step_failed" || sessionState.lastTurnFailed || lastTurnFailed),
+                    goal = sessionState.effectiveGoal(),
+                    previousTurnFailed = lastTurnFailed || sessionState.lastTurnFailed,
+                    stagnantTurnCount = sessionState.actionGuard.stagnantStreak,
+                    isFirstTurnInApp = (turn == 1),
+                    forceVisionRequested = forceVisionNextTurn || forceShotThisTurn,
+                    enableTier1VisionSkip = true
                 )
                 forceScreenshotNextTurn = false
                 val shotB64ForTrace = obs.screenshotBase64
@@ -1121,24 +1179,9 @@ class AgentOrchestrator(
                         }
                     }
                 }
-                val interactiveControlCount = obs.controls.count {
-                    it.clickable || it.role in setOf("edittext", "switch", "checkbox", "radio")
-                }
-                val labeledControlCount = obs.controls.count { it.name.isNotBlank() }
-                val skipDecision = VisionSkipPolicy.evaluate(
-                    VisionSkipInput(
-                        goal = currentGoal,
-                        foregroundPackage = obs.packageName,
-                        treeHealth = obs.treeHealth,
-                        interactiveControlCount = interactiveControlCount,
-                        labeledControlCount = labeledControlCount,
-                        previousTurnFailed = lastTurnFailed || sessionState.lastTurnFailed,
-                        stagnantTurnCount = sessionState.actionGuard.stagnantStreak,
-                        hasActiveDialogOrOverlay = sysDialog.kind != app.opensky.core.SystemDialogKind.NONE || activeZoomForTurn != null,
-                        forceVisionRequested = forceVisionNextTurn || forceShotThisTurn
-                    )
-                )
-                val useTier1TextOnly = skipDecision.allowTextOnly &&
+                val skipDecision = obs.visionSkipDecision
+                val useTier1TextOnly = obs.skippedVisionByPolicy &&
+                    (skipDecision?.allowTextOnly ?: true) &&
                     tier != PerceptionTier.RECOVERY &&
                     !forceVisionNextTurn &&
                     !forceShotThisTurn
@@ -1148,9 +1191,9 @@ class AgentOrchestrator(
                     else -> ExecutionTier.TIER_2_VISION
                 }
                 lastTurnWasTier1 = useTier1TextOnly
-                // Honest telemetry: observe() already ran takeScreenshot in v6.8.0;
-                // true zero-capture moves VisionSkipPolicy before takeScreenshot in v6.9.0.
-                val effectiveCaptureMs = obs.captureMs
+                // Honest telemetry: captureMs/captureRawMs are 0L only when observe() truly skipped capture.
+                val effectiveCaptureMs = if (obs.skippedVisionByPolicy) 0L else obs.captureMs
+                val effectiveCaptureRawMs = if (obs.skippedVisionByPolicy) 0L else obs.captureRawMs
                 val effectiveScreenshotForPlan = if (useTier1TextOnly) null else obs.screenshotBase64
                 val cachedRecall = sessionState.getCachedMemoryRecall(sessionState.goal, planningEpoch)
                 val recalledMemoryTail = if (cachedRecall != null) {
@@ -2346,6 +2389,7 @@ class AgentOrchestrator(
                     observeMs = obs.observeMs,
                     a11yMs = obs.a11yMs,
                     captureMs = effectiveCaptureMs,
+                    captureRawMs = effectiveCaptureRawMs,
                     promptMs = promptMs,
                     ttftMs = plan.ttftMs,
                     decodeMs = plan.decodeMs,
@@ -2488,13 +2532,18 @@ class AgentOrchestrator(
      * background frame pre-capture when the accessibility service is active.
      */
     fun onVoiceTrailingSilencePrewarm(endpointUrl: String?) {
+        val epoch = sessionEpochCounter.get()
         if (!endpointUrl.isNullOrBlank()) {
             aiClient.warmupConnection(endpointUrl)
         }
         val svc = OpenskyAccessibilityService.instance ?: return
         voicePrewarmJob?.cancel()
         voicePrewarmJob = prewarmScope.launch {
+            if (sessionEpochCounter.get() != epoch) return@launch
             observationManager.preCaptureBackgroundFrame(svc)
+            if (sessionEpochCounter.get() != epoch) {
+                observationManager.preCaptureBuffer.invalidate()
+            }
         }
     }
 
@@ -2503,6 +2552,7 @@ class AgentOrchestrator(
      * Immediately discards any speculatively pre-captured frames with zero side effects.
      */
     fun onVoiceSpeechResumedDiscardPrewarm() {
+        sessionEpochCounter.incrementAndGet()
         voicePrewarmJob?.cancel()
         voicePrewarmJob = null
         observationManager.preCaptureBuffer.invalidate()

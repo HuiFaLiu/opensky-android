@@ -11,7 +11,9 @@ import app.opensky.core.IntentActionKind
 import app.opensky.core.IntentGateClass
 import app.opensky.core.IntentGateContext
 import app.opensky.core.IntentGatePolicy
+import app.opensky.core.FastVerbKind
 import app.opensky.core.LocalCommandRouter
+import app.opensky.core.MobileAction
 import app.opensky.core.SavedWorkflow
 import app.opensky.core.SessionMode
 import app.opensky.core.WorkflowCommand
@@ -111,6 +113,15 @@ class ProtocolFirstRouter(
             }
         }
 
+        // 2.5. Deterministic 0-LLM local fast-verb fast path (v6.9.0)
+        val fastVerbStep = resolveFastVerbStep(stripped)
+        if (fastVerbStep != null) {
+            return ProtocolRouteDecision.LocalAction(
+                steps = listOf(fastVerbStep),
+                summary = StepDescriber.describe(fastVerbStep)
+            )
+        }
+
         // 3. Standard AOSP LocalCommandRouter (zero per-app private schemes)
         val localStep = localRouter.route(trimmed)
         if (localStep != null) {
@@ -167,6 +178,19 @@ class ProtocolFirstRouter(
     /**
      * Resolves a safe Tier-0 intent spec directly without altering [ProtocolRouteDecision].
      */
+    fun resolveFastVerbKind(rawInput: String): FastVerbKind? =
+        localRouter.matchFastVerb(localRouter.stripGreeting(rawInput.trim()))
+
+    private fun resolveFastVerbStep(stripped: String): ActionStep? = when (localRouter.matchFastVerb(stripped)) {
+        FastVerbKind.SCROLL_DOWN -> ActionStep(MobileAction.SCROLL, dy = 600)
+        FastVerbKind.SCROLL_UP -> ActionStep(MobileAction.SCROLL, dy = -600)
+        FastVerbKind.SWIPE_LEFT -> ActionStep(MobileAction.SWIPE, x = 820, y = 500, x2 = 180, y2 = 500, durationMs = 240)
+        FastVerbKind.SWIPE_RIGHT -> ActionStep(MobileAction.SWIPE, x = 180, y = 500, x2 = 820, y2 = 500, durationMs = 240)
+        FastVerbKind.GO_BACK -> ActionStep(MobileAction.SYSTEM_ACTION, text = "back")
+        FastVerbKind.GO_HOME -> ActionStep(MobileAction.SYSTEM_ACTION, text = "home")
+        FastVerbKind.PAUSE_AGENT, FastVerbKind.STOP_AGENT, null -> null
+    }
+
     fun resolveSafeIntentDecision(rawInput: String): DeepLinkRouter.DeepLinkSpec? =
         DeepLinkRouter.resolveSafeIntent(localRouter.stripGreeting(rawInput.trim()))
 
@@ -180,24 +204,33 @@ class ProtocolFirstRouter(
         spec: DeepLinkRouter.DeepLinkSpec,
         foregroundPackageProvider: () -> String? = { null }
     ): Boolean {
-        val intent = when (spec.actionKind) {
-            IntentActionKind.DIAL -> Intent(Intent.ACTION_DIAL, Uri.parse(spec.uri))
-            IntentActionKind.SENDTO -> Intent(Intent.ACTION_SENDTO, Uri.parse(spec.uri))
-            IntentActionKind.VIEW -> Intent(Intent.ACTION_VIEW, Uri.parse(spec.uri))
-            IntentActionKind.SETTINGS -> {
-                val action = spec.settingsAction?.takeIf { it.isNotBlank() } ?: return false
-                Intent(action)
-            }
-        }.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (!spec.preferredPackage.isNullOrBlank()) {
-                setPackage(spec.preferredPackage)
-            }
-        }
-
-        if (intent.resolveActivity(context.packageManager) == null) return false
-
         return try {
+            val intent = when (spec.actionKind) {
+                IntentActionKind.DIAL -> {
+                    if (spec.uri.isBlank()) return false
+                    Intent(Intent.ACTION_DIAL, Uri.parse(spec.uri))
+                }
+                IntentActionKind.SENDTO -> {
+                    if (spec.uri.isBlank()) return false
+                    Intent(Intent.ACTION_SENDTO, Uri.parse(spec.uri))
+                }
+                IntentActionKind.VIEW -> {
+                    if (spec.uri.isBlank()) return false
+                    Intent(Intent.ACTION_VIEW, Uri.parse(spec.uri))
+                }
+                IntentActionKind.SETTINGS -> {
+                    val action = spec.settingsAction?.takeIf { it in ALLOWED_SETTINGS_ACTIONS } ?: return false
+                    Intent(action)
+                }
+            }.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (!spec.preferredPackage.isNullOrBlank()) {
+                    setPackage(spec.preferredPackage)
+                }
+            }
+
+            if (intent.resolveActivity(context.packageManager) == null) return false
+
             context.startActivity(intent)
             if (!spec.preferredPackage.isNullOrBlank()) {
                 val landed = foregroundPackageProvider()
@@ -210,6 +243,19 @@ class ProtocolFirstRouter(
             false
         } catch (_: SecurityException) {
             false
+        } catch (_: IllegalArgumentException) {
+            false
         }
+    }
+
+    companion object {
+        val ALLOWED_SETTINGS_ACTIONS: Set<String> = setOf(
+            "android.settings.WIFI_SETTINGS",
+            "android.settings.BLUETOOTH_SETTINGS",
+            "android.settings.DISPLAY_SETTINGS",
+            "android.settings.SOUND_SETTINGS",
+            "android.settings.LOCATION_SOURCE_SETTINGS",
+            "android.settings.SETTINGS"
+        )
     }
 }

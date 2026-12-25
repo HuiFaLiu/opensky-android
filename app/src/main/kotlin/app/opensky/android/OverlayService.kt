@@ -279,6 +279,12 @@ class OverlayService : Service(), OverlayCallbacks {
             },
             onSpeechOnsetBargeIn = { voiceOutput.stop(clearCooldownForBargeIn = true) }
         )
+        voiceManager.onTrailingSilencePrewarm = {
+            orchestrator.onVoiceTrailingSilencePrewarm(prefs.apiBaseUrl)
+        }
+        voiceManager.onSpeechResumedDiscardPrewarm = {
+            orchestrator.onVoiceSpeechResumedDiscardPrewarm()
+        }
         serviceScope.launch {
             voiceManager.routingProfileFlow.collectLatest { profile ->
                 voiceOutput.routingProfile = profile

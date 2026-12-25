@@ -15,6 +15,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import app.opensky.android.agent.SoraLog
+import app.opensky.core.MicHijackRecoveryTracker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -96,10 +98,7 @@ interface AudioRecorderFactory {
 private class AndroidAudioRecorderFactory : AudioRecorderFactory {
     @SuppressLint("MissingPermission")
     override fun open(profile: AudioRoutingProfile, sampleRateHz: Int, frameSamples: Int): AudioRecorderHandle? {
-        val source = when (profile) {
-            AudioRoutingProfile.DUPLEX_AEC -> MediaRecorder.AudioSource.VOICE_COMMUNICATION
-            AudioRoutingProfile.MEDIA_SAFE -> MediaRecorder.AudioSource.MIC
-        }
+        val source = MediaRecorder.AudioSource.VOICE_RECOGNITION
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRateHz,
             AudioFormat.CHANNEL_IN_MONO,
@@ -118,7 +117,7 @@ private class AndroidAudioRecorderFactory : AudioRecorderFactory {
             runCatching { rec.release() }
             return null
         }
-        val aec = if (profile == AudioRoutingProfile.DUPLEX_AEC && AcousticEchoCanceler.isAvailable()) {
+        val aec = if (AcousticEchoCanceler.isAvailable()) {
             runCatching { AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true } }.getOrNull()
         } else null
         val ns = if (NoiseSuppressor.isAvailable()) {
@@ -135,10 +134,15 @@ private class AndroidAudioRecorderFactory : AudioRecorderFactory {
             }
             override fun stopAndRelease() {
                 if (!released.compareAndSet(false, true)) return
-                runCatching { rec.stop() }
-                runCatching { aec?.enabled = false; aec?.release() }
-                runCatching { ns?.enabled = false; ns?.release() }
-                runCatching { rec.release() }
+                try {
+                    runCatching { rec.stop() }
+                } finally {
+                    runCatching { aec?.enabled = false }
+                    runCatching { aec?.release() }
+                    runCatching { ns?.enabled = false }
+                    runCatching { ns?.release() }
+                    runCatching { rec.release() }
+                }
             }
         }
     }
@@ -223,7 +227,7 @@ class AudioCaptureHub(
     private val recorderFactory: AudioRecorderFactory = AndroidAudioRecorderFactory(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val sampleRateHz: Int = 16_000,
-    private val zeroFrameWatchdogThreshold: Int = 120,
+    private val zeroFrameWatchdogThreshold: Int = MicHijackRecoveryTracker.CONSECUTIVE_ZERO_WINDOW_THRESHOLD,
     private val onDemotedToMediaSafePersist: ((Boolean) -> Unit)? = null,
     initialAecDemoted: Boolean = false,
     private val ttsSpeakingProvider: (() -> Boolean)? = null
@@ -306,36 +310,9 @@ class AudioCaptureHub(
         }
     }.getOrDefault(false)
 
-    private fun enterCommunicationModeIfNeeded(profile: AudioRoutingProfile) {
-        if (profile != AudioRoutingProfile.DUPLEX_AEC) {
-            restoreCommunicationModeIfNeeded()
-            return
-        }
-        val am = audioManager ?: return
-        runCatching {
-            if (!communicationModeActive) {
-                savedAudioMode = am.mode
-                @Suppress("DEPRECATION")
-                savedSpeakerphoneOn = am.isSpeakerphoneOn
-                communicationModeActive = true
-            }
-            if (am.mode != AudioManager.MODE_IN_COMMUNICATION) {
-                am.mode = AudioManager.MODE_IN_COMMUNICATION
-            }
-            if (!hasExternalHeadsetOutput(am)) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val speaker = am.availableCommunicationDevices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                    }
-                    if (speaker != null) {
-                        am.setCommunicationDevice(speaker)
-                    }
-                } else {
-                    @Suppress("DEPRECATION")
-                    am.isSpeakerphoneOn = true
-                }
-            }
-        }
+    private fun enterCommunicationModeIfNeeded(@Suppress("UNUSED_PARAMETER") profile: AudioRoutingProfile) {
+        // Never switch AudioManager.mode to MODE_IN_COMMUNICATION; preserving media playback.
+        restoreCommunicationModeIfNeeded()
     }
 
     private fun restoreCommunicationModeIfNeeded() {
@@ -402,6 +379,13 @@ class AudioCaptureHub(
     fun isMusicPlayingNow(): Boolean {
         if (_musicActive.get() || _externalMediaPlaying.get()) return true
         return runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
+    }
+
+    fun currentBargeInThresholdDbfs(): Double {
+        val musicActive = runCatching { audioManager?.isMusicActive == true }.getOrDefault(false) ||
+            _musicActive.get() ||
+            _externalMediaPlaying.get()
+        return MicHijackRecoveryTracker.bargeInThresholdDbfs(musicActive)
     }
 
     fun getLastSpeechSnrDb(): Float = lastSpeechSnrDb
@@ -625,8 +609,7 @@ class AudioCaptureHub(
         pumpJob = scope.launch {
             var currentRec: AudioRecorderHandle = rec
             val buf = ShortArray(frameSamples)
-            var zeroStreak = 0
-            var reopenAttempts = 0
+            val micHijackTracker = MicHijackRecoveryTracker(threshold = zeroFrameWatchdogThreshold)
 
             try {
                 currentRec.startRecording()
@@ -646,12 +629,16 @@ class AudioCaptureHub(
                     }
 
                     if (read <= 0) {
-                        zeroStreak++
-                        if (zeroStreak >= zeroFrameWatchdogThreshold && reopenAttempts < 2) {
-                            reopenAttempts++
-                            zeroStreak = 0
-                            currentListener?.onWatchdogReopen(reopenAttempts, "read_error_or_zero_streak")
+                        val assessment = micHijackTracker.onFrame(isAllZero = true)
+                        if (assessment.shouldReopen) {
+                            SoraLog.info(
+                                "AUDIO",
+                                "mic_reopen reason=read_error_or_zero_streak attempt=${assessment.reopenAttempt} backoffMs=${assessment.backoffDelayMs} zeroWindows=${assessment.consecutiveZeroWindows}"
+                            )
+                            currentListener?.onWatchdogReopen(assessment.reopenAttempt, "read_error_or_zero_streak")
                             runCatching { currentRec.stopAndRelease() }
+                            delay(assessment.backoffDelayMs)
+                            if (!isActive || _pumpEpoch.get() != myPumpEpoch || currentMode == CaptureMode.IDLE_OFF) break
                             val reopened = recorderFactory.open(profile, sampleRateHz, frameSamples)?.let(::wrapSingleRelease)
                             if (reopened == null) break
                             if (_pumpEpoch.get() != myPumpEpoch) {
@@ -669,38 +656,33 @@ class AudioCaptureHub(
 
                     if (_pumpEpoch.get() != myPumpEpoch) break
 
-                    var allZero = true
-                    for (i in 0 until read) {
-                        if (buf[i].toInt() != 0) {
-                            allZero = false
-                            break
-                        }
-                    }
-                    if (allZero) {
-                        zeroStreak++
-                        if (zeroStreak >= zeroFrameWatchdogThreshold) {
+                    val isAllZero = MicHijackRecoveryTracker.isAllZeroPcm16(buf, read)
+                    val assessment = micHijackTracker.onFrame(isAllZero)
+                    if (isAllZero) {
+                        if (assessment.shouldReopen) {
                             if (_isSilenced.compareAndSet(false, true)) {
                                 currentListener?.onMicSilenced(true, "zero_frame_watchdog")
                             }
-                            if (reopenAttempts < 2) {
-                                reopenAttempts++
-                                zeroStreak = 0
-                                currentListener?.onWatchdogReopen(reopenAttempts, "120_zero_frames")
-                                runCatching { currentRec.stopAndRelease() }
-                                val reopened = recorderFactory.open(profile, sampleRateHz, frameSamples)?.let(::wrapSingleRelease)
-                                if (reopened == null) break
-                                if (_pumpEpoch.get() != myPumpEpoch) {
-                                    runCatching { reopened.stopAndRelease() }
-                                    break
-                                }
-                                activeRecorder = reopened
-                                currentRec = reopened
-                                runCatching { currentRec.startRecording() }
-                                continue
+                            SoraLog.info(
+                                "AUDIO",
+                                "mic_hijack_reopen reason=120_zero_frames attempt=${assessment.reopenAttempt} backoffMs=${assessment.backoffDelayMs} zeroWindows=${assessment.consecutiveZeroWindows}"
+                            )
+                            currentListener?.onWatchdogReopen(assessment.reopenAttempt, "120_zero_frames")
+                            runCatching { currentRec.stopAndRelease() }
+                            delay(assessment.backoffDelayMs)
+                            if (!isActive || _pumpEpoch.get() != myPumpEpoch || currentMode == CaptureMode.IDLE_OFF) break
+                            val reopened = recorderFactory.open(profile, sampleRateHz, frameSamples)?.let(::wrapSingleRelease)
+                            if (reopened == null) break
+                            if (_pumpEpoch.get() != myPumpEpoch) {
+                                runCatching { reopened.stopAndRelease() }
+                                break
                             }
+                            activeRecorder = reopened
+                            currentRec = reopened
+                            runCatching { currentRec.startRecording() }
+                            continue
                         }
                     } else {
-                        zeroStreak = 0
                         if (_isSilenced.compareAndSet(true, false)) {
                             currentListener?.onMicSilenced(false, "audio_resumed")
                         }

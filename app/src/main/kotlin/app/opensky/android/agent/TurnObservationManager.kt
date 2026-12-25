@@ -14,6 +14,9 @@ import app.opensky.core.TreeHealthReport
 import app.opensky.core.VisualFrameRecord
 import app.opensky.core.PreCaptureFrameBuffer
 import app.opensky.core.PreCapturedFrame
+import app.opensky.core.VisionSkipDecision
+import app.opensky.core.VisionSkipInput
+import app.opensky.core.VisionSkipPolicy
 import app.opensky.core.VisualMemoryBuffer
 import app.opensky.core.ZoomRegion
 import kotlinx.coroutines.CancellationException
@@ -32,7 +35,10 @@ data class TurnObservation(
     val takeoverReason: TakeoverReason? = null,
     val observeMs: Long = 0L,
     val a11yMs: Long = 0L,
-    val captureMs: Long = 0L
+    val captureMs: Long = 0L,
+    val captureRawMs: Long = captureMs,
+    val skippedVisionByPolicy: Boolean = false,
+    val visionSkipDecision: VisionSkipDecision? = null
 )
 
 /**
@@ -249,7 +255,13 @@ class TurnObservationManager(
         lastSettledAtMs: Long = 0L,
         lastSettledControls: List<NormalizedControl> = emptyList(),
         goalHint: String = "",
-        isStepFailed: Boolean = false
+        isStepFailed: Boolean = false,
+        goal: String = "",
+        previousTurnFailed: Boolean = false,
+        stagnantTurnCount: Int = 0,
+        isFirstTurnInApp: Boolean = false,
+        forceVisionRequested: Boolean = false,
+        enableTier1VisionSkip: Boolean = false
     ): TurnObservation {
         val observeStartNs = System.nanoTime()
         var captureMs = 0L
@@ -347,7 +359,66 @@ class TurnObservationManager(
             )
         }
 
-        // 5. Visual grounding gate: NEVER run blind on visual/social/e-commerce apps, step failure, sparse trees (<=6), or DETAILED/RECOVERY turns!
+        // Stage A (A11y-first): Evaluate Tier-1 VisionSkipPolicy before touching screenshot capture or PreCaptureFrameBuffer
+        val interactiveControlCount = controls.count { it.clickable || it.role == "edittext" }
+        val labeledControlCount = controls.count {
+            it.name.isNotBlank() && it.name !in setOf("图标按钮", "输入框", "滑块")
+        }
+        val hasActiveDialogOrOverlay = controls.any {
+            it.className.contains("Dialog", ignoreCase = true) ||
+                it.className.contains("PopupWindow", ignoreCase = true) ||
+                it.className.contains("BottomSheet", ignoreCase = true)
+        }
+        val visionSkipDecision: VisionSkipDecision? = if (enableTier1VisionSkip && goal.isNotBlank()) {
+            VisionSkipPolicy.evaluate(
+                VisionSkipInput(
+                    goal = goal,
+                    foregroundPackage = pkg,
+                    treeHealth = health,
+                    interactiveControlCount = interactiveControlCount,
+                    labeledControlCount = labeledControlCount,
+                    previousTurnFailed = previousTurnFailed || isStepFailed,
+                    stagnantTurnCount = stagnantTurnCount,
+                    hasActiveDialogOrOverlay = hasActiveDialogOrOverlay,
+                    isFirstTurnInApp = isFirstTurnInApp,
+                    forceVisionRequested = forceVisionRequested || forceScreenshot || zoomRegion != null
+                )
+            )
+        } else {
+            null
+        }
+        if (visionSkipDecision?.allowTextOnly == true) {
+            visualMemory.record(
+                VisualFrameRecord(
+                    turn = turnIndex,
+                    packageName = pkg,
+                    timestampMs = System.currentTimeMillis(),
+                    frameHash = 0L,
+                    uiFingerprint = fp,
+                    actionSummary = "turn#$turnIndex (${controls.size} controls, tier1-text)",
+                    visualCue = visibleText.take(240),
+                    thumbnailBase64 = null
+                )
+            )
+            return TurnObservation(
+                packageName = pkg,
+                controls = controls,
+                visibleText = visibleText,
+                uiFingerprint = fp,
+                treeHealth = health,
+                screenshotBase64 = "",
+                frameHash = 0L,
+                captureChannel = CaptureChannel.TREE_ONLY_API26_29,
+                observeMs = ((System.nanoTime() - observeStartNs) / 1_000_000L).coerceAtLeast(0L),
+                a11yMs = a11yMs,
+                captureMs = 0L,
+                captureRawMs = 0L,
+                skippedVisionByPolicy = true,
+                visionSkipDecision = visionSkipDecision
+            )
+        }
+
+        // 5. Stage B (Vision fallback): NEVER run blind on visual/social/e-commerce apps, step failure, sparse trees (<=6), or DETAILED/RECOVERY turns!
         val isImeVisible = svc.isSoftKeyboardVisible()
         val mustCaptureFresh = forceScreenshot ||
             isStepFailed ||
@@ -606,7 +677,10 @@ class TurnObservationManager(
             captureChannel = channel,
             observeMs = ((System.nanoTime() - observeStartNs) / 1_000_000L).coerceAtLeast(0L),
             a11yMs = a11yMs,
-            captureMs = captureMs
+            captureMs = captureMs,
+            captureRawMs = if (needScreenshot) captureMs else 0L,
+            skippedVisionByPolicy = false,
+            visionSkipDecision = visionSkipDecision
         )
     }
 }

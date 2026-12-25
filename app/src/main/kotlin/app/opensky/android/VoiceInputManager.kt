@@ -179,6 +179,8 @@ class VoiceInputManager(
 
     var onSpeculativeWarmupTrigger: (() -> Unit)? = null
     var onSpeculativeWarmupCancel: (() -> Unit)? = null
+    var onTrailingSilencePrewarm: (() -> Unit)? = null
+    var onSpeechResumedDiscardPrewarm: (() -> Unit)? = null
 
     val captureHub: AudioCaptureHub = AudioCaptureHub(
         context = context.applicationContext,
@@ -594,8 +596,14 @@ class VoiceInputManager(
             0L
         }
         when (speculativeWarmup.onAudioFrame(isVoiced, speechDurationMs, silenceDurationMs)) {
-            WarmupAction.TRIGGER_WARMUP -> runCatching { onSpeculativeWarmupTrigger?.invoke() }
-            WarmupAction.CANCEL_AND_DISCARD -> runCatching { onSpeculativeWarmupCancel?.invoke() }
+            WarmupAction.TRIGGER_WARMUP -> {
+                runCatching { onSpeculativeWarmupTrigger?.invoke() }
+                runCatching { onTrailingSilencePrewarm?.invoke() }
+            }
+            WarmupAction.CANCEL_AND_DISCARD -> {
+                runCatching { onSpeculativeWarmupCancel?.invoke() }
+                runCatching { onSpeechResumedDiscardPrewarm?.invoke() }
+            }
             WarmupAction.NONE -> Unit
         }
         val duplexEval = VoiceDuplexPipelineHelper.evaluateEndpoint(
