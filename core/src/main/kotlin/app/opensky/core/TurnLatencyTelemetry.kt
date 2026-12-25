@@ -64,7 +64,9 @@ data class SessionLatencySummary(
     val totalCacheHitTokens: Long,
     val totalPromptTokens: Long,
     val totalCompletionTokens: Long,
-    val cacheHitRate: Double
+    val cacheHitRate: Double,
+    val tierRatios: Map<ExecutionTier, Double> = emptyMap(),
+    val tierMeanMs: Map<ExecutionTier, Double> = emptyMap()
 ) {
     fun formatCompactLog(): String {
         val tiers = ExecutionTier.values().joinToString(",") { tier ->
@@ -84,6 +86,15 @@ data class SessionLatencySummary(
             "settle=${settle.p50Ms} | " +
             "tiers=$tiers | " +
             "cacheHit=$cachePct%"
+    }
+
+    fun formatTierBreakdown(): String {
+        return ExecutionTier.values().joinToString(" ") { tier ->
+            val count = tierCounts[tier] ?: 0
+            val pct = String.format(Locale.US, "%.1f", (tierRatios[tier] ?: 0.0) * 100.0)
+            val meanMs = (tierMeanMs[tier] ?: 0.0).roundToLong()
+            "${tier.wire}=$count($pct%,${meanMs}ms)"
+        }
     }
 }
 
@@ -125,8 +136,14 @@ class TurnLatencyTelemetry {
     fun summarize(): SessionLatencySummary {
         val snapshot = samples()
         val tierCounts = EnumMap<ExecutionTier, Int>(ExecutionTier::class.java)
+        val tierRatios = EnumMap<ExecutionTier, Double>(ExecutionTier::class.java)
+        val tierMeanMs = EnumMap<ExecutionTier, Double>(ExecutionTier::class.java)
+        val tierTotalMs = EnumMap<ExecutionTier, Double>(ExecutionTier::class.java)
         for (tier in ExecutionTier.values()) {
             tierCounts[tier] = 0
+            tierRatios[tier] = 0.0
+            tierMeanMs[tier] = 0.0
+            tierTotalMs[tier] = 0.0
         }
 
         if (snapshot.isEmpty()) {
@@ -145,7 +162,9 @@ class TurnLatencyTelemetry {
                 totalCacheHitTokens = 0L,
                 totalPromptTokens = 0L,
                 totalCompletionTokens = 0L,
-                cacheHitRate = 0.0
+                cacheHitRate = 0.0,
+                tierRatios = tierRatios.toMap(),
+                tierMeanMs = tierMeanMs.toMap()
             )
         }
 
@@ -177,9 +196,16 @@ class TurnLatencyTelemetry {
             settleVals[i] = s.settleMs
 
             tierCounts[s.tier] = (tierCounts[s.tier] ?: 0) + 1
+            tierTotalMs[s.tier] = (tierTotalMs[s.tier] ?: 0.0) + s.totalMs.toDouble()
             totalCacheHitTokens += s.cacheHitTokens.toLong()
             totalPromptTokens += s.promptTokens.toLong()
             totalCompletionTokens += s.completionTokens.toLong()
+        }
+
+        for (tier in ExecutionTier.values()) {
+            val count = tierCounts[tier] ?: 0
+            tierRatios[tier] = count.toDouble() / n.toDouble()
+            tierMeanMs[tier] = if (count > 0) (tierTotalMs[tier] ?: 0.0) / count.toDouble() else 0.0
         }
 
         val cacheHitRate = if (totalPromptTokens > 0L) {
@@ -203,7 +229,9 @@ class TurnLatencyTelemetry {
             totalCacheHitTokens = totalCacheHitTokens,
             totalPromptTokens = totalPromptTokens,
             totalCompletionTokens = totalCompletionTokens,
-            cacheHitRate = cacheHitRate
+            cacheHitRate = cacheHitRate,
+            tierRatios = tierRatios.toMap(),
+            tierMeanMs = tierMeanMs.toMap()
         )
     }
 

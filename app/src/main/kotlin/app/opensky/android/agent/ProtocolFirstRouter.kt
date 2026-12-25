@@ -1,7 +1,13 @@
 package app.opensky.android.agent
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import app.opensky.android.PrefsStore
 import app.opensky.core.ActionStep
+import app.opensky.core.DeepLinkRouter
+import app.opensky.core.IntentActionKind
 import app.opensky.core.IntentGateClass
 import app.opensky.core.IntentGateContext
 import app.opensky.core.IntentGatePolicy
@@ -156,5 +162,54 @@ class ProtocolFirstRouter(
 
         // 5. Hybrid A11y + Vision loop
         return ProtocolRouteDecision.EscalateToVision
+    }
+
+    /**
+     * Resolves a safe Tier-0 intent spec directly without altering [ProtocolRouteDecision].
+     */
+    fun resolveSafeIntentDecision(rawInput: String): DeepLinkRouter.DeepLinkSpec? =
+        DeepLinkRouter.resolveSafeIntent(localRouter.stripGreeting(rawInput.trim()))
+
+    /**
+     * Launches a safe Tier-0 [DeepLinkRouter.DeepLinkSpec] immediately using standard Android
+     * intents. Returns `false` with zero delay on any missing handler, security exception, or
+     * landing-package mismatch so the caller can fall back to UI automation.
+     */
+    fun launchSafeIntent(
+        context: Context,
+        spec: DeepLinkRouter.DeepLinkSpec,
+        foregroundPackageProvider: () -> String? = { null }
+    ): Boolean {
+        val intent = when (spec.actionKind) {
+            IntentActionKind.DIAL -> Intent(Intent.ACTION_DIAL, Uri.parse(spec.uri))
+            IntentActionKind.SENDTO -> Intent(Intent.ACTION_SENDTO, Uri.parse(spec.uri))
+            IntentActionKind.VIEW -> Intent(Intent.ACTION_VIEW, Uri.parse(spec.uri))
+            IntentActionKind.SETTINGS -> {
+                val action = spec.settingsAction?.takeIf { it.isNotBlank() } ?: return false
+                Intent(action)
+            }
+        }.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (!spec.preferredPackage.isNullOrBlank()) {
+                setPackage(spec.preferredPackage)
+            }
+        }
+
+        if (intent.resolveActivity(context.packageManager) == null) return false
+
+        return try {
+            context.startActivity(intent)
+            if (!spec.preferredPackage.isNullOrBlank()) {
+                val landed = foregroundPackageProvider()
+                if (landed != null && !DeepLinkRouter.validateLandingPackage(spec, landed)) {
+                    return false
+                }
+            }
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
     }
 }

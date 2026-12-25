@@ -438,6 +438,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         softKeyboardVisible: Boolean = false,
         profile: PerceptionProfile = PerceptionProfile.FAST,
         forceActionRecovery: Boolean = false,
+        textOnlyMode: Boolean = false,
         onStreamText: ((String) -> Unit)? = null,
         onStepPreview: ((ActionStep) -> Unit)? = null
     ): AiPlanResult = withContext(Dispatchers.IO) {
@@ -479,6 +480,11 @@ class VisionAiClient(private val prefs: PrefsStore) {
             }.joinToString("\n")
         } else ""
 
+        val effectiveScreenshot = if (shouldAttachScreenshot(textOnlyMode, screenshotBase64)) {
+            screenshotBase64
+        } else {
+            null
+        }
         val systemPrompt = buildSystemPrompt()
         val userPrompt = buildTurnPrompt(
             userGoal = userGoal,
@@ -495,8 +501,9 @@ class VisionAiClient(private val prefs: PrefsStore) {
             recalledMemoryTail = recalledMemoryTail,
             visiblePageText = visiblePageText,
             softKeyboardVisible = softKeyboardVisible,
-            hasScreenshot = !screenshotBase64.isNullOrBlank(),
-            forceActionRecovery = forceActionRecovery
+            hasScreenshot = !effectiveScreenshot.isNullOrBlank(),
+            forceActionRecovery = forceActionRecovery,
+            textOnlyMode = textOnlyMode
         )
 
         val adaptiveThink = !forceActionRecovery && profile.enableThinking
@@ -505,7 +512,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 key = key,
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
-                screenshotBase64 = screenshotBase64,
+                screenshotBase64 = effectiveScreenshot,
                 conversationHistory = conversationHistory,
                 adaptiveThink = adaptiveThink,
                 profile = profile,
@@ -519,7 +526,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 key = key,
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
-                screenshotBase64 = screenshotBase64,
+                screenshotBase64 = effectiveScreenshot,
                 conversationHistory = conversationHistory,
                 adaptiveThink = adaptiveThink,
                 profile = profile,
@@ -549,7 +556,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         visiblePageText: String = "",
         softKeyboardVisible: Boolean = false,
         hasScreenshot: Boolean = true,
-        forceActionRecovery: Boolean = false
+        forceActionRecovery: Boolean = false,
+        textOnlyMode: Boolean = false
     ): String = buildString {
         append("Goal: ").append(userGoal).append(" [T").append(turnIndex).append("/").append(maxTurns).append("]\n")
         if (foregroundPackage.isNotBlank()) append("Pkg: ").append(foregroundPackage).append("\n")
@@ -567,7 +575,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         if (!closeUpMode && visiblePageText.isNotBlank()) {
             append("Text: ").append(visiblePageText).append("\n")
         }
-        if (!hasScreenshot) {
+        if (!hasScreenshot && !textOnlyMode) {
             append("Screen: NO_SCREENSHOT (tree-only; do NOT guess blind coordinates)\n")
         }
         if (!closeUpMode) {
@@ -589,6 +597,9 @@ class VisionAiClient(private val prefs: PrefsStore) {
         )
         if (dynamicRuleTail.isNotBlank()) {
             append("\n").append(dynamicRuleTail)
+        }
+        if (textOnlyMode) {
+            append("\n[TIER1_TEXT_ONLY: Screenshot omitted because the A11y tree is healthy. Use numbered controls/click_control/type directly.]")
         }
         if (forceActionRecovery) {
             append("\n[EMPTY_PLAN_RECOVERY: Previous turn returned 0 actions. Emit exactly 1 concrete UI action now (click_number / tap / type / swipe / system_action / done).]")
@@ -1467,6 +1478,9 @@ class VisionAiClient(private val prefs: PrefsStore) {
 
     companion object {
         internal const val SSE_POST_FINISH_DRAIN_MS = 60L
+
+        fun shouldAttachScreenshot(textOnlyMode: Boolean, screenshotBase64: String?): Boolean =
+            !textOnlyMode && !screenshotBase64.isNullOrBlank()
 
         internal fun parseActionsWithDslFallback(
             rawContent: String,

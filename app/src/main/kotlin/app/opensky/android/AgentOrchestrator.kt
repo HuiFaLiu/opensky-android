@@ -43,6 +43,8 @@ import app.opensky.core.TierSignals
 import app.opensky.core.ExecutionTier
 import app.opensky.core.TurnLatencySample
 import app.opensky.core.TurnLatencyTelemetry
+import app.opensky.core.VisionSkipInput
+import app.opensky.core.VisionSkipPolicy
 import app.opensky.core.VoiceReplyMode
 import app.opensky.core.WorkflowCommandKind
 import app.opensky.core.ZoomMapper
@@ -499,6 +501,14 @@ class AgentOrchestrator(
                         }
                     }
                     if (allLocalOk) {
+                        val t0Sample = TurnLatencySample(
+                            turn = 0,
+                            tier = ExecutionTier.TIER_0_LOCAL,
+                            totalMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+                            actionCount = pills.size
+                        )
+                        latencyTelemetry.record(t0Sample)
+                        app.opensky.android.agent.SoraLog.info("LATENCY", latencyTelemetry.formatTurnLog(t0Sample))
                         lastCompletedTaskContext = "上次任务目标: $input\n执行结果: ${route.summary.take(260)}"
                         finishSuccess("本地直达完成", route.summary, "极速本地直达", t0, pills)
                     } else if (prefs.apiKey.isNotBlank() || prefs.apiBaseUrl.contains("127.0.0.1")) {
@@ -719,6 +729,10 @@ class AgentOrchestrator(
 
         var outcome: PlanOutcome<AiPlanResult> = PlanOutcome.Failed(IllegalStateException("已执行 $maxTurns 步仍未完成，可在设置中调高最大步数（最高 100 步）"))
         var forceScreenshotNextTurn = false
+        var forceVisionNextTurn = false
+        var lastTurnFailed = false
+        var lastTurnWasTier1 = false
+        var currentTurnTier = ExecutionTier.TIER_2_VISION
         var turn = if (canReuseState && sessionState.lastTurnIndex in 1..maxTurns) sessionState.lastTurnIndex else 1
         var internalRetries = 0
         val maxInternalRetries = maxOf(14, maxTurns / 2)
@@ -810,18 +824,19 @@ class AgentOrchestrator(
                     }
                     preCaptureJob = null
                 }
+                val forceShotThisTurn = forceScreenshotNextTurn
                 val obs = observationManager.observe(
                     svc = svc,
                     tier = tier,
                     turnIndex = turn,
                     zoomRegion = activeZoomForTurn,
-                    forceScreenshot = forceScreenshotNextTurn,
+                    forceScreenshot = forceShotThisTurn || forceVisionNextTurn,
                     lastSettledPkg = sessionState.lastSettledPkg,
                     lastSettledFp = sessionState.lastSettledFp,
                     lastSettledAtMs = sessionState.lastSettledAtMs,
                     lastSettledControls = sessionState.lastSettledControls,
                     goalHint = sessionState.effectiveGoal(),
-                    isStepFailed = (tierDecision.reason == "step_failed" || sessionState.lastTurnFailed)
+                    isStepFailed = (tierDecision.reason == "step_failed" || sessionState.lastTurnFailed || lastTurnFailed)
                 )
                 forceScreenshotNextTurn = false
                 val shotB64ForTrace = obs.screenshotBase64
@@ -931,6 +946,35 @@ class AgentOrchestrator(
                 val vlmStartElapsedMs = android.os.SystemClock.elapsedRealtime()
                 val promptStartNs = System.nanoTime()
                 val currentGoal = sessionState.effectiveGoal()
+                val interactiveControlCount = obs.controls.count {
+                    it.clickable || it.role in setOf("edittext", "switch", "checkbox", "radio")
+                }
+                val labeledControlCount = obs.controls.count { it.name.isNotBlank() }
+                val skipDecision = VisionSkipPolicy.evaluate(
+                    VisionSkipInput(
+                        goal = currentGoal,
+                        foregroundPackage = obs.packageName,
+                        treeHealth = obs.treeHealth,
+                        interactiveControlCount = interactiveControlCount,
+                        labeledControlCount = labeledControlCount,
+                        previousTurnFailed = lastTurnFailed || sessionState.lastTurnFailed,
+                        stagnantTurnCount = sessionState.actionGuard.stagnantStreak,
+                        hasActiveDialogOrOverlay = sysDialog.kind != app.opensky.core.SystemDialogKind.NONE || activeZoomForTurn != null,
+                        forceVisionRequested = forceVisionNextTurn || forceShotThisTurn
+                    )
+                )
+                val useTier1TextOnly = skipDecision.allowTextOnly &&
+                    tier != PerceptionTier.RECOVERY &&
+                    !forceVisionNextTurn &&
+                    !forceShotThisTurn
+                currentTurnTier = when {
+                    tier == PerceptionTier.RECOVERY || lastTurnFailed || forceVisionNextTurn -> ExecutionTier.TIER_3_RECOVERY
+                    useTier1TextOnly -> ExecutionTier.TIER_1_TEXT
+                    else -> ExecutionTier.TIER_2_VISION
+                }
+                lastTurnWasTier1 = useTier1TextOnly
+                val effectiveCaptureMs = if (useTier1TextOnly) 0L else obs.captureMs
+                val effectiveScreenshotForPlan = if (useTier1TextOnly) null else obs.screenshotBase64
                 val cachedRecall = sessionState.getCachedMemoryRecall(sessionState.goal, planningEpoch)
                 val recalledMemoryTail = if (cachedRecall != null) {
                     cachedRecall
@@ -961,7 +1005,7 @@ class AgentOrchestrator(
                             aiClient.planStep(
                                 userGoal = currentGoal,
                                 controls = obs.controls,
-                                screenshotBase64 = obs.screenshotBase64,
+                                screenshotBase64 = effectiveScreenshotForPlan,
                                 stepHistory = compactHistoryForPrompt(stepHistory),
                                 // Strictly append-only task prefix (never fall back to shifting sliding-window memory)
                                 conversationHistory = sessionState.prefixCache.toConversationTurns(),
@@ -978,6 +1022,7 @@ class AgentOrchestrator(
                                 softKeyboardVisible = svc.isSoftKeyboardVisible(),
                                 profile = tierDecision.profile,
                                 forceActionRecovery = sessionState.consecutiveEmptyPlans > 0,
+                                textOnlyMode = useTier1TextOnly,
                                 onStreamText = { partial ->
                                     if (sessionGuard.isActive(token) && partial.isNotBlank()) {
                                         val clean = app.opensky.core.IslandStatusSanitizer.sanitize(partial, isWorking = true)
@@ -1236,6 +1281,11 @@ class AgentOrchestrator(
                         )
                         internalRetries++
                         sessionState.lastTurnFailed = true
+                        if (lastTurnWasTier1) {
+                            forceVisionNextTurn = true
+                            forceScreenshotNextTurn = true
+                            lastTurnFailed = true
+                        }
                         stepHistory.add("上一轮输出因长度超限被截断，请精简 note/plan_status 并只输出 1 步。")
                         lastGuardHint = "上一轮回复过长被截断，请保持 note 和 plan_status 简短，每次只输出 1 个关键步骤。"
                         continue
@@ -1253,6 +1303,10 @@ class AgentOrchestrator(
                             sessionState.consecutiveEmptyPlans++
                             internalRetries++
                             forceScreenshotNextTurn = true
+                            if (lastTurnWasTier1) {
+                                forceVisionNextTurn = true
+                                lastTurnFailed = true
+                            }
                             callbacks.updateStatus("正在重新规划下一步...", isWorking = true)
                             val imeOpenHint = if (svc.isSoftKeyboardVisible()) {
                                 " 检测到软键盘已展开：如果文字已输入，请直接点击发送/搜索图标，或先调用 system_action(\"back\") 收起键盘，严禁重复输入或空回复。"
@@ -1324,17 +1378,12 @@ class AgentOrchestrator(
                         continue
                     }
                     outcome = PlanOutcome.Completed(plan, executedInStream)
-                    val doneExecTier = when {
-                        tier == PerceptionTier.RECOVERY -> ExecutionTier.TIER_3_RECOVERY
-                        obs.screenshotBase64 == null -> ExecutionTier.TIER_1_TEXT
-                        else -> ExecutionTier.TIER_2_VISION
-                    }
                     val doneSample = TurnLatencySample(
                         turn = turn,
-                        tier = doneExecTier,
+                        tier = currentTurnTier,
                         observeMs = obs.observeMs,
                         a11yMs = obs.a11yMs,
-                        captureMs = obs.captureMs,
+                        captureMs = effectiveCaptureMs,
                         promptMs = promptMs,
                         ttftMs = plan.ttftMs,
                         decodeMs = plan.decodeMs,
@@ -2020,17 +2069,22 @@ class AgentOrchestrator(
                     }
                     outcome = PlanOutcome.Completed(plan, executedInStream)
                 }
-                val execTier = when {
-                    tier == PerceptionTier.RECOVERY -> ExecutionTier.TIER_3_RECOVERY
-                    obs.screenshotBase64 == null -> ExecutionTier.TIER_1_TEXT
-                    else -> ExecutionTier.TIER_2_VISION
+                val screenUnchanged = sessionState.actionGuard.stagnantStreak > 0
+                val stepFailedThisTurn = turnFailed || sessionState.lastTurnFailed
+                if (lastTurnWasTier1 && (stepFailedThisTurn || screenUnchanged || plan.steps.isEmpty())) {
+                    forceVisionNextTurn = true
+                    forceScreenshotNextTurn = true
+                    lastTurnFailed = true
+                } else {
+                    forceVisionNextTurn = false
+                    lastTurnFailed = stepFailedThisTurn
                 }
                 val sample = TurnLatencySample(
                     turn = turn,
-                    tier = execTier,
+                    tier = currentTurnTier,
                     observeMs = obs.observeMs,
                     a11yMs = obs.a11yMs,
-                    captureMs = obs.captureMs,
+                    captureMs = effectiveCaptureMs,
                     promptMs = promptMs,
                     ttftMs = plan.ttftMs,
                     decodeMs = plan.decodeMs,
