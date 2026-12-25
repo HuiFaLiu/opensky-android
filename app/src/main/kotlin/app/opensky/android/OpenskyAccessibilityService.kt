@@ -47,6 +47,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
 enum class CaptureChannel {
@@ -224,6 +225,18 @@ class OpenskyAccessibilityService : AccessibilityService() {
     @Volatile var lastVisibleTextTruncated: Boolean = false
         private set
     private val nodeSeq = AtomicInteger(0)
+    private val uiDirtyEpoch = AtomicLong(0L)
+    private data class ControlTreeCacheEntry(
+        val epoch: Long,
+        val packageName: String,
+        val capturedAtMs: Long,
+        val namedSearch: Boolean,
+        val maxNodes: Int,
+        val maxPageTextChars: Int,
+        val result: ControlsAndPageText
+    )
+    @Volatile private var cachedControlTree: ControlTreeCacheEntry? = null
+    private val STATIC_PAGE_CACHE_TTL_MS = 450L
     private val whitespaceRegex = Regex("\\s+")
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
@@ -362,6 +375,15 @@ class OpenskyAccessibilityService : AccessibilityService() {
         if (pkg.isEmpty() || pkg == packageName) return
         val nowMs = System.currentTimeMillis()
         val type = event.eventType
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+            type == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+            type == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            type == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ||
+            type == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) {
+            uiDirtyEpoch.incrementAndGet()
+        }
         val isWin = type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             type == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         val arbiterState = humanPriorityArbiter.state
@@ -789,6 +811,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
     private fun clearCachedNodes() {
         val old = cachedNodes
         cachedNodes = emptyMap()
+        cachedControlTree = null
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             old.values.forEach { recycleIfLegacy(it) }
         }
@@ -813,6 +836,20 @@ class OpenskyAccessibilityService : AccessibilityService() {
         return parts.joinToString(" ").take(96)
     }
 
+    private fun getChildWithHybridPrefetch(
+        node: AccessibilityNodeInfo,
+        index: Int,
+        useHybridPrefetch: Boolean
+    ): AccessibilityNodeInfo? {
+        if (useHybridPrefetch && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val prefetched = runCatching {
+                node.getChild(index, AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID)
+            }.getOrNull()
+            if (prefetched != null) return prefetched
+        }
+        return runCatching { node.getChild(index) }.getOrNull()
+    }
+
     private fun statusBarHeightPx(): Int {
         val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
         return if (resId > 0) runCatching { resources.getDimensionPixelSize(resId) }.getOrDefault(0)
@@ -822,26 +859,50 @@ class OpenskyAccessibilityService : AccessibilityService() {
     fun captureControls(
         namedSearch: Boolean = false,
         maxNodesOverride: Int? = null,
-        updateTierSignals: Boolean = true
+        updateTierSignals: Boolean = true,
+        forceRefresh: Boolean = false
     ): List<NormalizedControl> = captureControlsAndPageText(
         namedSearch = namedSearch,
         maxNodesOverride = maxNodesOverride,
         updateTierSignals = updateTierSignals,
-        maxPageTextChars = 0
+        maxPageTextChars = 0,
+        forceRefresh = forceRefresh
     ).controls
 
     fun captureControlsAndPageText(
         namedSearch: Boolean = false,
         maxNodesOverride: Int? = null,
         updateTierSignals: Boolean = true,
-        maxPageTextChars: Int = 360
+        maxPageTextChars: Int = 360,
+        forceRefresh: Boolean = false
     ): ControlsAndPageText {
+        val startEpoch = uiDirtyEpoch.get()
+        val captureStartMs = SystemClock.elapsedRealtime()
+        val fgPkg = runCatching { currentPackageName() }.getOrDefault("")
+        val maxNodes = maxNodesOverride ?: if (namedSearch) 420 else 160
+        if (!forceRefresh && fgPkg.isNotEmpty()) {
+            val cached = cachedControlTree
+            if (cached != null &&
+                cached.epoch == startEpoch &&
+                cached.packageName == fgPkg &&
+                cached.namedSearch == namedSearch &&
+                cached.maxNodes >= maxNodes &&
+                (maxPageTextChars == 0 || cached.maxPageTextChars >= maxPageTextChars) &&
+                (captureStartMs - cached.capturedAtMs) in 0L..STATIC_PAGE_CACHE_TTL_MS
+            ) {
+                val safeControls = cached.result.controls.toList()
+                val safeText = if (maxPageTextChars > 0) cached.result.visiblePageText.take(maxPageTextChars) else ""
+                return ControlsAndPageText(controls = safeControls, visiblePageText = safeText)
+            }
+        }
         val localNodes = HashMap<String, AccessibilityNodeInfo>(128)
         nodeSeq.set(0)
         val (sw, sh) = screenSize()
         val raw = mutableListOf<RawControl>()
         val seenKeyIdx = HashMap<String, Int>(128)
-        val maxNodes = maxNodesOverride ?: if (namedSearch) 420 else 160
+        val maxVisitedNodes = (maxNodes * 8).coerceIn(800, 3200)
+        var visitedNodes = 0
+        var prefetchFallbackTriggered = false
         val ownPkg = packageName
         val statusBarH = statusBarHeightPx()
         var sawFocusedPassword = false
@@ -856,6 +917,11 @@ class OpenskyAccessibilityService : AccessibilityService() {
 
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 35 || raw.size >= maxNodes) return
+            if (visitedNodes >= maxVisitedNodes) {
+                prefetchFallbackTriggered = true
+                return
+            }
+            visitedNodes++
             if (!runCatching { node.isVisibleToUser }.getOrDefault(false)) return
             val nodePkg = runCatching { node.packageName?.toString() }.getOrNull()
             if (nodePkg == ownPkg) return
@@ -1013,18 +1079,26 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 }
             }
 
-            val count = runCatching { node.childCount }.getOrDefault(0)
+            val count = runCatching { node.childCount }.onFailure { prefetchFallbackTriggered = true }.getOrDefault(0)
             for (i in 0 until count) {
                 if (raw.size >= maxNodes) break
-                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
-                runCatching { walk(child, depth + 1) }
+                if (visitedNodes >= maxVisitedNodes) {
+                    prefetchFallbackTriggered = true
+                    break
+                }
+                val child = getChildWithHybridPrefetch(node, i, useHybridPrefetch = !prefetchFallbackTriggered && visitedNodes < (maxVisitedNodes / 2)) ?: continue
+                runCatching { walk(child, depth + 1) }.onFailure { prefetchFallbackTriggered = true }
             }
         }
 
         // Walk topmost-layer interactive windows first so foreground popups/dialogs are never starved by background apps
         for (r in orderedInteractiveRoots()) {
             if (raw.size >= maxNodes) break
-            runCatching { walk(r, 0) }
+            if (visitedNodes >= maxVisitedNodes) {
+                prefetchFallbackTriggered = true
+                break
+            }
+            runCatching { walk(r, 0) }.onFailure { prefetchFallbackTriggered = true }
         }
 
         val oldNodes = cachedNodes
@@ -1039,7 +1113,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
         hasAccessibilitySensitiveNode = sawA11ySensitive
         if (updateTierSignals) {
             lastCaptureRawCount = raw.size
-            lastCaptureTruncated = (raw.size >= maxNodes)
+            lastCaptureTruncated = (raw.size >= maxNodes) || prefetchFallbackTriggered
             lastSawDominantWebView = sawDominantWebView
             lastSawDominantSurfaceView = sawDominantSurfaceView
         }
@@ -1049,10 +1123,26 @@ class OpenskyAccessibilityService : AccessibilityService() {
         } else {
             ""
         }
-        return ControlsAndPageText(
-            controls = ControlNormalizer.normalize(raw, sw, sh, namedSearch),
+        val normalizedControls = ControlNormalizer.normalize(raw, sw, sh, namedSearch)
+        val result = ControlsAndPageText(
+            controls = normalizedControls,
             visiblePageText = visibleText
         )
+        if (!prefetchFallbackTriggered && fgPkg.isNotEmpty() && uiDirtyEpoch.get() == startEpoch) {
+            cachedControlTree = ControlTreeCacheEntry(
+                epoch = startEpoch,
+                packageName = fgPkg,
+                capturedAtMs = SystemClock.elapsedRealtime(),
+                namedSearch = namedSearch,
+                maxNodes = maxNodes,
+                maxPageTextChars = maxPageTextChars,
+                result = ControlsAndPageText(
+                    controls = normalizedControls.toList(),
+                    visiblePageText = visibleText
+                )
+            )
+        }
+        return result
     }
 
     /**
@@ -2103,7 +2193,12 @@ class OpenskyAccessibilityService : AccessibilityService() {
                                 else -> (profile.jpegQuality - 5).coerceAtLeast(58)
                             }
                             val finalBmp = if (useSom) {
-                                annotated = SoMRenderer.annotateCopy(scaled, somControls)
+                                val somResult = SoMRenderer.annotateInPlaceOrCopy(
+                                    scaled,
+                                    somControls,
+                                    skipForPureGesture = somControls.isEmpty()
+                                )
+                                annotated = somResult.bitmap
                                 annotated ?: scaled
                             } else {
                                 scaled
@@ -2257,7 +2352,12 @@ class OpenskyAccessibilityService : AccessibilityService() {
                                 ""
                             } else {
                                 val encodedBmp = if (useSom) {
-                                    annotated = SoMRenderer.annotateCopy(scaled, somControls)
+                                    val somResult = SoMRenderer.annotateInPlaceOrCopy(
+                                        scaled,
+                                        somControls,
+                                        skipForPureGesture = somControls.isEmpty()
+                                    )
+                                    annotated = somResult.bitmap
                                     annotated ?: scaled
                                 } else scaled
                                 val baos = ByteArrayOutputStream(32 * 1024)

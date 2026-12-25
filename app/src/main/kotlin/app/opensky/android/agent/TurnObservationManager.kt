@@ -66,9 +66,28 @@ class TurnObservationManager(
     private var lastSentMaxEdgePx: Int = -1
     private var consecutiveLowEntropyFrames: Int = 0
 
+    enum class PreCaptureStrategy {
+        FULL_FRAME_AND_TREE,
+        TREE_ONLY_FALLBACK,
+        SKIP
+    }
+
+    private data class PreCapturedTreeObservation(
+        val epochId: Long,
+        val packageName: String,
+        val uiFingerprint: Long,
+        val controls: List<NormalizedControl>,
+        val visibleText: String,
+        val capturedAtMs: Long
+    )
+
+    @Volatile
+    private var preCapturedTree: PreCapturedTreeObservation? = null
+
     fun reset() {
         visualMemory.reset()
         preCaptureBuffer.invalidate()
+        preCapturedTree = null
         lastSentPkg = ""
         lastSentUiFp = 0L
         lastSentFrameHash = 0L
@@ -282,11 +301,22 @@ class TurnObservationManager(
             }
             return h
         }
+        fun selectPreCaptureStrategy(
+            sdkInt: Int,
+            isSingleWindow: Boolean,
+            imeVisible: Boolean,
+        ): PreCaptureStrategy = when {
+            sdkInt < 30 -> PreCaptureStrategy.SKIP
+            sdkInt >= 34 && isSingleWindow && !imeVisible -> PreCaptureStrategy.FULL_FRAME_AND_TREE
+            else -> PreCaptureStrategy.TREE_ONLY_FALLBACK
+        }
     }
 
     /**
-     * Lightweight API 34+ zero-flicker background pre-capture invoked during VLM thinking or settle
-     * so the next turn hits memory immediately when screen settled on the same fingerprint.
+     * Lightweight background pre-capture invoked during VLM thinking or settle:
+     *  - API 34+, single app window, IME hidden: zero-flicker screenshot + tree fingerprint.
+     *  - API 30–33, IME visible, or multi-window: zero-side-effect A11y tree-only pre-capture.
+     *  - API < 30: skipped cleanly.
      */
     suspend fun preCaptureBackgroundFrame(
         svc: OpenskyAccessibilityService?,
@@ -295,42 +325,87 @@ class TurnObservationManager(
         if (svc == null) return
         try {
             val arbiter = svc.humanPriorityArbiter
-            if (!arbiter.isScreenshotAllowed || !svc.canUseZeroFlickerWindowCapture()) return
+            if (!arbiter.isScreenshotAllowed) return
             if (svc.hasFocusedPasswordField || svc.hasAccessibilitySensitiveNode) return
             val epoch = arbiter.currentEpochId
             val pkg = svc.currentPackageName()
             if (svc.privacyDenylistPackages.contains(pkg)) return
             val fp = svc.fastUiFingerprint()
             if (pkg.isBlank() || fp == 0L) return
-            val effectiveProfile = tuneProfileForCapture(profile)
-            val shot = svc.takeScreenJpeg(
-                somControls = emptyList(),
-                cropRegion = null,
-                profile = effectiveProfile,
-                allowDisplayFallback = false
-            ) ?: return
-            if (!arbiter.isScreenshotAllowed || !arbiter.isEpochCurrent(epoch)) return
-            if (svc.currentPackageName() != pkg || svc.fastUiFingerprint() != fp) return
-            val stored = preCaptureBuffer.store(
-                PreCapturedFrame(
-                    epochId = epoch,
-                    packageName = pkg,
-                    uiFingerprint = fp,
-                    frameHash = shot.frameHash,
-                    base64Jpeg = shot.base64Jpeg,
-                    width = shot.width,
-                    height = shot.height,
-                    isLikelySecureBlack = shot.isLikelySecureBlack,
-                    maxEdgePx = effectiveProfile.maxEdgeNoSomPx,
-                    capturedAtMs = System.currentTimeMillis(),
-                    somControlCount = 0
-                ),
-                arbiter
+
+            val imeVisible = svc.isSoftKeyboardVisible()
+            val appWindowCount = runCatching {
+                svc.windows?.count {
+                    it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+                } ?: 0
+            }.getOrDefault(0)
+            val isSingleWindow = appWindowCount == 1
+            val strategy = selectPreCaptureStrategy(
+                sdkInt = android.os.Build.VERSION.SDK_INT,
+                isSingleWindow = isSingleWindow,
+                imeVisible = imeVisible
             )
-            if (stored) {
-                SoraLog.info("PRE_CAPTURE", "stored pkg=$pkg fp=$fp edge=${effectiveProfile.maxEdgeNoSomPx}")
+            if (strategy == PreCaptureStrategy.SKIP) return
+
+            val effectiveProfile = tuneProfileForCapture(profile)
+            when (strategy) {
+                PreCaptureStrategy.SKIP -> return
+                PreCaptureStrategy.TREE_ONLY_FALLBACK -> {
+                    val captured = svc.captureControlsAndPageText(
+                        maxNodesOverride = effectiveProfile.rawMaxNodes,
+                        maxPageTextChars = effectiveProfile.maxVisibleTextChars
+                    )
+                    if (!arbiter.isScreenshotAllowed || !arbiter.isEpochCurrent(epoch)) {
+                        preCapturedTree = null
+                        return
+                    }
+                    if (svc.currentPackageName() != pkg || svc.fastUiFingerprint() != fp) {
+                        preCapturedTree = null
+                        return
+                    }
+                    preCapturedTree = PreCapturedTreeObservation(
+                        epochId = epoch,
+                        packageName = pkg,
+                        uiFingerprint = fp,
+                        controls = captured.controls,
+                        visibleText = captured.visiblePageText,
+                        capturedAtMs = System.currentTimeMillis()
+                    )
+                    SoraLog.info("PRE_CAPTURE", "tree_only stored pkg=$pkg fp=$fp controls=${captured.controls.size}")
+                }
+                PreCaptureStrategy.FULL_FRAME_AND_TREE -> {
+                    if (!svc.canUseZeroFlickerWindowCapture()) return
+                    val shot = svc.takeScreenJpeg(
+                        somControls = emptyList(),
+                        cropRegion = null,
+                        profile = effectiveProfile,
+                        allowDisplayFallback = false
+                    ) ?: return
+                    if (!arbiter.isScreenshotAllowed || !arbiter.isEpochCurrent(epoch)) return
+                    if (svc.currentPackageName() != pkg || svc.fastUiFingerprint() != fp) return
+                    val stored = preCaptureBuffer.store(
+                        PreCapturedFrame(
+                            epochId = epoch,
+                            packageName = pkg,
+                            uiFingerprint = fp,
+                            frameHash = shot.frameHash,
+                            base64Jpeg = shot.base64Jpeg,
+                            width = shot.width,
+                            height = shot.height,
+                            isLikelySecureBlack = shot.isLikelySecureBlack,
+                            maxEdgePx = effectiveProfile.maxEdgeNoSomPx,
+                            capturedAtMs = System.currentTimeMillis(),
+                            somControlCount = 0
+                        ),
+                        arbiter
+                    )
+                    if (stored) {
+                        SoraLog.info("PRE_CAPTURE", "stored pkg=$pkg fp=$fp edge=${effectiveProfile.maxEdgeNoSomPx}")
+                    }
+                }
             }
         } catch (ce: CancellationException) {
+            preCapturedTree = null
             throw ce
         } catch (t: Throwable) {
             SoraLog.info("PRE_CAPTURE", "skipped err=${t.javaClass.simpleName}")
@@ -403,11 +478,31 @@ class TurnObservationManager(
         val canReuseSettledControls = recentlySettled &&
             tier == PerceptionTier.FAST &&
             lastSettledControls.isNotEmpty()
+        val cachedTree = preCapturedTree
+        preCapturedTree = null
+        val livePkgForTree = if (cachedTree != null && !canReuseSettledControls) svc.currentPackageName() else ""
+        val liveFpForTree = if (cachedTree != null && !canReuseSettledControls) svc.fastUiFingerprint() else 0L
+        val canReusePreCapturedTree = cachedTree != null &&
+            !canReuseSettledControls &&
+            !isStepFailed &&
+            !forceScreenshot &&
+            tier == PerceptionTier.FAST &&
+            arbiter.isEpochCurrent(cachedTree.epochId) &&
+            (System.currentTimeMillis() - cachedTree.capturedAtMs) in 0L..1_500L &&
+            livePkgForTree == cachedTree.packageName &&
+            liveFpForTree == cachedTree.uiFingerprint &&
+            cachedTree.controls.isNotEmpty()
         val rawControls: List<NormalizedControl>
         val visibleText: String
         if (canReuseSettledControls) {
             rawControls = lastSettledControls
             visibleText = svc.captureVisiblePageText(maxChars = profile.maxVisibleTextChars)
+        } else if (canReusePreCapturedTree) {
+            val hit = cachedTree!!
+            val ageMs = (System.currentTimeMillis() - hit.capturedAtMs).coerceAtLeast(0L)
+            SoraLog.info("PRE_CAPTURE", "tree_only hit pkg=${hit.packageName} fp=${hit.uiFingerprint} ageMs=$ageMs controls=${hit.controls.size}")
+            rawControls = hit.controls
+            visibleText = hit.visibleText
         } else {
             val captured = svc.captureControlsAndPageText(
                 maxNodesOverride = profile.rawMaxNodes,

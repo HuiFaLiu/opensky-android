@@ -48,7 +48,23 @@ class StepExecutionPipeline(
     private var lastScreenshotAtMs: Long = 0L
     private var lastTapDispatchAtMs: Long = 0L
 
+    data class AdaptiveSettleBudget(
+        val initialDelayMs: Long,
+        val quietWindowMs: Long,
+        val maxCapMs: Long,
+        val requireTargetPackageAndNonBlank: Boolean = false
+    )
+
     companion object {
+        const val CLICK_QUIET_WINDOW_MS = 60L
+        const val CLICK_MAX_SETTLE_MS = 450L
+        const val SWIPE_INITIAL_DELAY_MS = 120L
+        const val SWIPE_QUIET_WINDOW_MS = 60L
+        const val SWIPE_MAX_SETTLE_MS = 550L
+        const val OPEN_APP_MAX_SETTLE_MS = 1800L
+        const val DENSE_KEYPAD_MIN_INTERVAL_MS = 180L
+        const val DENSE_KEYPAD_MAX_INTERVAL_MS = 260L
+
         internal const val MIN_WAIT_MS = 150L
         internal const val MAX_WAIT_MS = 500L
         internal const val DEFAULT_WAIT_MS = 280L
@@ -57,15 +73,48 @@ class StepExecutionPipeline(
         internal const val MAX_PINCH_DURATION_MS = 650L
         internal const val PINCH_SETTLE_MAX_WAIT_MS = 240L
         internal const val BACK_SETTLE_MAX_WAIT_MS = 220L
-        internal const val SWIPE_INITIAL_GRACE_MS = 100L
-        internal const val SWIPE_SETTLE_QUIET_MS = 60L
-        internal const val SWIPE_SETTLE_MAX_WAIT_MS = 420L
+        internal const val SWIPE_INITIAL_GRACE_MS = SWIPE_INITIAL_DELAY_MS
+        internal const val SWIPE_SETTLE_QUIET_MS = SWIPE_QUIET_WINDOW_MS
+        internal const val SWIPE_SETTLE_MAX_WAIT_MS = SWIPE_MAX_SETTLE_MS
         internal const val BATCH_INTER_TAP_MIN_INTERVAL_MS = 200L
         internal const val SETTINGS_TOP_SLIDER_ZONE_Y = 180
         internal const val SAFE_SWIPE_TOP_Y = 260
         internal const val SAFE_SWIPE_BOTTOM_Y = 820
         internal const val SEEKBAR_AVOID_PADDING = 24
         internal const val SEEKBAR_CLEARANCE_Y = 36
+
+        fun computeAdaptiveSettleBudget(actionType: MobileAction): AdaptiveSettleBudget = when (actionType) {
+            MobileAction.CLICK_NUMBER,
+            MobileAction.CLICK_CONTROL,
+            MobileAction.TAP -> AdaptiveSettleBudget(
+                initialDelayMs = 0L,
+                quietWindowMs = CLICK_QUIET_WINDOW_MS,
+                maxCapMs = CLICK_MAX_SETTLE_MS,
+                requireTargetPackageAndNonBlank = false
+            )
+            MobileAction.SWIPE,
+            MobileAction.SCROLL -> AdaptiveSettleBudget(
+                initialDelayMs = SWIPE_INITIAL_DELAY_MS,
+                quietWindowMs = SWIPE_QUIET_WINDOW_MS,
+                maxCapMs = SWIPE_MAX_SETTLE_MS,
+                requireTargetPackageAndNonBlank = false
+            )
+            MobileAction.OPEN_APP -> AdaptiveSettleBudget(
+                initialDelayMs = 0L,
+                quietWindowMs = CLICK_QUIET_WINDOW_MS,
+                maxCapMs = OPEN_APP_MAX_SETTLE_MS,
+                requireTargetPackageAndNonBlank = true
+            )
+            else -> AdaptiveSettleBudget(
+                initialDelayMs = 0L,
+                quietWindowMs = CLICK_QUIET_WINDOW_MS,
+                maxCapMs = CLICK_MAX_SETTLE_MS,
+                requireTargetPackageAndNonBlank = false
+            )
+        }
+
+        fun clampDenseKeypadIntervalMs(requestedMs: Long): Long =
+            requestedMs.coerceIn(DENSE_KEYPAD_MIN_INTERVAL_MS, DENSE_KEYPAD_MAX_INTERVAL_MS)
 
         internal fun clampWaitDurationMs(durationMs: Int?): Long =
             (durationMs?.toLong() ?: DEFAULT_WAIT_MS).coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)
@@ -246,9 +295,10 @@ class StepExecutionPipeline(
         )
 
         if (isTapLikeEarly && (batchIndex != null && batchIndex > 0 || !isLastInBatch) && lastTapDispatchAtMs > 0L) {
+            val minIntervalMs = clampDenseKeypadIntervalMs(BATCH_INTER_TAP_MIN_INTERVAL_MS)
             val elapsedMs = System.currentTimeMillis() - lastTapDispatchAtMs
-            if (elapsedMs in 0L until BATCH_INTER_TAP_MIN_INTERVAL_MS) {
-                delay(BATCH_INTER_TAP_MIN_INTERVAL_MS - elapsedMs)
+            if (elapsedMs in 0L until minIntervalMs) {
+                delay(minIntervalMs - elapsedMs)
                 if (!isEpochValid()) {
                     return StepExecResult(false, "已跳过过期步骤（用户已插话转向）", abortedByUser = true)
                 }
@@ -311,6 +361,7 @@ class StepExecutionPipeline(
         }
 
         val settleStartNs = System.nanoTime()
+        val settleBudget = computeAdaptiveSettleBudget(step.action)
         val settle = UiSettlePolicy.forAction(
             action = step.action,
             isDeepLinkOrNav = step.action == MobileAction.OPEN_APP || step.action == MobileAction.SYSTEM_ACTION,
@@ -319,21 +370,22 @@ class StepExecutionPipeline(
         val isTapLike = step.action in setOf(MobileAction.TAP, MobileAction.CLICK_NUMBER, MobileAction.CLICK_CONTROL)
         if (isTapLike) {
             if (!isLastInBatch) {
-                // Guarantee minimum inter-tap cadence (200ms) on dense keypads (e.g. Xiaomi Calculator) so synthetic taps never coalesce/drop
-                delay(BATCH_INTER_TAP_MIN_INTERVAL_MS)
-            } else if (settle.maxSettleMs > 0L) {
-                val tightenedQuietMs = ((settle.noChangeTimeoutMs * 3L) / 4L).coerceIn(60L, 140L)
-                val tightenedMaxWaitMs = ((settle.maxSettleMs * 3L) / 4L).coerceIn(220L, 260L)
+                // Guarantee minimum inter-tap cadence (clamped to 180-260ms) on dense keypads (e.g. Calculator) so synthetic taps never coalesce/drop
+                delay(clampDenseKeypadIntervalMs(BATCH_INTER_TAP_MIN_INTERVAL_MS))
+            } else {
+                if (settleBudget.initialDelayMs > 0L) {
+                    delay(settleBudget.initialDelayMs)
+                }
                 svc.waitForUiQuiet(
-                    quietMs = tightenedQuietMs,
-                    maxWaitMs = tightenedMaxWaitMs
+                    quietMs = settleBudget.quietWindowMs,
+                    maxWaitMs = settleBudget.maxCapMs
                 )
             }
-            val afterPkg = svc.currentPackageName()
-            val afterFp = svc.fastUiFingerprint()
-            val afterRawTextHash = svc.rawVisibleTextHash()
-            val treeStatic = (afterPkg == beforePkg && afterFp == beforeFp)
-            val rawTextStatic = (afterRawTextHash == beforeRawTextHash)
+            var afterPkg = svc.currentPackageName()
+            var afterFp = svc.fastUiFingerprint()
+            var afterRawTextHash = svc.rawVisibleTextHash()
+            var treeStatic = (afterPkg == beforePkg && afterFp == beforeFp)
+            var rawTextStatic = (afterRawTextHash == beforeRawTextHash)
             if (!isLastInBatch) {
                 if (!treeStatic || !rawTextStatic) {
                     sessionState.consecutiveNoOpTaps = 0
@@ -358,7 +410,28 @@ class StepExecutionPipeline(
                     settleMs = ((System.nanoTime() - settleStartNs) / 1_000_000L).coerceAtLeast(0L)
                 )
             }
-            val afterControls = svc.captureControls(maxNodesOverride = 120)
+            var afterControls = svc.captureControls(maxNodesOverride = 120)
+            var batchReadbackNote = ""
+            if (batchIndex != null && batchIndex > 0 && rawTextStatic && beforeRawTextHash != 0L) {
+                val isDenseKeypadContext = afterPkg.contains("calc", ignoreCase = true) ||
+                    afterControls.any { it.role == "edittext" || it.className.contains("EditText", ignoreCase = true) }
+                if (isDenseKeypadContext) {
+                    // Post-batch text readback verification: re-check after a short quiet window to catch late/missed digits
+                    svc.waitForUiQuiet(
+                        quietMs = settleBudget.quietWindowMs,
+                        maxWaitMs = minOf(settleBudget.maxCapMs, DENSE_KEYPAD_MAX_INTERVAL_MS)
+                    )
+                    afterPkg = svc.currentPackageName()
+                    afterFp = svc.fastUiFingerprint()
+                    afterRawTextHash = svc.rawVisibleTextHash()
+                    treeStatic = (afterPkg == beforePkg && afterFp == beforeFp)
+                    rawTextStatic = (afterRawTextHash == beforeRawTextHash)
+                    afterControls = svc.captureControls(maxNodesOverride = 120)
+                    if (rawTextStatic) {
+                        batchReadbackNote = "batch_text_readback_unchanged"
+                    }
+                }
+            }
             var capturedAfterFrameHash = 0L
             if (treeStatic && rawTextStatic && controls.isNotEmpty()) {
                 val afterFrameHash = if (beforeFrameHash != 0L) svc.captureFrameHash() else 0L
@@ -407,6 +480,10 @@ class StepExecutionPipeline(
             sessionState.lastSettledFp = afterFp
             sessionState.lastSettledAtMs = System.currentTimeMillis()
             sessionState.lastSettledControls = afterControls
+            val traceNote = listOfNotNull(
+                if (treeStatic && rawTextStatic) "ui_static" else null,
+                batchReadbackNote.takeIf { it.isNotEmpty() }
+            ).joinToString(";")
             TaskTraceRecorder.recordStep(
                 action = step.action.name,
                 target = targetLabel.orEmpty(),
@@ -414,7 +491,7 @@ class StepExecutionPipeline(
                 rawY = step.y,
                 durationMs = System.currentTimeMillis() - stepStartMs,
                 ok = true,
-                note = if (treeStatic && rawTextStatic) "ui_static" else ""
+                note = traceNote
             )
             return StepExecResult(
                 true,
@@ -427,11 +504,27 @@ class StepExecutionPipeline(
         }
 
         if (step.action == MobileAction.OPEN_APP) {
+            val openDeadlineMs = System.currentTimeMillis() + settleBudget.maxCapMs
             val switched = svc.waitForPackageForeground(
                 targetPkg = resolvedTargetPkg,
                 beforePkg = beforePkg,
-                timeoutMs = maxOf(settle.maxSettleMs, 2_200L)
+                timeoutMs = settleBudget.maxCapMs
             )
+            if (switched && settleBudget.requireTargetPackageAndNonBlank) {
+                val remainingMs = (openDeadlineMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                if (remainingMs > 0L) {
+                    svc.waitForUiQuiet(
+                        quietMs = settleBudget.quietWindowMs,
+                        maxWaitMs = remainingMs
+                    )
+                    if (svc.captureFrameHash() == 0L) {
+                        val postQuietRemainingMs = (openDeadlineMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                        if (postQuietRemainingMs > 0L) {
+                            delay(minOf(settleBudget.quietWindowMs, postQuietRemainingMs))
+                        }
+                    }
+                }
+            }
             val afterPkg = svc.currentPackageName()
             if (afterPkg.isNotBlank() && afterPkg != svc.packageName) {
                 arbiter.updateObservationContext(pkg = afterPkg)
@@ -514,10 +607,12 @@ class StepExecutionPipeline(
 
         if (step.action == MobileAction.SWIPE || step.action == MobileAction.SCROLL) {
             if (isLastInBatch) {
-                delay(SWIPE_INITIAL_GRACE_MS)
+                if (settleBudget.initialDelayMs > 0L) {
+                    delay(settleBudget.initialDelayMs)
+                }
                 svc.waitForUiQuiet(
-                    quietMs = SWIPE_SETTLE_QUIET_MS,
-                    maxWaitMs = SWIPE_SETTLE_MAX_WAIT_MS
+                    quietMs = settleBudget.quietWindowMs,
+                    maxWaitMs = settleBudget.maxCapMs
                 )
             } else {
                 delay(180L)

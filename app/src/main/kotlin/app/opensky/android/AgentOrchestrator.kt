@@ -1236,6 +1236,8 @@ class AgentOrchestrator(
                 val promptMs = ((System.nanoTime() - promptStartNs) / 1_000_000L).coerceAtLeast(0L)
                 val turnUserProbe = "T$turn pkg=${obs.packageName} controls=${obs.controls.size}"
                 val conversationHistoryForTurn = sessionState.prefixCache.buildMessagesWithEphemeralUser(turnUserProbe)
+                var preMatchedReplayCandidate: TransitionEdge? = null
+                val precheckFingerprint = if (obs.uiFingerprint != 0L) obs.uiFingerprint.toString(16) else ""
                 val plan: AiPlanResult? = try {
                     coroutineScope {
                         var speculativeJob: kotlinx.coroutines.Deferred<app.opensky.android.agent.StepExecResult>? = null
@@ -1390,12 +1392,41 @@ class AgentOrchestrator(
                                 }
                             )
                         }
+                        val precheckJob = async(Dispatchers.Default) {
+                            try {
+                                val pkg = obs.packageName
+                                val candidate = if (pkg.isNotBlank() && precheckFingerprint.isNotBlank()) {
+                                    transitionReplayCache.snapshot().firstOrNull { edge ->
+                                        edge.packageName.equals(pkg, ignoreCase = true) &&
+                                            edge.structuralUiSignature == precheckFingerprint
+                                    }
+                                } else {
+                                    null
+                                }
+                                val staticPromptChars = app.opensky.core.SystemPromptComposer.STATIC_CORE_SYSTEM_PROMPT.length
+                                val staticPromptEstTokens = (staticPromptChars + 3) / 4
+                                candidate to staticPromptEstTokens
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            }
+                        }
                         activePlanJob = planDeferred
                         try {
                             val resultPlan = planDeferred.await()
                             speculativeJob?.await()
+                            if (precheckJob.isCompleted && !precheckJob.isCancelled) {
+                                val (matchedCandidate, promptEstTokens) = precheckJob.await()
+                                preMatchedReplayCandidate = matchedCandidate
+                                if (matchedCandidate != null) {
+                                    app.opensky.android.agent.SoraLog.info(
+                                        "PRECHECK",
+                                        "replay_candidate pkg=${obs.packageName} fp=$precheckFingerprint hits=${matchedCandidate.hitCount} promptEstTokens=$promptEstTokens"
+                                    )
+                                }
+                            }
                             resultPlan
                         } finally {
+                            precheckJob.cancel()
                             activePlanJob = null
                             activeSpeculativeJob = null
                         }
