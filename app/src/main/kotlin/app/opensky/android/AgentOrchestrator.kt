@@ -10,9 +10,16 @@ import app.opensky.android.backend.ActionBackend
 import app.opensky.android.backend.NativeA11yBackend
 import app.opensky.android.backend.ShizukuActionBackend
 import app.opensky.android.memory.MemoryStore
+import app.opensky.android.memory.ReplayCachePersistence
 import app.opensky.core.ActionJournal
 import app.opensky.core.ActionStep
 import app.opensky.core.ActionValidator
+import app.opensky.core.GoalTemplateNormalizer
+import app.opensky.core.ReplayControlFingerprint
+import app.opensky.core.ReplayRoute
+import app.opensky.core.ReplaySafetyGate
+import app.opensky.core.TransitionEdge
+import app.opensky.core.TransitionReplayCache
 import app.opensky.core.ArbiterState
 import app.opensky.core.BargeInController
 import app.opensky.core.ActionLeaseKind
@@ -82,6 +89,9 @@ class AgentOrchestrator(
     private val fallbackArbiter = HumanPriorityArbiter()
     private val observationManager = TurnObservationManager(prefs, callbacks)
     private val memoryRetriever = MemoryRetriever()
+    private val transitionReplayCache = TransitionReplayCache(maxEntries = 256)
+    @Volatile private var replayPersistence: ReplayCachePersistence? = null
+    @Volatile private var replayCacheLoaded: Boolean = false
     @Volatile private var lazyMemoryStore: MemoryStore? = null
     @Volatile private var currentStableProfileFactIds: Set<String> = emptySet()
 
@@ -193,6 +203,25 @@ class AgentOrchestrator(
         val appCtx = context?.applicationContext ?: OpenskyAccessibilityService.instance?.applicationContext ?: return null
         return synchronized(this) {
             lazyMemoryStore ?: runCatching { MemoryStore.shared(appCtx) }.getOrNull().also { lazyMemoryStore = it }
+        }
+    }
+
+    private fun resolveReplayPersistence(context: android.content.Context? = null): ReplayCachePersistence? {
+        replayPersistence?.let { return it }
+        val appCtx = context?.applicationContext ?: OpenskyAccessibilityService.instance?.applicationContext ?: return null
+        return synchronized(this) {
+            replayPersistence ?: ReplayCachePersistence(java.io.File(appCtx.filesDir, "sora_transition_replay.dat"))
+                .also { replayPersistence = it }
+        }
+    }
+
+    private fun ensureReplayCacheLoaded(context: android.content.Context? = null) {
+        if (replayCacheLoaded) return
+        synchronized(this) {
+            if (replayCacheLoaded) return
+            val persistence = resolveReplayPersistence(context) ?: return
+            runCatching { persistence.loadInto(transitionReplayCache) }
+            replayCacheLoaded = true
         }
     }
 
@@ -642,6 +671,8 @@ class AgentOrchestrator(
         }
         syncRuntimeBindings(svc)
         latencyTelemetry.clear()
+        ensureReplayCacheLoaded(svc.applicationContext)
+        val candidateReplayEdges = mutableListOf<TransitionEdge>()
         val maxTurns = prefs.maxAgentTurns.coerceIn(5, 100)
         val pills = mutableListOf<StepPillItem>()
         val canReuseState = isResume && sessionState.goal == goal
@@ -946,6 +977,124 @@ class AgentOrchestrator(
                 val vlmStartElapsedMs = android.os.SystemClock.elapsedRealtime()
                 val promptStartNs = System.nanoTime()
                 val currentGoal = sessionState.effectiveGoal()
+                if (!forceVisionNextTurn &&
+                    !lastTurnFailed &&
+                    activeZoomForTurn == null &&
+                    sysDialog.kind == app.opensky.core.SystemDialogKind.NONE
+                ) {
+                    val structuralSig = if (obs.uiFingerprint != 0L) obs.uiFingerprint.toString(16) else ""
+                    if (structuralSig.isNotBlank()) {
+                        val liveFingerprints = obs.controls.map {
+                            ReplayControlFingerprint(text = it.name, role = it.role, packageName = obs.packageName)
+                        }
+                        val replayHit = transitionReplayCache.lookup(obs.packageName, currentGoal, structuralSig)
+                        val resolvedStep = replayHit.resolvedStep
+                        val matchedEdge = replayHit.matchedEdge
+                        if (replayHit.route != ReplayRoute.ROUTE_C_CLOUD_FALLBACK &&
+                            resolvedStep != null &&
+                            matchedEdge != null
+                        ) {
+                            val gateVerdict = ReplaySafetyGate.canCacheOrReplay(
+                                step = resolvedStep,
+                                targetLabel = matchedEdge.targetControlFingerprint?.text,
+                                targetFingerprint = matchedEdge.targetControlFingerprint,
+                                liveControls = liveFingerprints,
+                                currentPackage = obs.packageName,
+                                structuralUiSignature = structuralSig
+                            )
+                            if (gateVerdict.allowed) {
+                                val replayDesc = StepDescriber.describe(resolvedStep, obs.controls)
+                                val replayLabel = app.opensky.core.IslandStatusSanitizer.sanitize(
+                                    if (replayDesc.startsWith("正在") || replayDesc.startsWith("等待") || replayDesc.startsWith("跳过")) {
+                                        replayDesc
+                                    } else {
+                                        "正在$replayDesc"
+                                    },
+                                    isWorking = true
+                                ).ifBlank { "执行第 ${turn} 步" }
+                                callbacks.updateStatus(replayLabel, isWorking = true)
+                                callbacks.onStepProgress(turn, maxTurns, replayLabel, tier)
+                                val replayRes = pipeline.executeStep(
+                                    step = resolvedStep,
+                                    svc = svc,
+                                    controls = obs.controls,
+                                    sessionState = sessionState,
+                                    isLastInBatch = true,
+                                    isEpochValid = {
+                                        sessionState.isEpochCurrent(planningEpoch) &&
+                                            sessionState.pendingBargeInHint == null
+                                    }
+                                )
+                                val afterFpLong = svc.fastUiFingerprint()
+                                val afterSig = if (afterFpLong != 0L) afterFpLong.toString(16) else ""
+                                val replaySample = TurnLatencySample(
+                                    turn = turn,
+                                    tier = ExecutionTier.TIER_0_LOCAL,
+                                    observeMs = obs.observeMs,
+                                    a11yMs = obs.a11yMs,
+                                    captureMs = 0L,
+                                    promptMs = 0L,
+                                    ttftMs = 0L,
+                                    decodeMs = 0L,
+                                    execMs = replayRes.execMs,
+                                    settleMs = replayRes.settleMs,
+                                    totalMs = ((System.nanoTime() - turnStartNs) / 1_000_000L).coerceAtLeast(0L),
+                                    actionCount = 1
+                                )
+                                latencyTelemetry.record(replaySample)
+                                app.opensky.android.agent.SoraLog.info("LATENCY", latencyTelemetry.formatTurnLog(replaySample))
+                                if (replayRes.yieldedToHuman) {
+                                    val reason = humanPriorityArbiter.lastSnapshot?.reason ?: TakeoverReason.MANUAL_PAUSE_BUTTON
+                                    outcome = PlanOutcome.InterruptedByHumanTakeover(reason)
+                                    break
+                                }
+                                if (replayRes.abortedByUser) {
+                                    outcome = PlanOutcome.Cancelled(listOf(resolvedStep))
+                                    break
+                                }
+                                if (!replayRes.ok || afterSig == structuralSig) {
+                                    transitionReplayCache.invalidateEdge(matchedEdge)
+                                    runCatching { resolveReplayPersistence(svc.applicationContext)?.save(transitionReplayCache) }
+                                    forceVisionNextTurn = true
+                                    forceScreenshotNextTurn = true
+                                    lastTurnFailed = true
+                                    sessionState.lastTurnFailed = true
+                                    stepHistory.add("[回放失效回退] ${replayRes.summary}")
+                                    while (stepHistory.size > 32) stepHistory.removeAt(0)
+                                    app.opensky.android.agent.SoraLog.info(
+                                        "REPLAY",
+                                        "INVALIDATED route=${replayHit.route.name} reason=${if (!replayRes.ok) "exec_failed" else "ui_stalled"}"
+                                    )
+                                    continue
+                                }
+                                sessionState.executedActionsCount++
+                                sessionState.lastActionSummary = replayRes.summary
+                                sessionState.lastExecutedAction = resolvedStep.action
+                                sessionState.lastTurnFailed = false
+                                sessionState.completionGuard.onActionExecuted()
+                                pills.add(StepPillItem(replayRes.summary, StepBadgeState.DONE))
+                                while (pills.size > 32) pills.removeAt(0)
+                                stepHistory.add("[本地回放] ${replayRes.summary}")
+                                while (stepHistory.size > 32) stepHistory.removeAt(0)
+                                sessionState.taskMemory.recordTurn(turn, "[本地回放] ${replayRes.summary}", obs.packageName)
+                                app.opensky.android.agent.TaskTraceRecorder.endTurn(
+                                    pkgAfter = svc.currentPackageName(),
+                                    uiFpAfter = afterFpLong,
+                                    frameHashAfter = replayRes.afterFrameHash,
+                                    stagnantStreak = sessionState.actionGuard.stagnantStreak
+                                )
+                                app.opensky.android.agent.SoraLog.info(
+                                    "REPLAY",
+                                    "HIT route=${replayHit.route.name} step=${resolvedStep.action.name}"
+                                )
+                                forceVisionNextTurn = false
+                                lastTurnFailed = false
+                                turn++
+                                continue
+                            }
+                        }
+                    }
+                }
                 val interactiveControlCount = obs.controls.count {
                     it.clickable || it.role in setOf("edittext", "switch", "checkbox", "radio")
                 }
@@ -1923,6 +2072,53 @@ class AgentOrchestrator(
                 ) {
                     val afterPkg = svc.currentPackageName()
                     val afterFp = svc.fastUiFingerprint()
+                    if (plan.steps.size == 1 &&
+                        !turnFailed &&
+                        !sessionState.lastTurnFailed &&
+                        executedInStream.size == 1 &&
+                        obs.packageName.isNotBlank() &&
+                        obs.uiFingerprint != 0L &&
+                        afterFp != 0L &&
+                        afterFp != obs.uiFingerprint
+                    ) {
+                        val singleStep = executedInStream.first()
+                        val targetCtrl = singleStep.number?.let { obs.controls.getOrNull(it - 1) }
+                            ?: singleStep.text?.takeIf { it.isNotBlank() }?.let { txt ->
+                                obs.controls.firstOrNull { it.name.equals(txt, ignoreCase = true) }
+                            }
+                        val targetLabel = targetCtrl?.name ?: singleStep.text
+                        if (ReplaySafetyGate.isStepSafeToCache(singleStep, targetLabel)) {
+                            val norm = GoalTemplateNormalizer.normalize(currentGoal)
+                            val param = norm.parameter
+                            val stepText = singleStep.text
+                            val parameterized = singleStep.action == MobileAction.TYPE &&
+                                !singleStep.submit &&
+                                !param.isNullOrBlank() &&
+                                stepText != null &&
+                                stepText.contains(param)
+                            val actionTemplate = if (parameterized) {
+                                singleStep.copy(text = stepText!!.replace(param!!, GoalTemplateNormalizer.PARAM_TOKEN))
+                            } else {
+                                singleStep
+                            }
+                            val controlFp = targetCtrl?.let {
+                                ReplayControlFingerprint(text = it.name, role = it.role, packageName = obs.packageName)
+                            }
+                            candidateReplayEdges.add(
+                                TransitionEdge(
+                                    packageName = obs.packageName,
+                                    normalizedGoalTemplate = norm.template,
+                                    structuralUiSignature = obs.uiFingerprint.toString(16),
+                                    actionTemplate = actionTemplate,
+                                    targetControlFingerprint = controlFp,
+                                    expectedNextSignature = afterFp.toString(16),
+                                    parameterPlaceholder = if (parameterized) GoalTemplateNormalizer.PARAM_TOKEN else null,
+                                    hitCount = 1,
+                                    lastUsedEpochMs = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    }
                     // Only capture a post-turn pixel hash when the A11y fingerprint did not already prove UI change
                     val needVisualHash = obs.controls.size <= 4 || afterFp == 0L || afterFp == obs.uiFingerprint
                     val afterHash = if (needVisualHash) svc.captureFrameHash() else 0L
@@ -2136,6 +2332,15 @@ class AgentOrchestrator(
 
         when (val out = outcome) {
             is PlanOutcome.Completed -> {
+                if (candidateReplayEdges.isNotEmpty()) {
+                    var committed = 0
+                    for (edge in candidateReplayEdges) {
+                        if (transitionReplayCache.recordTransition(edge)) committed++
+                    }
+                    if (committed > 0) {
+                        runCatching { resolveReplayPersistence(svc.applicationContext)?.save(transitionReplayCache) }
+                    }
+                }
                 lastTaskContext = null
                 lastTaskSessionState = null
                 lastPausedGoal = null
