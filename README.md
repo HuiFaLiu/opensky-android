@@ -8,13 +8,13 @@
 
 **原生安卓多模态 GUI 智能体 · 纯 Kotlin 单 APK · 免电脑 · 免 Root · 免 GMS**
 
-[![Release](https://img.shields.io/badge/Release-v6.7.0-0A84FF?style=for-the-badge)](https://github.com/HuiFaLiu/opensky-android/releases/tag/v6.7.0)
+[![Release](https://img.shields.io/badge/Release-v7.3.0-0A84FF?style=for-the-badge)](https://github.com/HuiFaLiu/opensky-android/releases/tag/v7.3.0)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-30D158?style=for-the-badge&logo=android&logoColor=white)](#安装与使用)
 [![Kotlin](https://img.shields.io/badge/Kotlin-100%25-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](#本地构建与测试)
 [![Zero GMS](https://img.shields.io/badge/ROM-Zero--GMS-5E5CE6?style=for-the-badge)](#国产系统权限说明)
-[![Tests](https://img.shields.io/badge/Tests-559%20Passed-248A3D?style=for-the-badge)](#运行测试)
+[![Tests](https://img.shields.io/badge/Tests-608%20Passed-248A3D?style=for-the-badge)](#运行测试)
 
-[下载 APK](https://github.com/HuiFaLiu/opensky-android/releases/tag/v6.7.0) · [核心能力](#核心能力) · [安装与使用](#安装与使用) · [系统架构](#系统架构) · [本地构建](#本地构建与测试)
+[下载 APK](https://github.com/HuiFaLiu/opensky-android/releases/tag/v7.3.0) · [核心能力](#核心能力) · [安装与使用](#安装与使用) · [系统架构](#系统架构) · [本地构建](#本地构建与测试)
 
 </div>
 
@@ -54,7 +54,7 @@
 
 ### 1. 下载安装
 
-前往 **[Releases](https://github.com/HuiFaLiu/opensky-android/releases/tag/v6.7.0)** 下载最新 APK（`Sora-v6.7.0-fullNeuralVad-debug.apk`），支持 Android 8.0（API 26）及以上设备。
+前往 **[Releases](https://github.com/HuiFaLiu/opensky-android/releases/tag/v7.3.0)** 下载最新 APK（`Sora-v7.3.0-fullNeuralVad-debug.apk`），支持 Android 8.0（API 26）及以上设备。
 
 > 应用保持 `app.opensky.android` 包名不变，老版本直接覆盖安装不会丢失已授予的系统权限。
 
@@ -135,13 +135,13 @@ Sora 采用 `:core`（纯 JVM 领域引擎，无 Android SDK 依赖）与 `:app`
 
 ```text
 opensky-android/
-├── core/                                   # 纯 JVM 核心模块（55 个 Kotlin 文件，零 Android 依赖）
-│   ├── src/main/kotlin/app/opensky/core/   # 状态机、风控/陈旧/完成守卫、多点触控、DSL、回放门禁、全双工与记忆检索
-│   └── src/test/kotlin/app/opensky/core/   # 359 项核心单测、PII Fuzz、双语召回与回归基准
+├── core/                                   # 纯 JVM 核心模块（57 个 Kotlin 文件，零 Android 依赖）
+│   ├── src/main/kotlin/app/opensky/core/   # 状态机、风控/陈旧/完成守卫、多点触控、DSL/短编码、回放门禁、全双工与记忆检索
+│   └── src/test/kotlin/app/opensky/core/   # 388 项核心单测、PII Fuzz、双语召回与回归基准
 ├── app/                                    # Android 运行时与 UI（55 个 Kotlin 文件）
 │   ├── src/main/kotlin/app/opensky/android/
 │   │   ├── agent/                          # 路由、MCP、观察/执行管线、SoraLog、任务轨迹录制与 ZIP 导出
-│   │   ├── memory/                         # MemoryStore (AndroidKeystore + AES-256-GCM) 与回放缓存持久化
+│   │   ├── memory/                         # MemoryStore (AndroidKeystore + AES-256-GCM) 与回放缓存加密持久化
 │   │   ├── net/                            # AdaptiveHttpTransport 与 ProviderCacheAdapter
 │   │   ├── backend/                        # NativeA11yBackend / ShizukuActionBackend
 │   │   ├── overlay/                        # OverlayWindowHost、灵动岛、侧边条与底部交互抽屉
@@ -149,7 +149,8 @@ opensky-android/
 │   │   └── voice/                          # AudioCaptureHub、StreamingAsrClient、VAD 与焦点路由
 │   ├── src/fullNeuralVad/                  # 默认风味：支持端侧 ONNX VAD（无模型时自动回退能量门限）
 │   ├── src/cloudOnly/                      # 轻量风味：纯云端流式识别 + 本地能量门限
-│   └── src/test/kotlin/app/opensky/android/# 200 项 Robolectric + MockWebServer 端到端单测
+│   └── src/test/kotlin/app/opensky/android/# 220 项 Robolectric + MockWebServer 端到端单测
+├── tools/realeval20/                       # 真机评测脚本与 SoraLog 分析工具
 └── docs/assets/                            # README 视觉资源与架构图
 ```
 
@@ -168,7 +169,7 @@ opensky-android/
 
 ### 运行测试
 
-所有 559 项测试均可离线运行，不依赖真机或外部 API：
+所有 608 项测试均可离线运行，不依赖真机或外部 API：
 
 ```bash
 ./gradlew :core:test :app:testFullNeuralVadDebugUnitTest
