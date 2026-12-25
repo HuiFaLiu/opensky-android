@@ -19,7 +19,8 @@ data class PrefixTurnEntry(
     val userSummary: String,
     val assistantSummary: String,
     val tokens: Int,
-    val hadImage: Boolean = false
+    val hadImage: Boolean = false,
+    val imageTokenTag: String? = null
 )
 
 data class ProviderTokenUsage(
@@ -40,10 +41,45 @@ class PrefixCacheSession(
     private val maxContextTokens: Int = 12_800,
     private val highWaterRatio: Double = 0.85,
     private val targetRatio: Double = 0.50,
-    private val systemPromptTokens: Int = 1_100,
+    private val systemPromptTokens: Int = DEFAULT_SYSTEM_PROMPT_TOKENS,
     private val cachedTokenDiscount: Double = 0.25,
     private val minCacheablePrefixTokens: Int = 1_024
 ) {
+    companion object {
+        /** Calibrated for the v6.3.0 slimmed static core prompt (~2,200 chars -> ~720 tokens). */
+        const val DEFAULT_SYSTEM_PROMPT_TOKENS = 720
+
+        /** Evict historical image tags in one atomic batch every N turns to preserve KV-cache prefix stability. */
+        const val BATCH_EVICTION_STRIDE = 16
+
+        /** Default number of most recent historical images retained during a batch eviction sweep. */
+        const val DEFAULT_KEEP_RECENT_IMAGES = 2
+
+        /**
+         * Estimates token count for mixed CJK/ASCII text (~1.5 chars/token for CJK, ~4 chars/token for ASCII/other).
+         */
+        fun estimateTextTokens(text: String): Int {
+            if (text.isEmpty()) return 0
+            var cjkCount = 0
+            var otherCount = 0
+            for (ch in text) {
+                val code = ch.code
+                if (code in 0x2E80..0x9FFF ||
+                    code in 0x3000..0x303F ||
+                    code in 0xAC00..0xD7AF ||
+                    code in 0xF900..0xFAFF ||
+                    code in 0xFF00..0xFFEF
+                ) {
+                    cjkCount++
+                } else {
+                    otherCount++
+                }
+            }
+            val estimate = (cjkCount / 1.5) + (otherCount / 4.0)
+            return kotlin.math.ceil(estimate).toInt().coerceAtLeast(1)
+        }
+    }
+
     private val entries = mutableListOf<PrefixTurnEntry>()
     private var semiStaticGoal: String = ""
     private var semiStaticInstructions: String = ""
@@ -66,6 +102,8 @@ class PrefixCacheSession(
     var realProviderCachedTokens: Long = 0L
         private set
     var compactionCount: Int = 0
+        private set
+    var lastBatchEvictionTurn: Int = 0
         private set
 
     val cacheHitRate: Double
@@ -97,6 +135,7 @@ class PrefixCacheSession(
         realProviderPromptTokens = 0L
         realProviderCachedTokens = 0L
         compactionCount = 0
+        lastBatchEvictionTurn = 0
     }
 
     /** Segment 2: Semi-static Goal + CustomInstructions. Bumps [prefixEpoch] only if changed. */
@@ -228,6 +267,111 @@ class PrefixCacheSession(
             return true
         }
         return false
+    }
+
+    /**
+     * Returns true strictly on batch eviction stride boundaries (e.g., turns 16, 32, 48, ...).
+     */
+    fun shouldBatchEvict(turnIndex: Int): Boolean =
+        turnIndex > 0 && turnIndex % BATCH_EVICTION_STRIDE == 0
+
+    /**
+     * Records a turn with strict TEXT_BEFORE_IMAGE ordering and keeps all prior entries
+     * byte-identical during non-eviction turns (1..15 of each 16-turn window).
+     *
+     * On stride boundaries where [shouldBatchEvict] is true (e.g. turn 16, 32, ...), strips
+     * [imageTokenTag] from all older entries except the most recent [keepRecentImages] in one
+     * atomic batch, updates [lastBatchEvictionTurn], and returns true.
+     */
+    @Synchronized
+    fun recordTurnAndMaybeBatchEvict(
+        turnIndex: Int,
+        textInstruction: String,
+        imageTokenTag: String? = null,
+        keepRecentImages: Int = DEFAULT_KEEP_RECENT_IMAGES
+    ): Boolean {
+        pendingEphemeralUser = null
+        val cleanText = textInstruction.trim().ifEmpty { "Turn $turnIndex" }
+        val cleanTag = imageTokenTag?.trim()?.takeIf { it.isNotEmpty() }
+        val userSummary = if (cleanTag != null) "$cleanText\n$cleanTag" else cleanText
+        val estTokens = estimateTextTokens(userSummary).coerceAtLeast(1)
+
+        entries.add(
+            PrefixTurnEntry(
+                turnIndex = turnIndex,
+                userSummary = userSummary,
+                assistantSummary = "",
+                tokens = estTokens,
+                hadImage = cleanTag != null,
+                imageTokenTag = cleanTag
+            )
+        )
+
+        if (!shouldBatchEvict(turnIndex)) {
+            return false
+        }
+
+        val imageIndices = entries.indices.filter { entries[it].imageTokenTag != null }
+        val retainCount = keepRecentImages.coerceAtLeast(0)
+        val evictCount = (imageIndices.size - retainCount).coerceAtLeast(0)
+        for (i in 0 until evictCount) {
+            val idx = imageIndices[i]
+            val old = entries[idx]
+            val tag = old.imageTokenTag ?: continue
+            val stripped = old.userSummary
+                .replace("\n$tag", "")
+                .replace(tag, "")
+                .trimEnd()
+            entries[idx] = old.copy(
+                userSummary = stripped,
+                tokens = estimateTextTokens(stripped).coerceAtLeast(1),
+                imageTokenTag = null
+            )
+        }
+        lastBatchEvictionTurn = turnIndex
+        return true
+    }
+
+    /**
+     * Returns a deterministic serialized snapshot of the stable prefix up to the first [upToTurns]
+     * committed entries so callers and tests can assert byte-for-byte prefix stability.
+     */
+    @Synchronized
+    fun stablePrefixSnapshot(upToTurns: Int): String {
+        val count = upToTurns.coerceIn(0, entries.size)
+        val sb = StringBuilder()
+        sb.append("SYS:").append(systemPromptTokens).append('\n')
+        if (semiStaticGoal.isNotBlank() || semiStaticInstructions.isNotBlank()) {
+            sb.append("GOAL:").append(semiStaticGoal).append('\n')
+            if (semiStaticInstructions.isNotBlank()) {
+                sb.append("INST:").append(semiStaticInstructions).append('\n')
+            }
+        }
+        if (compactedSummary.isNotBlank()) {
+            sb.append("COMP:").append(compactedSummary).append('\n')
+        }
+        for (i in 0 until count) {
+            val e = entries[i]
+            sb.append("T").append(e.turnIndex)
+                .append(":U=").append(e.userSummary)
+                .append("|A=").append(e.assistantSummary)
+                .append('\n')
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Verifies the TEXT_BEFORE_IMAGE invariant across all retained entries containing an image tag.
+     */
+    @Synchronized
+    fun isTextBeforeImageOrdered(): Boolean {
+        for (e in entries) {
+            val tag = e.imageTokenTag ?: continue
+            val imgIdx = e.userSummary.indexOf(tag)
+            if (imgIdx <= 0) return false
+            if (e.userSummary.substring(0, imgIdx).isBlank()) return false
+        }
+        return true
     }
 
     /**
