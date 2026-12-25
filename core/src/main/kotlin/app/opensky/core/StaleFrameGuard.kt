@@ -55,12 +55,22 @@ object StaleFrameGuard {
             TRANSIENT_PREFIX_PACKAGES.any { normalized.startsWith(it) }
     }
 
-    private fun isRealPackageChange(beforePkg: String, currentPkg: String): Boolean =
-        beforePkg.isNotBlank() &&
-            currentPkg.isNotBlank() &&
-            beforePkg != currentPkg &&
-            !isTransientOverlayPackage(beforePkg) &&
+    private fun isRealPackageChange(
+        beforePkg: String,
+        currentPkg: String,
+        isBlockingSystemDialog: Boolean = false
+    ): Boolean {
+        if (beforePkg.isBlank() || currentPkg.isBlank() || beforePkg == currentPkg) return false
+        if (isBlockingSystemDialog && (
+                currentPkg.trim().equals("com.miui.securitycenter", ignoreCase = true) ||
+                    beforePkg.trim().equals("com.miui.securitycenter", ignoreCase = true)
+                )
+        ) {
+            return true
+        }
+        return !isTransientOverlayPackage(beforePkg) &&
             !isTransientOverlayPackage(currentPkg)
+    }
 
     fun requiresFreshFrame(steps: List<ActionStep>): Boolean =
         steps.any { it.action in UI_DEPENDENT_ACTIONS }
@@ -70,12 +80,13 @@ object StaleFrameGuard {
         plannedUiFp: Long,
         livePkg: String,
         liveUiFp: Long,
-        steps: List<ActionStep>
+        steps: List<ActionStep>,
+        isBlockingSystemDialog: Boolean = false
     ): StaleFrameVerdict {
         if (!requiresFreshFrame(steps)) {
             return StaleFrameVerdict(StaleFrameStatus.FRESH)
         }
-        if (isRealPackageChange(plannedPkg, livePkg)) {
+        if (isRealPackageChange(plannedPkg, livePkg, isBlockingSystemDialog)) {
             return StaleFrameVerdict(
                 status = StaleFrameStatus.STALE_PACKAGE_CHANGED,
                 reason = "STALE_FRAME: Foreground app switched from $plannedPkg to $livePkg during model thinking. Aborted stale click; re-observe the current screen."
@@ -96,7 +107,8 @@ object StaleFrameGuard {
     /**
      * Mid-batch safety check executed between step i and step i+1 in a Skydive-style multi-action batch.
      * Allows deterministic same-screen combos (e.g. tap search box -> type -> submit), while immediately
-     * aborting coordinate/SoM follow-up taps if an earlier action unexpectedly switched apps or mutated UI.
+     * aborting coordinate/SoM follow-up taps (and trailing non-OPEN_APP/DONE actions such as WAIT or
+     * SYSTEM_ACTION("back")) if an earlier action unexpectedly switched apps or mutated UI.
      */
     fun checkMidBatch(
         prevPkg: String,
@@ -104,19 +116,23 @@ object StaleFrameGuard {
         livePkg: String,
         liveUiFp: Long,
         lastExecuted: ActionStep,
-        nextStep: ActionStep
+        nextStep: ActionStep,
+        isBlockingSystemDialog: Boolean = false
     ): StaleFrameVerdict {
         if (nextStep.abortPolicy == BatchGuardPolicy.CONTINUE) {
             return StaleFrameVerdict(StaleFrameStatus.FRESH)
         }
-        if (nextStep.action !in UI_DEPENDENT_ACTIONS) {
-            return StaleFrameVerdict(StaleFrameStatus.FRESH)
-        }
-        if (isRealPackageChange(prevPkg, livePkg)) {
+        if (nextStep.action != MobileAction.OPEN_APP &&
+            nextStep.action != MobileAction.DONE &&
+            isRealPackageChange(prevPkg, livePkg, isBlockingSystemDialog)
+        ) {
             return StaleFrameVerdict(
                 status = StaleFrameStatus.STALE_PACKAGE_CHANGED,
                 reason = "MID_BATCH_ABORT: Foreground app switched from $prevPkg to $livePkg after ${lastExecuted.action.wire}. Skipped remaining batch steps; re-observe."
             )
+        }
+        if (nextStep.action !in UI_DEPENDENT_ACTIONS) {
+            return StaleFrameVerdict(StaleFrameStatus.FRESH)
         }
         // Typing into a newly focused input box, scrolling, or dynamically re-resolved CLICK_CONTROL
         // on the same package is expected to follow a prior action without stale-coordinate risk.

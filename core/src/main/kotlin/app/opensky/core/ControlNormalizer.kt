@@ -52,6 +52,8 @@ object ControlNormalizer {
     private val MODAL_DISMISS_WORDS = Regex("""(我知道了|暂不更新|以后再说|仅在使用中允许|dismiss)""", RegexOption.IGNORE_CASE)
 
     private val CONTROL_CHARS = Regex("""[\p{Cc}\p{Cf}]""")
+    private val HTML_TAG_REGEX = Regex("""</?(?:font|span|b|i|u|em|strong|br|p|div)[^>]*>""", RegexOption.IGNORE_CASE)
+    private val WHITESPACE_REGEX = Regex("""\s+""")
     private val SECRET_PREFIX = Regex("""\b(?:sk-|gh[pousr]_|xox[baprs]-|bearer\s+\S|AIza[0-9A-Za-z_-]{20}|rc-[0-9a-f]{16,})""", RegexOption.IGNORE_CASE)
     // Only redact credential VALUES / OTP codes / card numbers — do NOT drop legitimate UI buttons like "忘记密码" or "API Key设置"
     private val SENSITIVE_CONTENT = Regex(
@@ -59,9 +61,30 @@ object ControlNormalizer {
         RegexOption.IGNORE_CASE
     )
 
+    fun sanitizeMarkupText(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val decoded = if (raw.contains('&')) {
+            raw
+                .replace("&apos;", "'")
+                .replace("&quot;", "\"")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&nbsp;", " ")
+                .replace("&amp;", "&")
+        } else {
+            raw
+        }
+        val tagStripped = if (decoded.contains('<')) {
+            HTML_TAG_REGEX.replace(decoded, "")
+        } else {
+            decoded
+        }
+        return WHITESPACE_REGEX.replace(tagStripped, " ").trim()
+    }
+
     fun cleanName(raw: String?): String {
         if (raw == null) return ""
-        val stripped = CONTROL_CHARS.replace(raw, "").trim().replace(Regex("""\s+"""), " ")
+        val stripped = sanitizeMarkupText(CONTROL_CHARS.replace(raw, ""))
         if (stripped.isEmpty()) return ""
         if (SECRET_PREFIX.containsMatchIn(stripped)) return ""
         if (SENSITIVE_CONTENT.containsMatchIn(stripped)) return ""

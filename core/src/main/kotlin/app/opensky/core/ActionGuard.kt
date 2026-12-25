@@ -20,7 +20,9 @@ enum class GuardKind {
 data class GuardVerdict(
     val kind: GuardKind,
     val severity: GuardSeverity,
-    val message: String?
+    val message: String?,
+    val shouldAskUser: Boolean = false,
+    val askUserPrompt: String? = null
 ) {
     val requiresRecovery: Boolean
         get() = severity == GuardSeverity.CRITICAL ||
@@ -286,11 +288,20 @@ class ActionGuard {
         }
 
         // 3. Consecutive stagnant turns
+        if (consecutiveStagnantTurns >= ASK_USER_STAGNANT_THRESHOLD) {
+            return GuardVerdict(
+                kind = GuardKind.STAGNANT_LOOP,
+                severity = GuardSeverity.CRITICAL,
+                message = "CRITICAL LOOP DETECTED: The screen has NOT changed for $consecutiveStagnantTurns consecutive turns! Escalating to user assistance (ask_user) instead of retrying.",
+                shouldAskUser = true,
+                askUserPrompt = "连续 $consecutiveStagnantTurns 次操作后页面仍无变化，可能当前控件无法响应自动点击。请帮我手动点一下目标位置，或告诉我接下来怎么操作？"
+            )
+        }
         if (consecutiveStagnantTurns >= 3) {
             return GuardVerdict(
                 kind = GuardKind.STAGNANT_LOOP,
                 severity = GuardSeverity.CRITICAL,
-                message = "CRITICAL LOOP DETECTED: The screen has NOT changed for $consecutiveStagnantTurns consecutive turns! Do NOT click similar buttons again. Dismiss popups, scroll, press Back, or switch to a DeepLink/different app."
+                message = "CRITICAL LOOP DETECTED: The screen has NOT changed for $consecutiveStagnantTurns consecutive turns! Do NOT click similar buttons again. Dismiss popups, scroll, press Back, or switch to a DeepLink/different app. Try tapping the '搜索' button, using physical tap(x, y) on a different region, or calling ask_user if the page is blocked."
             )
         }
 
@@ -310,6 +321,17 @@ class ActionGuard {
 
         // 5. Repeat action / single no-effect click
         return when {
+            repeatCount >= 4 && screenUnchanged -> GuardVerdict(
+                kind = GuardKind.REPEAT_ACTION,
+                severity = GuardSeverity.WARNING,
+                message = "WARNING: Your previous action ($sig) had NO visible effect on the screen. Do NOT repeat the same action. Try a different control, scroll, zoom, or go back.",
+                shouldAskUser = repeatCount >= 5,
+                askUserPrompt = if (repeatCount >= 5) {
+                    "同一个操作已连续重复 $repeatCount 次但页面无变化，请帮我手动操作一下或告诉我接下来怎么做？"
+                } else {
+                    null
+                }
+            )
             repeatCount >= 2 && screenUnchanged -> GuardVerdict(
                 kind = GuardKind.REPEAT_ACTION,
                 severity = GuardSeverity.WARNING,
@@ -382,6 +404,7 @@ class ActionGuard {
     }
 
     companion object {
+        const val ASK_USER_STAGNANT_THRESHOLD = 5
         private val SUBMIT_LABELS = setOf("发送", "搜索", "确定", "send", "search")
         private val SUBMIT_SYSTEM_ACTIONS = setOf("enter", "search", "submit", "send")
     }

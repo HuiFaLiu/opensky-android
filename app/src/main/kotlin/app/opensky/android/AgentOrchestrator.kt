@@ -960,7 +960,8 @@ class AgentOrchestrator(
                                                 plannedUiFp = obs.uiFingerprint,
                                                 livePkg = svc.currentPackageName(),
                                                 liveUiFp = svc.fastUiFingerprint(),
-                                                steps = listOf(previewStep)
+                                                steps = listOf(previewStep),
+                                                isBlockingSystemDialog = svc.hasBlockingAppLaunchConfirmDialog()
                                             )
                                             if (!preCheck.isStale &&
                                                 sessionState.isEpochCurrent(planningEpoch) &&
@@ -1264,7 +1265,8 @@ class AgentOrchestrator(
                         plannedUiFp = obs.uiFingerprint,
                         livePkg = svc.currentPackageName(),
                         liveUiFp = svc.fastUiFingerprint(),
-                        steps = plan.steps
+                        steps = plan.steps,
+                        isBlockingSystemDialog = svc.hasBlockingAppLaunchConfirmDialog()
                     )
                 }
                 if (staleVerdict.isStale) {
@@ -1374,7 +1376,8 @@ class AgentOrchestrator(
                             livePkg = livePkg,
                             liveUiFp = liveFp,
                             lastExecuted = prevStep,
-                            nextStep = step
+                            nextStep = step,
+                            isBlockingSystemDialog = svc.hasBlockingAppLaunchConfirmDialog()
                         )
                         if (midVerdict.isStale) {
                             var regrounded = false
@@ -1796,6 +1799,27 @@ class AgentOrchestrator(
                         guardMessage = verdict.message.orEmpty(),
                         stagnantStreak = sessionState.actionGuard.stagnantStreak
                     )
+                    if (verdict.shouldAskUser) {
+                        val targetHint = executedInStream.lastOrNull()?.text?.takeIf { it.isNotBlank() }
+                            ?: executedInStream.lastOrNull()?.reason?.takeIf { it.isNotBlank() }
+                        val promptMsg = verdict.askUserPrompt
+                            ?: buildStagnantTakeoverMessage(sessionState.actionGuard.stagnantStreak, targetHint)
+                        stepHistory.add("[自动请求协助] $promptMsg")
+                        val answer = callbacks.askUserClarification(
+                            promptMsg,
+                            listOf("我已手动点好，继续", "换种方式", "结束任务")
+                        )
+                        stepHistory.add("[用户补充] ${answer ?: "超时未回复"}")
+                        if (answer != null) {
+                            sessionState.taskMemory.addNote("user_reply=$answer")
+                        }
+                        sessionState.resetRecoverySignals()
+                        if (answer == null || answer.contains("结束任务")) {
+                            outcome = PlanOutcome.Cancelled(executedInStream)
+                            break
+                        }
+                        pendingSpecialFlow = true
+                    }
                 }
 
                 val requestedDone = plan.isDone || plan.steps.any { it.action == MobileAction.DONE }
@@ -1944,5 +1968,20 @@ class AgentOrchestrator(
     private fun finishError(title: String, detail: String) {
         callbacks.showResponseCard(ResponseCardState(title, detail, "异常", isError = true))
         callbacks.updateStatus(title, isWorking = false)
+    }
+
+    companion object {
+        /**
+         * Builds a user-facing takeover prompt when ActionGuard detects prolonged UI
+         * stagnation and auto-escalates to human assistance.
+         */
+        internal fun buildStagnantTakeoverMessage(
+            stagnantTurns: Int,
+            targetHint: String?
+        ): String {
+            val cleanTarget = targetHint?.trim().takeIf { !it.isNullOrBlank() }
+            val targetClause = if (cleanTarget != null) "（目标：${cleanTarget.take(40)}）" else ""
+            return "连续 $stagnantTurns 次操作$targetClause 页面仍无变化，请帮我手动点击目标位置或告诉我下一步操作。"
+        }
     }
 }

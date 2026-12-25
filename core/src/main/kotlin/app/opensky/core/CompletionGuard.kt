@@ -259,7 +259,7 @@ class CompletionGuard(
             TargetAppSpec("拼多多", listOf("拼多多", "pinduoduo"), listOf("xunmeng.pinduoduo")),
             TargetAppSpec("美团", listOf("美团", "meituan"), listOf("sankuai.meituan")),
             TargetAppSpec("抖音", listOf("抖音", "douyin"), listOf("ss.android.ugc.aweme")),
-            TargetAppSpec("B站", listOf("b站", "哔哩哔哩", "bilibili"), listOf("bilibili"))
+            TargetAppSpec("B站", listOf("b站", "哔哩哔哩", "bilibili"), listOf("bilibili", "tv.danmaku.bili", "danmaku.bili"))
         )
 
         private val COMMIT_VERBS = listOf(

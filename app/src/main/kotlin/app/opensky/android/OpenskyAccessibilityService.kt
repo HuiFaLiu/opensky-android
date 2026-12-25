@@ -154,6 +154,54 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 t.contains("是否允许打开")
         }
 
+        internal val GESTURE_PREFERRED_CLICK_PACKAGES = setOf(
+            "com.autonavi.minimap",
+            "com.baidu.BaiduMap",
+            "com.tencent.map"
+        )
+
+        internal val BLOCKING_PERMISSION_DIALOG_PACKAGES = setOf(
+            "com.miui.securitycenter",
+            "com.lbe.security.miui",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller"
+        )
+
+        internal fun resolveAppAliasCandidates(query: String): List<String> {
+            val norm = query.trim().removePrefix("打开").trim().lowercase().replace(" ", "")
+            return when (norm) {
+                "bilibili", "b站", "bili", "哔哩哔哩" -> listOf("tv.danmaku.bili", "哔哩哔哩", "bilibili")
+                "高德", "高德地图", "amap", "gaode" -> listOf("com.autonavi.minimap", "高德地图")
+                "抖音", "douyin", "tiktok" -> listOf("com.ss.android.ugc.aweme", "抖音")
+                "微信", "wechat", "weixin" -> listOf("com.tencent.mm", "微信")
+                "小红书", "xiaohongshu", "xhs" -> listOf("com.xingin.xhs", "小红书")
+                "知乎", "zhihu" -> listOf("com.zhihu.android", "知乎")
+                "淘宝", "taobao" -> listOf("com.taobao.taobao", "淘宝")
+                "美团", "meituan" -> listOf("com.sankuai.meituan", "美团")
+                "支付宝", "alipay" -> listOf("com.eg.android.AlipayGphone", "支付宝")
+                "百度地图", "baidumap" -> listOf("com.baidu.BaiduMap", "百度地图")
+                "京东", "jd" -> listOf("com.jingdong.app.mall", "京东")
+                "微博", "weibo" -> listOf("com.sina.weibo", "微博")
+                "qq" -> listOf("com.tencent.mobileqq", "QQ")
+                else -> emptyList()
+            }
+        }
+
+        internal fun prefersGestureTapOverA11yClick(pkg: String?, nodeText: String?): Boolean {
+            val p = pkg?.trim().orEmpty()
+            if (p.isNotEmpty() && GESTURE_PREFERRED_CLICK_PACKAGES.any { it.equals(p, ignoreCase = true) }) {
+                return true
+            }
+            val t = nodeText.orEmpty()
+            return t.contains("<font", ignoreCase = true) || t.contains("</font>", ignoreCase = true)
+        }
+
+        internal fun isBlockingPermissionDialog(pkg: String?, visibleTexts: Iterable<String>): Boolean {
+            val p = pkg?.trim()?.lowercase().orEmpty()
+            if (p.isEmpty() || p !in BLOCKING_PERMISSION_DIALOG_PACKAGES) return false
+            return visibleTexts.any { isAppLaunchConfirmDialogText(it) }
+        }
+
     }
 
     @Volatile private var cachedNodes: Map<String, AccessibilityNodeInfo> = emptyMap()
@@ -960,10 +1008,57 @@ class OpenskyAccessibilityService : AccessibilityService() {
         return ControlNormalizer.normalize(raw, sw, sh, namedSearch)
     }
 
+    /**
+     * Returns true when the active root window is a blocking system app-launch
+     * confirmation dialog. Never auto-clicks permission buttons.
+     */
+    fun hasBlockingAppLaunchConfirmDialog(): Boolean {
+        val root = runCatching { rootInActiveWindow }.getOrNull()
+            ?: orderedInteractiveRoots().firstOrNull()
+            ?: return false
+        val pkg = runCatching { root.packageName?.toString() }.getOrNull()
+        val texts = ArrayList<String>()
+        var visited = 0
+        fun collect(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 14 || visited >= 140) return
+            visited++
+            if (runCatching { node.isVisibleToUser }.getOrDefault(false)) {
+                val t = runCatching { node.text?.toString()?.trim() }.getOrNull()
+                if (!t.isNullOrEmpty()) texts.add(t)
+                val d = runCatching { node.contentDescription?.toString()?.trim() }.getOrNull()
+                if (!d.isNullOrEmpty()) texts.add(d)
+            }
+            val count = runCatching { node.childCount }.getOrDefault(0)
+            for (i in 0 until minOf(count, 24)) {
+                if (visited >= 140) return
+                collect(runCatching { node.getChild(i) }.getOrNull(), depth + 1)
+            }
+        }
+        collect(root, 0)
+        return isBlockingPermissionDialog(pkg, texts)
+    }
+
     fun clickNodeDirect(controlId: String): Boolean {
         val node = cachedNodes[controlId] ?: return false
         return runCatching {
             if (!node.refresh()) return@runCatching false
+            val currentPkg = runCatching { node.packageName?.toString() }.getOrNull()
+                .orEmpty()
+                .ifBlank { currentPackageName() }
+            val nodeText = runCatching { node.text?.toString() }.getOrNull()
+                ?: runCatching { node.contentDescription?.toString() }.getOrNull()
+            if (prefersGestureTapOverA11yClick(currentPkg, nodeText)) {
+                val rect = Rect()
+                runCatching { node.getBoundsInScreen(rect) }
+                if (!rect.isEmpty) {
+                    val (sw, sh) = screenSize()
+                    val cx = rect.centerX()
+                    val cy = rect.centerY()
+                    if (cx in 1 until sw && cy in 1 until sh && dispatchTapAtPx(cx, cy)) {
+                        return@runCatching true
+                    }
+                }
+            }
             var cur: AccessibilityNodeInfo? = node
             for (depth in 0..4) {
                 if (cur == null) break
@@ -1347,6 +1442,21 @@ class OpenskyAccessibilityService : AccessibilityService() {
         val rect = Rect()
 
         fun tryClickOrTapSubmitNode(node: AccessibilityNodeInfo): Boolean {
+            val currentPkg = runCatching { node.packageName?.toString() }.getOrNull()
+                .orEmpty()
+                .ifBlank { currentPackageName() }
+            val nodeText = runCatching { node.text?.toString() }.getOrNull()
+                ?: runCatching { node.contentDescription?.toString() }.getOrNull()
+            if (prefersGestureTapOverA11yClick(currentPkg, nodeText)) {
+                runCatching { node.getBoundsInScreen(rect) }
+                if (!rect.isEmpty) {
+                    val cx = rect.centerX()
+                    val cy = rect.centerY()
+                    if (cx in 1 until sw && cy in 1 until sh && dispatchTapAtPx(cx, cy)) {
+                        return true
+                    }
+                }
+            }
             if (runCatching { node.isClickable }.getOrDefault(false) &&
                 runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
             ) {
@@ -1690,6 +1800,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
 
     private fun buildAppSearchTerms(clean: String): List<String> {
         val compact = clean.replace(" ", "")
+        val aliasCandidates = resolveAppAliasCandidates(clean)
         val aliases = when (compact) {
             "备忘录", "小米笔记", "笔记", "便签", "记事本", "三星笔记", "minotes", "xiaominotes", "notes", "memo", "keep" ->
                 listOf("备忘录", "小米笔记", "笔记", "便签", "记事本", "notes", "memo", "keep", "com.miui.notes", "com.samsung.android.app.notes", "com.google.android.keep")
@@ -1711,7 +1822,7 @@ class OpenskyAccessibilityService : AccessibilityService() {
                 listOf("相册", "图库", "photos", "gallery", "com.miui.gallery", "com.android.gallery3d", "com.google.android.apps.photos", "com.sec.android.gallery3d")
             else -> emptyList()
         }
-        return (listOf(clean, compact) + aliases).distinct()
+        return (listOf(clean, compact) + aliasCandidates + aliases).distinct()
     }
 
     fun resolveAppPackage(query: String): String? {
@@ -1753,6 +1864,18 @@ class OpenskyAccessibilityService : AccessibilityService() {
         val compact = clean.replace(" ", "")
         if (compact.isEmpty()) return@runCatching false
         val pm = packageManager
+
+        // v5.6.0: Try direct package-name launch for known alias candidates first
+        for (candidate in resolveAppAliasCandidates(clean)) {
+            if (candidate.contains('.')) {
+                val directLaunch = pm.getLaunchIntentForPackage(candidate)
+                if (directLaunch != null) {
+                    directLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(directLaunch)
+                    return@runCatching true
+                }
+            }
+        }
 
         val bestPkg = resolveAppPackage(clean)
         if (bestPkg != null) {
