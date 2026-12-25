@@ -44,8 +44,10 @@ import app.opensky.core.VoiceReplyMode
 import app.opensky.core.WorkflowCommandKind
 import app.opensky.core.ZoomMapper
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -109,6 +111,8 @@ class AgentOrchestrator(
     @Volatile private var lastCompletedTaskContext: String = ""
     @Volatile private var activePlanJob: Job? = null
     @Volatile private var activeSpeculativeJob: Job? = null
+    private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var voicePrewarmJob: Job? = null
 
     private val resumeExactPhrases = setOf(
         "继续", "接着做", "继续吧", "继续执行", "继续任务", "继续上一个任务",
@@ -922,21 +926,28 @@ class AgentOrchestrator(
                 val vlmStartElapsedMs = android.os.SystemClock.elapsedRealtime()
                 val promptStartNs = System.nanoTime()
                 val currentGoal = sessionState.effectiveGoal()
-                val recalledMemoryTail = resolveMemoryStore(svc.applicationContext)?.let { store ->
-                    runCatching {
-                        val active = store.activeFacts()
-                        val recalled = memoryRetriever.retrieve(
-                            query = currentGoal,
-                            facts = active,
-                            topK = 5,
-                            excludePinnedInSegment2 = false
-                        )
-                        MemoryFormatter.buildTransientTail(
-                            recalled = recalled.map { it.fact },
-                            excludeFactIds = currentStableProfileFactIds
-                        ).tailText
-                    }.getOrDefault("")
-                }.orEmpty()
+                val cachedRecall = sessionState.getCachedMemoryRecall(sessionState.goal, planningEpoch)
+                val recalledMemoryTail = if (cachedRecall != null) {
+                    cachedRecall
+                } else {
+                    val computed = resolveMemoryStore(svc.applicationContext)?.let { store ->
+                        runCatching {
+                            val active = store.activeFacts()
+                            val recalled = memoryRetriever.retrieve(
+                                query = currentGoal,
+                                facts = active,
+                                topK = 5,
+                                excludePinnedInSegment2 = false
+                            )
+                            MemoryFormatter.buildTransientTail(
+                                recalled = recalled.map { it.fact },
+                                excludeFactIds = currentStableProfileFactIds
+                            ).tailText
+                        }.getOrDefault("")
+                    }.orEmpty()
+                    sessionState.putCachedMemoryRecall(sessionState.goal, planningEpoch, computed)
+                    computed
+                }
                 val promptMs = ((System.nanoTime() - promptStartNs) / 1_000_000L).coerceAtLeast(0L)
                 val plan: AiPlanResult? = try {
                     coroutineScope {
@@ -2074,6 +2085,32 @@ class AgentOrchestrator(
     private fun finishError(title: String, detail: String) {
         callbacks.showResponseCard(ResponseCardState(title, detail, "异常", isError = true))
         callbacks.updateStatus(title, isWorking = false)
+    }
+
+    /**
+     * Triggered when voice input detects trailing silence before final ASR commit.
+     * Warms the LLM HTTP/TLS connection pool and launches a lightweight non-blocking
+     * background frame pre-capture when the accessibility service is active.
+     */
+    fun onVoiceTrailingSilencePrewarm(endpointUrl: String?) {
+        if (!endpointUrl.isNullOrBlank()) {
+            aiClient.warmupConnection(endpointUrl)
+        }
+        val svc = OpenskyAccessibilityService.instance ?: return
+        voicePrewarmJob?.cancel()
+        voicePrewarmJob = prewarmScope.launch {
+            observationManager.preCaptureBackgroundFrame(svc)
+        }
+    }
+
+    /**
+     * Triggered when the user resumes speaking after trailing silence.
+     * Immediately discards any speculatively pre-captured frames with zero side effects.
+     */
+    fun onVoiceSpeechResumedDiscardPrewarm() {
+        voicePrewarmJob?.cancel()
+        voicePrewarmJob = null
+        observationManager.preCaptureBuffer.invalidate()
     }
 
     companion object {

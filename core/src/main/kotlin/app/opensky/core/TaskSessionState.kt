@@ -62,6 +62,37 @@ class TaskSessionState(
     val stepHistory: MutableList<String> = mutableListOf()
     val executedInCurrentStream: MutableList<ActionStep> = mutableListOf()
 
+    @Volatile private var cachedMemoryGoal: String = ""
+    @Volatile private var cachedMemoryEpoch: Long = -1L
+    @Volatile private var cachedMemoryTail: String? = null
+
+    fun getCachedMemoryRecall(goal: String, steerEpoch: Int): String? =
+        getCachedMemoryRecall(goal, steerEpoch.toLong())
+
+    fun getCachedMemoryRecall(goal: String, steerEpoch: Long): String? {
+        return if (cachedMemoryTail != null && cachedMemoryGoal == goal && cachedMemoryEpoch == steerEpoch) {
+            cachedMemoryTail
+        } else {
+            null
+        }
+    }
+
+    fun putCachedMemoryRecall(goal: String, steerEpoch: Int, tail: String) {
+        putCachedMemoryRecall(goal, steerEpoch.toLong(), tail)
+    }
+
+    fun putCachedMemoryRecall(goal: String, steerEpoch: Long, tail: String) {
+        cachedMemoryGoal = goal
+        cachedMemoryEpoch = steerEpoch
+        cachedMemoryTail = tail
+    }
+
+    fun invalidateMemoryRecallCache() {
+        cachedMemoryGoal = ""
+        cachedMemoryEpoch = -1L
+        cachedMemoryTail = null
+    }
+
     /**
      * Atomically advances [steerEpoch] and appends an incremental [GoalPatch].
      * Returns the new monotonic [steerEpoch].
@@ -74,6 +105,7 @@ class TaskSessionState(
     ): Long = synchronized(steerLock) {
         val nextEpoch = steerEpoch + 1L
         steerEpoch = nextEpoch
+        invalidateMemoryRecallCache()
         val normalizedClean = cleanedText.trim().ifBlank { rawText.trim() }
         goalPatches.add(
             GoalPatch(
@@ -116,6 +148,7 @@ class TaskSessionState(
 
     /** Resets transient loop/recovery signals after ASK_USER, barge-in, or human-yield resume. */
     fun resetRecoverySignals(keepGuardHint: String? = null) {
+        invalidateMemoryRecallCache()
         actionGuard.reset()
         completionGuard.reset()
         forceDetailedVerifyNextTurn = false

@@ -24,10 +24,12 @@ import app.opensky.core.LocalCommandRouter
 import app.opensky.core.RuleSemanticTurnDetector
 import app.opensky.core.SelfRepairBuffer
 import app.opensky.core.SemanticTurnDetector
+import app.opensky.core.SpeculativeWarmupController
 import app.opensky.core.TurnDetectorInput
 import app.opensky.core.TurnDetectorOutput
 import app.opensky.core.TurnState
 import app.opensky.core.WakeWordMatcher
+import app.opensky.core.WarmupAction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -173,6 +175,10 @@ class VoiceInputManager(
     private val selfRepairLock = Any()
     private val selfRepairBuffer = SelfRepairBuffer()
     private val turnDetector: SemanticTurnDetector = ConfidenceGatedTurnDetector(RuleSemanticTurnDetector())
+    private val speculativeWarmup = SpeculativeWarmupController()
+
+    var onSpeculativeWarmupTrigger: (() -> Unit)? = null
+    var onSpeculativeWarmupCancel: (() -> Unit)? = null
 
     val captureHub: AudioCaptureHub = AudioCaptureHub(
         context = context.applicationContext,
@@ -411,6 +417,7 @@ class VoiceInputManager(
         listening.set(false)
         standbyActive.set(false)
         bargeInActive.set(false)
+        speculativeWarmup.reset()
         synchronized(asrClientLock) {
             asrClient?.abortSession()
             asrClient = null
@@ -565,7 +572,8 @@ class VoiceInputManager(
             maybeTriggerTtsBargeIn(frame)
         }
 
-        if (vad.speechProb >= 0.45f) {
+        val isVoiced = vad.speechProb >= 0.45f
+        if (isVoiced) {
             lastVoicedAtMs = frame.capturedAtMs
         }
 
@@ -584,6 +592,11 @@ class VoiceInputManager(
             (frame.capturedAtMs - lastVoicedAtMs).coerceAtLeast(0L)
         } else {
             0L
+        }
+        when (speculativeWarmup.onAudioFrame(isVoiced, speechDurationMs, silenceDurationMs)) {
+            WarmupAction.TRIGGER_WARMUP -> runCatching { onSpeculativeWarmupTrigger?.invoke() }
+            WarmupAction.CANCEL_AND_DISCARD -> runCatching { onSpeculativeWarmupCancel?.invoke() }
+            WarmupAction.NONE -> Unit
         }
         val duplexEval = VoiceDuplexPipelineHelper.evaluateEndpoint(
             partialText = partialSnapshot,
@@ -696,6 +709,7 @@ class VoiceInputManager(
             if (uttId <= prev) return
             if (finishedForUtterance.compareAndSet(prev, uttId)) break
         }
+        speculativeWarmup.onUtteranceCommitted()
         val rawPcm = synchronized(pcmLock) {
             val bytes = utterancePcm.toByteArray()
             utterancePcm.reset()
@@ -821,6 +835,7 @@ class VoiceInputManager(
         synchronized(selfRepairLock) {
             VoiceDuplexPipelineHelper.resetBuffer(selfRepairBuffer)
         }
+        speculativeWarmup.reset()
     }
 
     private fun startNativeRecognizer() {

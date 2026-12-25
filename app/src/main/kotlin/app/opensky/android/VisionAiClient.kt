@@ -9,6 +9,7 @@ import app.opensky.core.NormalizedControl
 import app.opensky.core.PerceptionProfile
 import app.opensky.core.PerceptionTier
 import app.opensky.core.PiiScrubber
+import app.opensky.android.net.AdaptiveHttpTransport
 import app.opensky.core.ZoomMapper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,8 +22,6 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
-import okhttp3.ConnectionPool
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -32,7 +31,6 @@ import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -84,14 +82,15 @@ data class ConnectionTestResult(
 class VisionAiClient(private val prefs: PrefsStore) {
     private val strippedParamModels = ConcurrentHashMap.newKeySet<String>()
 
-    private val http = OkHttpClient.Builder()
-        .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
-        .retryOnConnectionFailure(true)
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(38, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(90, TimeUnit.SECONDS)
-        .build()
+    private val http = AdaptiveHttpTransport.createOkHttpClient(
+        connectTimeoutSec = 10L,
+        readTimeoutSec = 38L,
+        writeTimeoutSec = 30L
+    )
+
+    fun warmupConnection(endpointUrl: String) {
+        AdaptiveHttpTransport.warmupEndpoint(http, endpointUrl)
+    }
 
     fun shutdown() {
         runCatching { http.dispatcher.cancelAll() }
@@ -760,7 +759,14 @@ class VisionAiClient(private val prefs: PrefsStore) {
                                 promptTokens = u2?.promptTokens ?: 0,
                                 completionTokens = u2?.completionTokens ?: 0
                             )
-                        } else readSseStreamCancellable(call2, r2, onStreamText, onStepPreview, reqStartNs)
+                        } else readSseStreamCancellable(
+                            call = call2,
+                            resp = r2,
+                            onStreamText = onStreamText,
+                            onStepPreview = onStepPreview,
+                            reqStartNs = reqStartNs,
+                            earlyReturnOnCompleteStep = profile.tier == PerceptionTier.FAST
+                        )
                         app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, res2.tokenUsage)
                         return res2
                     }
@@ -779,7 +785,14 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     completionTokens = u?.completionTokens ?: 0
                 )
             } else {
-                readSseStreamCancellable(call, r, onStreamText, onStepPreview, reqStartNs)
+                readSseStreamCancellable(
+                    call = call,
+                    resp = r,
+                    onStreamText = onStreamText,
+                    onStepPreview = onStepPreview,
+                    reqStartNs = reqStartNs,
+                    earlyReturnOnCompleteStep = profile.tier == PerceptionTier.FAST
+                )
             }
             app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, res.tokenUsage)
             return res
@@ -791,7 +804,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
         resp: Response,
         onStreamText: ((String) -> Unit)?,
         onStepPreview: ((ActionStep) -> Unit)? = null,
-        reqStartNs: Long = System.nanoTime()
+        reqStartNs: Long = System.nanoTime(),
+        earlyReturnOnCompleteStep: Boolean = false
     ): AiPlanResult {
         val bodyStream = resp.body?.byteStream() ?: error("Empty SSE stream")
         val reader = BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8))
@@ -808,9 +822,12 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     firstChunkNs = System.nanoTime()
                 }
                 if (assembler.feedLine(line!!)) {
+                    if (earlyReturnOnCompleteStep && assembler.hasCompleteToolCallOrStep()) {
+                        break
+                    }
                     // Drain trailing DashScope/OpenAI usage chunk & [DONE] without relying on bodyStream.available()
-                    // (which returns 0 for in-flight HTTP/2 / chunked frames). Bounded to 400ms total.
-                    val drainDeadlineNs = System.nanoTime() + 400_000_000L
+                    // (which returns 0 for in-flight HTTP/2 / chunked frames). Bounded to SSE_POST_FINISH_DRAIN_MS total.
+                    val drainDeadlineNs = System.nanoTime() + SSE_POST_FINISH_DRAIN_MS * 1_000_000L
                     while (!assembler.hasTerminalDoneOrUsage()) {
                         val remainingMs = (drainDeadlineNs - System.nanoTime()) / 1_000_000L
                         if (remainingMs <= 0L) {
@@ -1170,6 +1187,16 @@ class VisionAiClient(private val prefs: PrefsStore) {
         private var sawTerminalSignal = false
         private var sawDoneMarker = false
         fun hasTerminalDoneOrUsage(): Boolean = sawDoneMarker || capturedUsage != null
+        fun hasCompleteToolCallOrStep(): Boolean {
+            if (finishedByLength) return false
+            if (previewOffset > 0) return true
+            for ((_, sb) in toolArgBuffers) {
+                val rawArgs = sb.toString().trim()
+                if (rawArgs.isEmpty()) continue
+                if (runCatching { JSONObject(rawArgs) }.isSuccess) return true
+            }
+            return false
+        }
         private var malformedSseFrame = false
         private var previewOffset = 0
         private var capturedUsage: app.opensky.core.ProviderTokenUsage? = null
@@ -1365,6 +1392,8 @@ class VisionAiClient(private val prefs: PrefsStore) {
     }
 
     companion object {
+        internal const val SSE_POST_FINISH_DRAIN_MS = 60L
+
         internal fun isMobileActionToolName(rawName: String): Boolean {
             val norm = rawName.trim().lowercase()
                 .substringAfterLast('.')
