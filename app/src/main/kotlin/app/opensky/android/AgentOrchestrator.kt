@@ -29,11 +29,14 @@ import app.opensky.core.MemorySource
 import app.opensky.core.MobileAction
 import app.opensky.core.NormalizedControl
 import app.opensky.core.PerceptionTier
+import app.opensky.core.PipelineEligibilityGate
 import app.opensky.core.PlanOutcome
+import app.opensky.core.RiskClassifier
 import app.opensky.core.RiskEffect
 import app.opensky.core.SavedWorkflow
 import app.opensky.core.SessionGuard
 import app.opensky.core.StaleFrameGuard
+import app.opensky.core.StaleFrameStatus
 import app.opensky.core.TakeoverReason
 import app.opensky.core.TaskSessionState
 import app.opensky.core.TierSignals
@@ -919,9 +922,11 @@ class AgentOrchestrator(
                 speculativePreActionHint = null
 
                 val executedInStream = mutableListOf<ActionStep>()
-                val speculativeStarted = java.util.concurrent.atomic.AtomicBoolean(false)
-                var speculativeStep: ActionStep? = null
-                var speculativeResult: app.opensky.android.agent.StepExecResult? = null
+                val speculativeStepsExecuted = java.util.Collections.synchronizedList(mutableListOf<ActionStep>())
+                val speculativeResults = java.util.Collections.synchronizedList(mutableListOf<app.opensky.android.agent.StepExecResult>())
+                val speculativeAborted = java.util.concurrent.atomic.AtomicBoolean(false)
+                var lastSpeculativeStep: ActionStep? = null
+                val previewOffsetCounter = java.util.concurrent.atomic.AtomicInteger(0)
                 val planningEpoch = sessionState.steerEpoch
                 val vlmStartElapsedMs = android.os.SystemClock.elapsedRealtime()
                 val promptStartNs = System.nanoTime()
@@ -980,64 +985,117 @@ class AgentOrchestrator(
                                     }
                                 },
                                 onStepPreview = { previewStep ->
-                                    if (sessionGuard.isActive(token) &&
+                                    val offset = previewOffsetCounter.getAndIncrement()
+                                    if (!speculativeAborted.get() &&
+                                        offset < PipelineEligibilityGate.MAX_SPECULATIVE_CHAIN_STEPS &&
+                                        sessionGuard.isActive(token) &&
                                         sessionState.isEpochCurrent(planningEpoch) &&
-                                        sessionState.pendingBargeInHint == null
+                                        sessionState.pendingBargeInHint == null &&
+                                        activeZoomForTurn == null &&
+                                        humanPriorityArbiter.state == ArbiterState.AGENT_ACTIVE
                                     ) {
-                                        // Skydive-style SSE Step-0 Speculative Early-Dispatch (works on Qwen/DeepSeek/OpenAI & Gemini SSE!)
-                                        val canSpeculate = activeZoomForTurn == null &&
-                                            sessionState.isEpochCurrent(planningEpoch) &&
-                                            sessionState.pendingBargeInHint == null &&
-                                            humanPriorityArbiter.state == ArbiterState.AGENT_ACTIVE &&
-                                            pipeline.canPipelineDuringStream(previewStep, obs.controls, 0) &&
-                                            speculativeStarted.compareAndSet(false, true)
-                                        if (canSpeculate) {
-                                            val preCheck = StaleFrameGuard.check(
-                                                plannedPkg = obs.packageName,
-                                                plannedUiFp = obs.uiFingerprint,
-                                                livePkg = svc.currentPackageName(),
-                                                liveUiFp = svc.fastUiFingerprint(),
-                                                steps = listOf(previewStep),
-                                                isBlockingSystemDialog = svc.hasBlockingAppLaunchConfirmDialog()
+                                        val targetLabel = previewStep.number?.let { num -> obs.controls.getOrNull(num - 1)?.name } ?: previewStep.text
+                                        val risk = RiskClassifier.assess(previewStep, targetLabel, prefs.approvalMode)
+                                        val isTargetVerified = when (previewStep.action) {
+                                            MobileAction.OPEN_APP -> !previewStep.text.isNullOrBlank()
+                                            else -> previewStep.number?.let { it in 1..obs.controls.size } ?: (previewStep.x != null && previewStep.y != null)
+                                        }
+                                        val livePkg = svc.currentPackageName()
+                                        val liveFp = if (offset == 0) svc.fastUiFingerprint() else 0L
+                                        val preCheck = StaleFrameGuard.check(
+                                            plannedPkg = obs.packageName,
+                                            plannedUiFp = if (offset == 0) obs.uiFingerprint else 0L,
+                                            livePkg = livePkg,
+                                            liveUiFp = liveFp,
+                                            steps = listOf(previewStep),
+                                            isBlockingSystemDialog = svc.hasBlockingAppLaunchConfirmDialog()
+                                        )
+                                        val packageChanged = preCheck.status == StaleFrameStatus.STALE_PACKAGE_CHANGED
+                                        val staleFrameDetected = preCheck.isStale
+                                        val previousStepForGate = lastSpeculativeStep
+                                        val canSpeculate = !risk.requiresApproval &&
+                                            PipelineEligibilityGate.canSpeculativelyExecuteSequenceStep(
+                                                stepIndex = offset,
+                                                step = previewStep,
+                                                previousStep = previousStepForGate,
+                                                isTargetVerified = isTargetVerified,
+                                                packageChanged = packageChanged,
+                                                staleFrameDetected = staleFrameDetected
                                             )
-                                            if (!preCheck.isStale &&
-                                                sessionState.isEpochCurrent(planningEpoch) &&
-                                                sessionState.pendingBargeInHint == null
-                                            ) {
-                                                callbacks.updateStatus(
-                                                    StepDescriber.describe(previewStep).ifBlank { "执行第 ${turn} 步" },
-                                                    isWorking = true
-                                                )
-                                                speculativeStep = previewStep
-                                                actionJournal.record(
-                                                    epoch = planningEpoch,
-                                                    actionName = previewStep.action.name,
-                                                    target = previewStep.text.orEmpty().ifBlank { previewStep.reason.orEmpty() }
-                                                )
-                                                speculativeJob = async specAsync@{
-                                                    if (!sessionState.isEpochCurrent(planningEpoch) ||
-                                                        sessionState.pendingBargeInHint != null
-                                                    ) {
+                                        if (canSpeculate &&
+                                            sessionState.isEpochCurrent(planningEpoch) &&
+                                            sessionState.pendingBargeInHint == null
+                                        ) {
+                                            callbacks.updateStatus(
+                                                StepDescriber.describe(previewStep).ifBlank { "执行第 ${turn} 步" },
+                                                isWorking = true
+                                            )
+                                            lastSpeculativeStep = previewStep
+                                            actionJournal.record(
+                                                epoch = planningEpoch,
+                                                actionName = previewStep.action.name,
+                                                target = previewStep.text.orEmpty().ifBlank { previewStep.reason.orEmpty() }
+                                            )
+                                            val priorJob = speculativeJob
+                                            speculativeJob = async specAsync@{
+                                                val prevRes = priorJob?.await()
+                                                if (prevRes != null && (!prevRes.ok || prevRes.abortedByUser || prevRes.yieldedToHuman || prevRes.stalled)) {
+                                                    speculativeAborted.set(true)
+                                                    return@specAsync prevRes
+                                                }
+                                                if (speculativeAborted.get() ||
+                                                    !sessionState.isEpochCurrent(planningEpoch) ||
+                                                    sessionState.pendingBargeInHint != null
+                                                ) {
+                                                    speculativeAborted.set(true)
+                                                    return@specAsync app.opensky.android.agent.StepExecResult(
+                                                        ok = false,
+                                                        summary = "已跳过过期预执行步骤（用户已插话转向或前序步骤已中止）",
+                                                        abortedByUser = true
+                                                    )
+                                                }
+                                                if (offset > 0) {
+                                                    val postPrevPkg = svc.currentPackageName()
+                                                    val chainPkgCheck = StaleFrameGuard.check(
+                                                        plannedPkg = obs.packageName,
+                                                        plannedUiFp = 0L,
+                                                        livePkg = postPrevPkg,
+                                                        liveUiFp = 0L,
+                                                        steps = listOf(previewStep),
+                                                        isBlockingSystemDialog = svc.hasBlockingAppLaunchConfirmDialog()
+                                                    )
+                                                    if (chainPkgCheck.status == StaleFrameStatus.STALE_PACKAGE_CHANGED) {
+                                                        speculativeAborted.set(true)
                                                         return@specAsync app.opensky.android.agent.StepExecResult(
                                                             ok = false,
-                                                            summary = "已跳过过期预执行步骤（用户已插话转向）",
-                                                            abortedByUser = true
+                                                            summary = "预执行链中止：前序动作触发应用切换 ($postPrevPkg)"
                                                         )
                                                     }
-                                                    pipeline.executeStep(
-                                                        step = previewStep,
-                                                        svc = svc,
-                                                        controls = obs.controls,
-                                                        sessionState = sessionState,
-                                                        isLastInBatch = false,
-                                                        isEpochValid = {
-                                                            sessionState.isEpochCurrent(planningEpoch) &&
-                                                                sessionState.pendingBargeInHint == null
-                                                        }
-                                                    )
-                                                }.also { activeSpeculativeJob = it }
-                                            }
+                                                }
+                                                // Reuse obs.controls directly between chained same-screen steps (no redundant A11y re-scan)
+                                                val res = pipeline.executeStep(
+                                                    step = previewStep,
+                                                    svc = svc,
+                                                    controls = obs.controls,
+                                                    sessionState = sessionState,
+                                                    isLastInBatch = false,
+                                                    isEpochValid = {
+                                                        sessionState.isEpochCurrent(planningEpoch) &&
+                                                            sessionState.pendingBargeInHint == null
+                                                    }
+                                                )
+                                                speculativeStepsExecuted.add(previewStep)
+                                                speculativeResults.add(res)
+                                                if (!res.ok || res.abortedByUser || res.yieldedToHuman || res.stalled) {
+                                                    speculativeAborted.set(true)
+                                                }
+                                                res
+                                            }.also { activeSpeculativeJob = it }
+                                        } else {
+                                            speculativeAborted.set(true)
                                         }
+                                    } else {
+                                        speculativeAborted.set(true)
                                     }
                                 }
                             )
@@ -1045,7 +1103,7 @@ class AgentOrchestrator(
                         activePlanJob = planDeferred
                         try {
                             val resultPlan = planDeferred.await()
-                            speculativeResult = speculativeJob?.await()
+                            speculativeJob?.await()
                             resultPlan
                         } finally {
                             activePlanJob = null
@@ -1290,31 +1348,49 @@ class AgentOrchestrator(
                     break
                 }
 
-                // Verify whether speculative Step-0 matches the finalized Step-0 BEFORE bypassing StaleFrameGuard
-                val firstFinalStep = plan.steps.firstOrNull()?.let { raw0 ->
-                    if (activeZoomForTurn != null) ZoomMapper.mapStepToFullScreen(raw0, activeZoomForTurn) else raw0
+                // Verify whether speculative prefix steps match the finalized plan prefix BEFORE bypassing StaleFrameGuard
+                val executedSpecCount = speculativeResults.size.coerceAtMost(speculativeStepsExecuted.size)
+                val matchedPrefixCount = run {
+                    var matched = 0
+                    while (matched < executedSpecCount && matched < plan.steps.size) {
+                        val spec = speculativeStepsExecuted[matched]
+                        val finalStep = plan.steps[matched].let { raw ->
+                            if (activeZoomForTurn != null) ZoomMapper.mapStepToFullScreen(raw, activeZoomForTurn) else raw
+                        }
+                        val isEq = spec.action == finalStep.action &&
+                            spec.number == finalStep.number &&
+                            spec.text == finalStep.text &&
+                            spec.x == finalStep.x &&
+                            spec.y == finalStep.y
+                        if (!isEq) break
+                        matched++
+                    }
+                    matched
                 }
-                val specMatchesFinalStep0 = speculativeResult != null && speculativeStep != null && firstFinalStep != null &&
-                    speculativeStep!!.action == firstFinalStep.action &&
-                    speculativeStep!!.number == firstFinalStep.number &&
-                    speculativeStep!!.text == firstFinalStep.text &&
-                    speculativeStep!!.x == firstFinalStep.x &&
-                    speculativeStep!!.y == firstFinalStep.y
-                if (speculativeResult != null && !specMatchesFinalStep0 && internalRetries < maxInternalRetries) {
+                val specMatchesFinalStep0 = matchedPrefixCount > 0
+                if (executedSpecCount > 0 && !specMatchesFinalStep0 && internalRetries < maxInternalRetries) {
                     app.opensky.android.agent.TaskTraceRecorder.recordAnomaly(
                         app.opensky.android.agent.TraceAnomalyKind.SPECULATIVE_MISMATCH,
-                        "spec=${speculativeStep?.action} vs final=${firstFinalStep?.action}",
+                        "spec=${speculativeStepsExecuted.firstOrNull()?.action} vs final=${plan.steps.firstOrNull()?.action}",
                         severity = "WARNING",
                         turnOverride = turn
                     )
-                    speculativeResult = null
-                    speculativeStep = null
+                    speculativeStepsExecuted.clear()
+                    speculativeResults.clear()
                     internalRetries++
                     stepHistory.add("[预执行偏差] 流式首步与最终规划不一致，重新观察当前屏幕")
                     continue
                 }
+                if (executedSpecCount > 0 && matchedPrefixCount < executedSpecCount) {
+                    app.opensky.android.agent.TaskTraceRecorder.recordAnomaly(
+                        app.opensky.android.agent.TraceAnomalyKind.SPECULATIVE_MISMATCH,
+                        "prefix_matched=$matchedPrefixCount/$executedSpecCount",
+                        severity = "WARNING",
+                        turnOverride = turn
+                    )
+                }
 
-                // Zero-token StaleFrameGuard check before running UI-dependent clicks/taps (skip ONLY if matching Step-0 already ran speculatively)
+                // Zero-token StaleFrameGuard check before running UI-dependent clicks/taps (skip ONLY if matching prefix already ran speculatively)
                 val staleVerdict = if (specMatchesFinalStep0) {
                     app.opensky.core.StaleFrameVerdict(app.opensky.core.StaleFrameStatus.FRESH)
                 } else {
@@ -1428,8 +1504,9 @@ class AgentOrchestrator(
                     var effectiveStep = step
 
                     // Mid-batch safety guard: abort stale tail coordinates if an earlier step mutated screen/app
+                    // Skip for steps already executed as part of the verified speculative prefix.
                     val prevStep = lastBatchStep
-                    if (stepIdx > 0 && prevStep != null) {
+                    if (stepIdx >= matchedPrefixCount && stepIdx > 0 && prevStep != null) {
                         val livePkg = svc.currentPackageName()
                         val liveFp = svc.fastUiFingerprint()
                         val midVerdict = StaleFrameGuard.checkMidBatch(
@@ -1638,15 +1715,9 @@ class AgentOrchestrator(
                     val stepLabel = cleanStep.ifBlank { "执行第 ${turn} 步" }
                     callbacks.updateStatus(stepLabel, isWorking = true)
                     callbacks.onStepProgress(turn, maxTurns, stepLabel, tier)
-                    val specMatch = stepIdx == 0 && speculativeResult != null && speculativeStep != null &&
-                        speculativeStep!!.action == effectiveStep.action &&
-                        speculativeStep!!.number == effectiveStep.number &&
-                        speculativeStep!!.text == effectiveStep.text &&
-                        speculativeStep!!.x == effectiveStep.x &&
-                        speculativeStep!!.y == effectiveStep.y
+                    val specMatch = stepIdx < matchedPrefixCount
                     val res = if (specMatch) {
-                        val sr = speculativeResult!!
-                        speculativeResult = null
+                        val sr = speculativeResults[stepIdx]
                         if (isLastInBatch && sr.ok && sr.afterControls == null) {
                             pipeline.finalizeSpeculativeLastStep(effectiveStep, svc, sessionState, sr)
                         } else {

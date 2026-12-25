@@ -83,6 +83,22 @@ class StepExecutionPipeline(
         return PipelineEligibilityGate.canSpeculativelyExecute(executedCount, step, verified)
     }
 
+    fun canContinueSpeculativeChain(
+        stepIndex: Int,
+        step: ActionStep,
+        previousStep: ActionStep?,
+        isTargetVerified: Boolean,
+        packageChanged: Boolean,
+        staleFrameDetected: Boolean
+    ): Boolean = PipelineEligibilityGate.canSpeculativelyExecuteSequenceStep(
+        stepIndex = stepIndex,
+        step = step,
+        previousStep = previousStep,
+        isTargetVerified = isTargetVerified,
+        packageChanged = packageChanged,
+        staleFrameDetected = staleFrameDetected
+    )
+
     /**
      * Finalizes a speculatively executed Step-0 when the full plan turns out to be single-step
      * (`isLastInBatch == true`), populating `lastSettled*` cache so the next turn avoids stale

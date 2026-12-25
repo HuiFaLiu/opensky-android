@@ -2,6 +2,7 @@ package app.opensky.android
 
 import android.util.Base64
 import app.opensky.core.ActionStep
+import app.opensky.core.CompactActionDsl
 import app.opensky.core.ControlNormalizer
 import app.opensky.core.ConversationTurn
 import app.opensky.core.MobileAction
@@ -9,6 +10,7 @@ import app.opensky.core.NormalizedControl
 import app.opensky.core.PerceptionProfile
 import app.opensky.core.PerceptionTier
 import app.opensky.core.PiiScrubber
+import app.opensky.core.StreamingDslParser
 import app.opensky.core.SystemPromptComposer
 import app.opensky.android.net.AdaptiveHttpTransport
 import app.opensky.android.net.ProviderCacheAdapter
@@ -1119,8 +1121,14 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 steps.addAll(parseStepsFromArgs(args))
             }
         }
-        if (!hadTruncatedToolJson && steps.isEmpty() && (content.contains("\"steps\"") || content.contains("\"action\""))) {
-            steps.addAll(extractStepsFromTextFallback(content))
+        if (!hadTruncatedToolJson && steps.isEmpty() && content.isNotEmpty()) {
+            steps.addAll(parseActionsWithDslFallback(content) { raw ->
+                if (raw.contains("\"steps\"") || raw.contains("\"action\"")) {
+                    extractStepsFromTextFallback(raw)
+                } else {
+                    emptyList()
+                }
+            })
         }
         val finalSteps = if (hadTruncatedToolJson) emptyList() else steps
         val usageObj = root.optJSONObject("usage")
@@ -1210,6 +1218,9 @@ class VisionAiClient(private val prefs: PrefsStore) {
         private val slotToId = linkedMapOf<Int, String>()
         private var nextToolSlot = 0
         private val stepExtractors = linkedMapOf<Int, app.opensky.core.StreamingStepExtractor>()
+        private val dslParser = StreamingDslParser()
+        private var dslModeChecked = false
+        private var dslModeActive = false
         private var finishedByLength = false
         private var sawTerminalSignal = false
         private var sawDoneMarker = false
@@ -1326,6 +1337,31 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 if (c.isNotEmpty() && c != "null") {
                     textBuf.append(c)
                     onStreamText?.invoke(textBuf.toString())
+                    if (onStepPreview != null && toolArgBuffers.isEmpty()) {
+                        if (!dslModeChecked) {
+                            val trimmed = textBuf.toString().trimStart()
+                            if (trimmed.length >= 2) {
+                                dslModeChecked = true
+                                dslModeActive = !trimmed.startsWith("{") && !trimmed.startsWith("[") &&
+                                    CompactActionDsl.isLikelyDsl(trimmed)
+                                if (dslModeActive) {
+                                    for (step in dslParser.feedDelta(textBuf.toString())) {
+                                        streamGuard.onChunk(previewOffset++, step, attemptId)
+                                    }
+                                    if (dslParser.malformed) {
+                                        dslModeActive = false
+                                    }
+                                }
+                            }
+                        } else if (dslModeActive && !dslParser.malformed) {
+                            for (step in dslParser.feedDelta(c)) {
+                                streamGuard.onChunk(previewOffset++, step, attemptId)
+                            }
+                            if (dslParser.malformed) {
+                                dslModeActive = false
+                            }
+                        }
+                    }
                 }
                 val tcs = delta.optJSONArray("tool_calls")
                 if (tcs != null) {
@@ -1398,9 +1434,20 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     steps.addAll(parseStepsFromArgs(args))
                 }
             }
+            if (dslModeActive && !dslParser.malformed && !finishedByLength) {
+                for (step in dslParser.flush()) {
+                    streamGuard.onChunk(previewOffset++, step, attemptId)
+                }
+            }
             val content = textBuf.toString().trim()
-            if (!finishedByLength && !jsonParseFailed && steps.isEmpty() && (content.contains("\"steps\"") || content.contains("\"action\""))) {
-                steps.addAll(extractStepsFromTextFallback(content))
+            if (!finishedByLength && !jsonParseFailed && steps.isEmpty() && content.isNotEmpty()) {
+                steps.addAll(parseActionsWithDslFallback(content) { raw ->
+                    if (raw.contains("\"steps\"") || raw.contains("\"action\"")) {
+                        extractStepsFromTextFallback(raw)
+                    } else {
+                        emptyList()
+                    }
+                })
             }
             // Only flag truncation if finish_reason==length, tool JSON failed to parse, OR stream ended without terminal signal AND yielded zero valid steps
             val hadTruncatedToolJson = finishedByLength ||
@@ -1420,6 +1467,20 @@ class VisionAiClient(private val prefs: PrefsStore) {
 
     companion object {
         internal const val SSE_POST_FINISH_DRAIN_MS = 60L
+
+        internal fun parseActionsWithDslFallback(
+            rawContent: String,
+            jsonFallback: (String) -> List<ActionStep>
+        ): List<ActionStep> {
+            val trimmed = rawContent.trim()
+            if (CompactActionDsl.isLikelyDsl(trimmed)) {
+                val dslSteps = CompactActionDsl.parseLine(trimmed)
+                if (!dslSteps.isNullOrEmpty()) {
+                    return dslSteps
+                }
+            }
+            return jsonFallback(rawContent)
+        }
 
         internal fun isMobileActionToolName(rawName: String): Boolean {
             val norm = rawName.trim().lowercase()

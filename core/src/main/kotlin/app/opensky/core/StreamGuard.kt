@@ -93,6 +93,8 @@ class StreamGuard(
  * while the VLM finishes streaming subsequent steps.
  */
 object PipelineEligibilityGate {
+    const val MAX_SPECULATIVE_CHAIN_STEPS = 3
+
     fun canSpeculativelyExecute(
         stepIndex: Int,
         step: ActionStep,
@@ -108,6 +110,43 @@ object PipelineEligibilityGate {
             MobileAction.SCROLL -> true
             MobileAction.PINCH -> true
             MobileAction.TYPE -> step.submit == false && !step.text.isNullOrBlank()
+            else -> false
+        }
+    }
+
+    /**
+     * v6.4.0 multi-step same-screen speculative safety gate.
+     * Allows deterministic, reversible continuations up to [MAX_SPECULATIVE_CHAIN_STEPS] steps
+     * when package and frame stability hold.
+     */
+    fun canSpeculativelyExecuteSequenceStep(
+        stepIndex: Int,
+        step: ActionStep,
+        previousStep: ActionStep?,
+        isTargetVerified: Boolean,
+        packageChanged: Boolean = false,
+        staleFrameDetected: Boolean = false
+    ): Boolean {
+        if (stepIndex < 0 || stepIndex >= MAX_SPECULATIVE_CHAIN_STEPS) return false
+        if (step.effect != RiskEffect.NONE) return false
+        if (packageChanged || staleFrameDetected) return false
+        if (stepIndex == 0) {
+            return canSpeculativelyExecute(0, step, isTargetVerified)
+        }
+        val prev = previousStep ?: return false
+        if (prev.effect != RiskEffect.NONE) return false
+        when (prev.action) {
+            MobileAction.OPEN_APP,
+            MobileAction.DONE,
+            MobileAction.ASK_USER,
+            MobileAction.SYSTEM_ACTION,
+            MobileAction.WAIT -> return false
+            else -> Unit
+        }
+        return when (step.action) {
+            MobileAction.TYPE -> step.submit == false && !step.text.isNullOrBlank()
+            MobileAction.CLICK_CONTROL -> !step.text.isNullOrBlank()
+            MobileAction.SWIPE, MobileAction.SCROLL -> true
             else -> false
         }
     }
