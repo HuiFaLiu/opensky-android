@@ -258,7 +258,13 @@ object ActionValidator {
     }
 
     fun shouldSkipRedundantWait(prevAction: MobileAction?, step: ActionStep): Boolean =
-        step.action == MobileAction.WAIT && prevAction in setOf(MobileAction.SWIPE, MobileAction.SCROLL)
+        step.action == MobileAction.WAIT && prevAction in setOf(
+            MobileAction.SWIPE,
+            MobileAction.SCROLL,
+            MobileAction.CLICK_NUMBER,
+            MobileAction.CLICK_CONTROL,
+            MobileAction.SYSTEM_ACTION
+        )
 }
 
 /**

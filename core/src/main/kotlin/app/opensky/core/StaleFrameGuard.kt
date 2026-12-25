@@ -92,8 +92,12 @@ object StaleFrameGuard {
                 reason = "STALE_FRAME: Foreground app switched from $plannedPkg to $livePkg during model thinking. Aborted stale click; re-observe the current screen."
             )
         }
+        // PINCH is a coordinate-based multi-touch canvas gesture (e.g. map zoom) and should not abort
+        // on minor live A11y fingerprint mutations as long as the foreground package did not change.
         val needsPixelStableUi = steps.any {
-            it.action in UI_DEPENDENT_ACTIONS && it.action != MobileAction.TYPE
+            it.action in UI_DEPENDENT_ACTIONS &&
+                it.action != MobileAction.TYPE &&
+                it.action != MobileAction.PINCH
         }
         if (needsPixelStableUi && plannedUiFp != 0L && liveUiFp != 0L && plannedUiFp != liveUiFp) {
             return StaleFrameVerdict(
@@ -149,12 +153,12 @@ object StaleFrameGuard {
             MobileAction.SWIPE,
             MobileAction.OPEN_APP
         )
+        // PINCH is a coordinate-based canvas gesture and remains immune to STALE_UI_MUTATED on the same package.
         val nextNeedsStableCoords = nextStep.action in setOf(
             MobileAction.TAP,
             MobileAction.LONG_PRESS,
             MobileAction.CLICK_NUMBER,
-            MobileAction.CLICK_CONTROL,
-            MobileAction.PINCH
+            MobileAction.CLICK_CONTROL
         )
         if (prevMutatedScreen && nextNeedsStableCoords && prevUiFp != 0L && liveUiFp != 0L && prevUiFp != liveUiFp) {
             return StaleFrameVerdict(

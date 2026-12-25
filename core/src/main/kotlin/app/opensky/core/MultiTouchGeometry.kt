@@ -15,6 +15,14 @@ object MultiTouchGeometry {
     private const val COS_45 = 0.70710677f
     private const val EDGE_PAD_PX = 16f
 
+    // Fast, crisp multi-touch gesture within Android ScaleGestureDetector's reliable 240-340ms window
+    const val DEFAULT_PINCH_DURATION_MS: Long = 280L
+    const val MIN_PINCH_DURATION_MS: Long = 200L
+    const val MAX_PINCH_DURATION_MS: Long = 500L
+
+    fun clampPinchDurationMs(requestedMs: Long): Long =
+        requestedMs.coerceIn(MIN_PINCH_DURATION_MS, MAX_PINCH_DURATION_MS)
+
     fun computePinch(
         cxNorm: Int,
         cyNorm: Int,

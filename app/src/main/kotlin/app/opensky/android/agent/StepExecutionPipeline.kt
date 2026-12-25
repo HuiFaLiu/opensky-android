@@ -46,9 +46,11 @@ class StepExecutionPipeline(
     private var lastScreenshotAtMs: Long = 0L
 
     companion object {
-        internal const val MIN_WAIT_MS = 200L
-        internal const val MAX_WAIT_MS = 650L
-        internal const val DEFAULT_WAIT_MS = 350L
+        internal const val MIN_WAIT_MS = 150L
+        internal const val MAX_WAIT_MS = 500L
+        internal const val DEFAULT_WAIT_MS = 280L
+        internal const val PINCH_SETTLE_MAX_WAIT_MS = 240L
+        internal const val BACK_SETTLE_MAX_WAIT_MS = 220L
 
         internal fun clampWaitDurationMs(durationMs: Int?): Long =
             (durationMs?.toLong() ?: DEFAULT_WAIT_MS).coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)
@@ -85,8 +87,8 @@ class StepExecutionPipeline(
         priorResult: StepExecResult
     ): StepExecResult {
         if (!priorResult.ok || priorResult.afterControls != null) return priorResult
-        val quietMs = if (step.action == MobileAction.TYPE) 90L else 130L
-        svc.waitForUiQuiet(quietMs = quietMs, maxWaitMs = 400L)
+        val quietMs = if (step.action == MobileAction.TYPE) 70L else 90L
+        svc.waitForUiQuiet(quietMs = quietMs, maxWaitMs = 260L)
         val afterPkg = svc.currentPackageName()
         val afterFp = svc.fastUiFingerprint()
         val afterControls = svc.captureControls(maxNodesOverride = 120)
@@ -271,8 +273,8 @@ class StepExecutionPipeline(
                 // Guarantee minimum inter-tap cadence on dense keypads (e.g. Xiaomi Calculator) so synthetic taps never coalesce/drop
                 delay(130L)
             } else if (settle.maxSettleMs > 0L) {
-                val tightenedQuietMs = ((settle.noChangeTimeoutMs * 3L) / 4L).coerceIn(80L, 190L)
-                val tightenedMaxWaitMs = ((settle.maxSettleMs * 3L) / 4L).coerceAtLeast(350L)
+                val tightenedQuietMs = ((settle.noChangeTimeoutMs * 3L) / 4L).coerceIn(60L, 140L)
+                val tightenedMaxWaitMs = ((settle.maxSettleMs * 3L) / 4L).coerceIn(220L, 260L)
                 svc.waitForUiQuiet(
                     quietMs = tightenedQuietMs,
                     maxWaitMs = tightenedMaxWaitMs
@@ -417,7 +419,8 @@ class StepExecutionPipeline(
                 else -> 1.8f
             }
             val pinchLabel = if (scale >= 1.0f) "双指放大" else "双指缩小"
-            svc.waitForUiQuiet(quietMs = 120L, maxWaitMs = 450L)
+            delay(160L)
+            svc.waitForUiQuiet(quietMs = 70L, maxWaitMs = PINCH_SETTLE_MAX_WAIT_MS)
             val afterPkg = svc.currentPackageName()
             if (afterPkg.isNotBlank() && afterPkg != svc.packageName) {
                 arbiter.updateObservationContext(pkg = afterPkg)
@@ -462,6 +465,10 @@ class StepExecutionPipeline(
             return StepExecResult(true, summary, afterControls = afterControls)
         }
 
+        if (step.action == MobileAction.SYSTEM_ACTION && isLastInBatch) {
+            delay(90L)
+            svc.waitForUiQuiet(quietMs = 60L, maxWaitMs = BACK_SETTLE_MAX_WAIT_MS)
+        }
         if (step.action == MobileAction.TYPE && isLastInBatch && settle.maxSettleMs > 0L) {
             val tightenedQuietMs = ((settle.noChangeTimeoutMs * 3L) / 4L).coerceIn(80L, 190L)
             val tightenedMaxWaitMs = ((settle.maxSettleMs * 3L) / 4L).coerceAtLeast(280L)

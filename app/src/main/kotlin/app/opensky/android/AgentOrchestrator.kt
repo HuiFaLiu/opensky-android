@@ -920,7 +920,7 @@ class AgentOrchestrator(
                                 userGoal = currentGoal,
                                 controls = obs.controls,
                                 screenshotBase64 = obs.screenshotBase64,
-                                stepHistory = stepHistory,
+                                stepHistory = compactHistoryForPrompt(stepHistory),
                                 // Strictly append-only task prefix (never fall back to shifting sliding-window memory)
                                 conversationHistory = sessionState.prefixCache.toConversationTurns(),
                                 turnIndex = turn,
@@ -1971,6 +1971,19 @@ class AgentOrchestrator(
     }
 
     companion object {
+        /**
+         * Compacts step history for VLM prompts so late turns do not inflate input tokens
+         * with redundant early execution entries already summarized in TaskMemory.
+         */
+        internal fun compactHistoryForPrompt(
+            history: List<String>,
+            maxRecent: Int = 10
+        ): List<String> {
+            if (history.size <= maxRecent) return history
+            return listOf("[已省略更早的 ${history.size - maxRecent} 步执行记录，详见任务记忆]") +
+                history.takeLast(maxRecent)
+        }
+
         /**
          * Builds a user-facing takeover prompt when ActionGuard detects prolonged UI
          * stagnation and auto-escalates to human assistance.

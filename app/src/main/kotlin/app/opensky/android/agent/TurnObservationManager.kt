@@ -70,6 +70,37 @@ class TurnObservationManager(
         internal const val BLANK_TRANSITIONAL_JPEG_BYTES = 14_336
         internal const val LOW_CONTROL_FORCE_SCREENSHOT_THRESHOLD = 6
 
+        // v5.7.0 tightened UI settle windows (cut per-turn observation overhead ~50%)
+        internal const val OBSERVE_QUIET_MS = 110L
+        internal const val OBSERVE_MAX_WAIT_MS = 450L
+        internal const val RETRY_CAPTURE_QUIET_MS = 80L
+        internal const val RETRY_CAPTURE_MAX_WAIT_MS = 260L
+        internal const val BLANK_RETRY_QUIET_MS = 130L
+        internal const val BLANK_RETRY_MAX_WAIT_MS = 420L
+
+        // v5.7.0 FAST-mode image size budget (keep DETAILED crisp for dense UI)
+        internal const val FAST_JPEG_QUALITY = 55
+        internal const val FAST_MAX_EDGE_PX = 720
+        internal const val FAST_MAX_EDGE_NO_SOM_PX = 640
+        internal const val DETAILED_JPEG_QUALITY = 74
+        internal const val DETAILED_MAX_EDGE_PX = 880
+        internal const val DETAILED_MAX_EDGE_NO_SOM_PX = 760
+
+        internal fun tuneProfileForCapture(profile: PerceptionProfile): PerceptionProfile =
+            when (profile.tier) {
+                PerceptionTier.FAST -> profile.copy(
+                    maxEdgePx = FAST_MAX_EDGE_PX,
+                    maxEdgeNoSomPx = FAST_MAX_EDGE_NO_SOM_PX,
+                    jpegQuality = FAST_JPEG_QUALITY
+                )
+                PerceptionTier.DETAILED -> profile.copy(
+                    maxEdgePx = DETAILED_MAX_EDGE_PX,
+                    maxEdgeNoSomPx = DETAILED_MAX_EDGE_NO_SOM_PX,
+                    jpegQuality = DETAILED_JPEG_QUALITY
+                )
+                PerceptionTier.RECOVERY -> profile
+            }
+
         /**
          * Visual grounding gate: never skip screenshot capture (`img=NONE`) on step failure,
          * DETAILED/RECOVERY tiers, sparse trees (controls <= 6), visual media apps, or IME states.
@@ -166,10 +197,11 @@ class TurnObservationManager(
         if (svc.privacyDenylistPackages.contains(pkg)) return
         val fp = svc.fastUiFingerprint()
         if (pkg.isBlank() || fp == 0L) return
+        val effectiveProfile = tuneProfileForCapture(profile)
         val shot = svc.takeScreenJpeg(
             somControls = emptyList(),
             cropRegion = null,
-            profile = profile,
+            profile = effectiveProfile,
             allowDisplayFallback = false
         ) ?: return
         if (!arbiter.isScreenshotAllowed || !arbiter.isEpochCurrent(epoch)) return
@@ -184,7 +216,7 @@ class TurnObservationManager(
                 width = shot.width,
                 height = shot.height,
                 isLikelySecureBlack = shot.isLikelySecureBlack,
-                maxEdgePx = profile.maxEdgeNoSomPx,
+                maxEdgePx = effectiveProfile.maxEdgeNoSomPx,
                 capturedAtMs = System.currentTimeMillis(),
                 somControlCount = 0
             ),
@@ -205,11 +237,13 @@ class TurnObservationManager(
         goalHint: String = "",
         isStepFailed: Boolean = false
     ): TurnObservation {
-        val profile = when (tier) {
-            PerceptionTier.FAST -> PerceptionProfile.FAST
-            PerceptionTier.DETAILED -> PerceptionProfile.DETAILED
-            PerceptionTier.RECOVERY -> PerceptionProfile.RECOVERY
-        }
+        val profile = tuneProfileForCapture(
+            when (tier) {
+                PerceptionTier.FAST -> PerceptionProfile.FAST
+                PerceptionTier.DETAILED -> PerceptionProfile.DETAILED
+                PerceptionTier.RECOVERY -> PerceptionProfile.RECOVERY
+            }
+        )
         val arbiter = svc.humanPriorityArbiter
 
         // 1. Skip redundant quiet wait if post-action settle just completed on the same UI state
@@ -221,7 +255,7 @@ class TurnObservationManager(
             svc.currentPackageName() == lastSettledPkg &&
             svc.fastUiFingerprint() == lastSettledFp
         if (!recentlySettled) {
-            svc.waitForUiQuiet(quietMs = 220L, maxWaitMs = 950L)
+            svc.waitForUiQuiet(quietMs = OBSERVE_QUIET_MS, maxWaitMs = OBSERVE_MAX_WAIT_MS)
         }
 
         // 2. Check HumanPriorityArbiter screenshot hard lock BEFORE touching screen
@@ -408,7 +442,7 @@ class TurnObservationManager(
                 )
             }
             if (shot == null && arbiter.isScreenshotAllowed && mustCaptureFresh) {
-                svc.waitForUiQuiet(quietMs = 150L, maxWaitMs = 450L)
+                svc.waitForUiQuiet(quietMs = RETRY_CAPTURE_QUIET_MS, maxWaitMs = RETRY_CAPTURE_MAX_WAIT_MS)
                 shot = callbacks.withOverlayHiddenForCapture {
                     svc.takeScreenJpeg(
                         somControls = somList,
@@ -443,7 +477,7 @@ class TurnObservationManager(
                     hasZoomRegion = zoomRegion != null
                 )
             ) {
-                svc.waitForUiQuiet(quietMs = 260L, maxWaitMs = 800L)
+                svc.waitForUiQuiet(quietMs = BLANK_RETRY_QUIET_MS, maxWaitMs = BLANK_RETRY_MAX_WAIT_MS)
                 val retryRaw = svc.captureControls(maxNodesOverride = profile.rawMaxNodes)
                 val retryControls = ControlNormalizer.selectNumbered(
                     controls = retryRaw,

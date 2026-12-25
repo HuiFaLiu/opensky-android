@@ -1121,13 +1121,13 @@ class OpenskyAccessibilityService : AccessibilityService() {
         cxNorm: Int = 500,
         cyNorm: Int = 500,
         scale: Float = 1.8f,
-        durationMs: Long = 380L
+        durationMs: Long = app.opensky.core.MultiTouchGeometry.DEFAULT_PINCH_DURATION_MS
     ): Boolean {
         if (GestureDescription.getMaxStrokeCount() < 2) return false
         val (sw, sh) = screenSize()
         val pair = app.opensky.core.MultiTouchGeometry.computePinch(cxNorm, cyNorm, scale, sw, sh)
             ?: return false
-        val clampedDur = durationMs.coerceIn(180L, 1_200L)
+        val clampedDur = app.opensky.core.MultiTouchGeometry.clampPinchDurationMs(durationMs)
         val p1 = Path().apply {
             moveTo(pair.f1StartX, pair.f1StartY)
             lineTo(pair.f1EndX, pair.f1EndY)
