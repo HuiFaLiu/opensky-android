@@ -44,7 +44,12 @@ data class AiPlanResult(
     val note: String = "",
     val planStatus: String = "",
     val truncatedToolJson: Boolean = false,
-    val tokenUsage: app.opensky.core.ProviderTokenUsage? = null
+    val tokenUsage: app.opensky.core.ProviderTokenUsage? = null,
+    val ttftMs: Long = 0L,
+    val decodeMs: Long = 0L,
+    val cacheHitTokens: Int = 0,
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0
 )
 
 object ModelDialectAdapter {
@@ -696,6 +701,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
         if (key.isNotEmpty()) reqBuilder.header("Authorization", "Bearer $key")
 
         val t0 = System.currentTimeMillis()
+        val reqStartNs = System.nanoTime()
         val (call, resp) = executeCallWithTransientRetry(reqBuilder.build())
         resp.use { r ->
             if (!r.isSuccessful) {
@@ -744,8 +750,17 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     resp2.use { r2 ->
                         if (!r2.isSuccessful) error("AI HTTP ${r2.code}: ${r2.body?.string()?.take(240)}")
                         val ct2 = r2.header("Content-Type").orEmpty().lowercase()
-                        val res2 = if (!ct2.contains("text/event-stream")) parseOpenAiResponse(r2.body?.string().orEmpty())
-                        else readSseStreamCancellable(call2, r2, onStreamText, onStepPreview)
+                        val res2 = if (!ct2.contains("text/event-stream")) {
+                            val parsed2 = parseOpenAiResponse(r2.body?.string().orEmpty())
+                            val u2 = parsed2.tokenUsage
+                            parsed2.copy(
+                                ttftMs = ((System.nanoTime() - reqStartNs) / 1_000_000L).coerceAtLeast(0L),
+                                decodeMs = 0L,
+                                cacheHitTokens = u2?.cachedPromptTokens ?: 0,
+                                promptTokens = u2?.promptTokens ?: 0,
+                                completionTokens = u2?.completionTokens ?: 0
+                            )
+                        } else readSseStreamCancellable(call2, r2, onStreamText, onStepPreview, reqStartNs)
                         app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, res2.tokenUsage)
                         return res2
                     }
@@ -754,9 +769,17 @@ class VisionAiClient(private val prefs: PrefsStore) {
             }
             val ct = r.header("Content-Type").orEmpty().lowercase()
             val res = if (!ct.contains("text/event-stream")) {
-                parseOpenAiResponse(r.body?.string().orEmpty())
+                val parsed = parseOpenAiResponse(r.body?.string().orEmpty())
+                val u = parsed.tokenUsage
+                parsed.copy(
+                    ttftMs = ((System.nanoTime() - reqStartNs) / 1_000_000L).coerceAtLeast(0L),
+                    decodeMs = 0L,
+                    cacheHitTokens = u?.cachedPromptTokens ?: 0,
+                    promptTokens = u?.promptTokens ?: 0,
+                    completionTokens = u?.completionTokens ?: 0
+                )
             } else {
-                readSseStreamCancellable(call, r, onStreamText, onStepPreview)
+                readSseStreamCancellable(call, r, onStreamText, onStepPreview, reqStartNs)
             }
             app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, res.tokenUsage)
             return res
@@ -767,11 +790,13 @@ class VisionAiClient(private val prefs: PrefsStore) {
         call: Call,
         resp: Response,
         onStreamText: ((String) -> Unit)?,
-        onStepPreview: ((ActionStep) -> Unit)? = null
+        onStepPreview: ((ActionStep) -> Unit)? = null,
+        reqStartNs: Long = System.nanoTime()
     ): AiPlanResult {
         val bodyStream = resp.body?.byteStream() ?: error("Empty SSE stream")
         val reader = BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8))
         val assembler = SseStreamAssembler(onStreamText, onStepPreview)
+        var firstChunkNs = 0L
         val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
             if (cause != null) runCatching { call.cancel() }
         }
@@ -779,6 +804,9 @@ class VisionAiClient(private val prefs: PrefsStore) {
             var line: String?
             while (reader.readLine().also { line = it } != null) {
                 coroutineContext.ensureActive()
+                if (firstChunkNs == 0L && line!!.isNotBlank()) {
+                    firstChunkNs = System.nanoTime()
+                }
                 if (assembler.feedLine(line!!)) {
                     // Drain trailing DashScope/OpenAI usage chunk & [DONE] without relying on bodyStream.available()
                     // (which returns 0 for in-flight HTTP/2 / chunked frames). Bounded to 400ms total.
@@ -807,7 +835,19 @@ class VisionAiClient(private val prefs: PrefsStore) {
         } finally {
             cancelHandle?.dispose()
         }
-        return assembler.finish()
+        val rawResult = assembler.finish()
+        val doneNs = System.nanoTime()
+        val ttftMs = if (firstChunkNs > 0L) ((firstChunkNs - reqStartNs) / 1_000_000L).coerceAtLeast(0L)
+            else ((doneNs - reqStartNs) / 1_000_000L).coerceAtLeast(0L)
+        val decodeMs = if (firstChunkNs > 0L) ((doneNs - firstChunkNs) / 1_000_000L).coerceAtLeast(0L) else 0L
+        val usage = rawResult.tokenUsage
+        return rawResult.copy(
+            ttftMs = ttftMs,
+            decodeMs = decodeMs,
+            cacheHitTokens = usage?.cachedPromptTokens ?: 0,
+            promptTokens = usage?.promptTokens ?: 0,
+            completionTokens = usage?.completionTokens ?: 0
+        )
     }
 
     private suspend fun callGeminiNative(
@@ -885,6 +925,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
             .build()
 
         val t0 = System.currentTimeMillis()
+        val reqStartNs = System.nanoTime()
         val (call, rawResp) = executeCallWithTransientRetry(req)
         var cancelHandle: kotlinx.coroutines.DisposableHandle? = null
         try {
@@ -906,6 +947,7 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 var planStatusOut = ""
                 var truncated = false
                 var sawFinishReason = false
+                var firstChunkNs = 0L
                 val streamGuard = app.opensky.core.StreamGuard(
                     attemptId = 1L,
                     onOrderedStep = { _, step -> onStepPreview?.invoke(step) }
@@ -918,6 +960,9 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     if (!t.startsWith("data:")) continue
                     val jsonStr = t.removePrefix("data:").trim()
                     if (jsonStr.isEmpty() || jsonStr == "[DONE]") continue
+                    if (firstChunkNs == 0L) {
+                        firstChunkNs = System.nanoTime()
+                    }
                     val root = runCatching { JSONObject(jsonStr) }.getOrNull() ?: continue
                     val usageObj = root.optJSONObject("usageMetadata")
                     if (usageObj != null) {
@@ -967,16 +1012,35 @@ class VisionAiClient(private val prefs: PrefsStore) {
                     truncated = true
                 }
                 streamGuard.finish()
+                val doneNs = System.nanoTime()
+                val ttftMs = if (firstChunkNs > 0L) ((firstChunkNs - reqStartNs) / 1_000_000L).coerceAtLeast(0L)
+                    else ((doneNs - reqStartNs) / 1_000_000L).coerceAtLeast(0L)
+                val decodeMs = if (firstChunkNs > 0L) ((doneNs - firstChunkNs) / 1_000_000L).coerceAtLeast(0L) else 0L
                 val finalSteps = if (truncated) emptyList() else stepsAcc
                 val result = finalizePlan(textAcc.toString().trim(), finalSteps, noteOut, planStatusOut, truncatedToolJson = truncated)
-                    .copy(tokenUsage = latestUsage)
+                    .copy(
+                        tokenUsage = latestUsage,
+                        ttftMs = ttftMs,
+                        decodeMs = decodeMs,
+                        cacheHitTokens = latestUsage?.cachedPromptTokens ?: 0,
+                        promptTokens = latestUsage?.promptTokens ?: 0,
+                        completionTokens = latestUsage?.completionTokens ?: 0
+                    )
                 app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, latestUsage)
                 return result
             }
             val raw = resp.body?.string().orEmpty()
             val parsed = parseGeminiResponse(raw)
-            app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, parsed.tokenUsage)
-            return parsed
+            val u = parsed.tokenUsage
+            val enriched = parsed.copy(
+                ttftMs = ((System.nanoTime() - reqStartNs) / 1_000_000L).coerceAtLeast(0L),
+                decodeMs = 0L,
+                cacheHitTokens = u?.cachedPromptTokens ?: 0,
+                promptTokens = u?.promptTokens ?: 0,
+                completionTokens = u?.completionTokens ?: 0
+            )
+            app.opensky.android.agent.AgentTelemetryBus.recordVlmTurn(System.currentTimeMillis() - t0, enriched.tokenUsage)
+            return enriched
         }
         } finally {
             cancelHandle?.dispose()

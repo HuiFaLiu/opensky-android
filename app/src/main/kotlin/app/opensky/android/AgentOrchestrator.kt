@@ -37,6 +37,9 @@ import app.opensky.core.StaleFrameGuard
 import app.opensky.core.TakeoverReason
 import app.opensky.core.TaskSessionState
 import app.opensky.core.TierSignals
+import app.opensky.core.ExecutionTier
+import app.opensky.core.TurnLatencySample
+import app.opensky.core.TurnLatencyTelemetry
 import app.opensky.core.VoiceReplyMode
 import app.opensky.core.WorkflowCommandKind
 import app.opensky.core.ZoomMapper
@@ -61,6 +64,7 @@ class AgentOrchestrator(
     private val memoryStore: MemoryStore? = null
 ) {
     val router = LocalCommandRouter()
+    val latencyTelemetry = TurnLatencyTelemetry()
     private val protocolRouter = ProtocolFirstRouter(router, prefs, McpJsonRpcClient())
     private val conversationMemory = ConversationMemory(maxTurns = 12)
     private val sessionGuard = SessionGuard()
@@ -617,6 +621,7 @@ class AgentOrchestrator(
             return
         }
         syncRuntimeBindings(svc)
+        latencyTelemetry.clear()
         val maxTurns = prefs.maxAgentTurns.coerceIn(5, 100)
         val pills = mutableListOf<StepPillItem>()
         val canReuseState = isResume && sessionState.goal == goal
@@ -714,6 +719,7 @@ class AgentOrchestrator(
 
         try {
             while (turn <= maxTurns && internalRetries <= maxInternalRetries && sessionGuard.isActive(token)) {
+                val turnStartNs = System.nanoTime()
                 activeTurnIndex = turn
                 sessionState.lastTurnIndex = turn
                 val pendingBarge = sessionState.consumeBargeInHint()
@@ -896,6 +902,7 @@ class AgentOrchestrator(
                 var speculativeResult: app.opensky.android.agent.StepExecResult? = null
                 val planningEpoch = sessionState.steerEpoch
                 val vlmStartElapsedMs = android.os.SystemClock.elapsedRealtime()
+                val promptStartNs = System.nanoTime()
                 val currentGoal = sessionState.effectiveGoal()
                 val recalledMemoryTail = resolveMemoryStore(svc.applicationContext)?.let { store ->
                     runCatching {
@@ -912,6 +919,7 @@ class AgentOrchestrator(
                         ).tailText
                     }.getOrDefault("")
                 }.orEmpty()
+                val promptMs = ((System.nanoTime() - promptStartNs) / 1_000_000L).coerceAtLeast(0L)
                 val plan: AiPlanResult? = try {
                     coroutineScope {
                         var speculativeJob: kotlinx.coroutines.Deferred<app.opensky.android.agent.StepExecResult>? = null
@@ -1229,6 +1237,27 @@ class AgentOrchestrator(
                         continue
                     }
                     outcome = PlanOutcome.Completed(plan, executedInStream)
+                    val doneExecTier = when {
+                        tier == PerceptionTier.RECOVERY -> ExecutionTier.TIER_3_RECOVERY
+                        obs.screenshotBase64 == null -> ExecutionTier.TIER_1_TEXT
+                        else -> ExecutionTier.TIER_2_VISION
+                    }
+                    val doneSample = TurnLatencySample(
+                        turn = turn,
+                        tier = doneExecTier,
+                        observeMs = obs.observeMs,
+                        a11yMs = obs.a11yMs,
+                        captureMs = obs.captureMs,
+                        promptMs = promptMs,
+                        ttftMs = plan.ttftMs,
+                        decodeMs = plan.decodeMs,
+                        totalMs = ((System.nanoTime() - turnStartNs) / 1_000_000L).coerceAtLeast(0L),
+                        cacheHitTokens = plan.cacheHitTokens.takeIf { it > 0 } ?: (plan.tokenUsage?.cachedPromptTokens ?: 0),
+                        promptTokens = plan.promptTokens.takeIf { it > 0 } ?: (plan.tokenUsage?.promptTokens ?: 0),
+                        completionTokens = plan.completionTokens.takeIf { it > 0 } ?: (plan.tokenUsage?.completionTokens ?: 0)
+                    )
+                    latencyTelemetry.record(doneSample)
+                    app.opensky.android.agent.SoraLog.info("LATENCY", latencyTelemetry.formatTurnLog(doneSample))
                     break
                 }
 
@@ -1351,6 +1380,10 @@ class AgentOrchestrator(
                 var batchAnchorFp = obs.uiFingerprint
                 var lastBatchStep: ActionStep? = null
                 var liveControls: List<NormalizedControl> = obs.controls
+                var turnExecMs = 0L
+                var turnSettleMs = 0L
+                var turnActionCount = 0
+                var turnSpeculativeUsed = false
 
                 for ((stepIdx, rawStep) in plan.steps.withIndex()) {
                     if (!sessionGuard.isActive(token)) break
@@ -1602,6 +1635,10 @@ class AgentOrchestrator(
                             }
                         )
                     }
+                    turnExecMs += res.execMs
+                    turnSettleMs += res.settleMs
+                    turnActionCount++
+                    if (specMatch) turnSpeculativeUsed = true
                     if (isLastInBatch) {
                         res.afterControls?.let { liveControls = it }
                     }
@@ -1879,6 +1916,31 @@ class AgentOrchestrator(
                     }
                     outcome = PlanOutcome.Completed(plan, executedInStream)
                 }
+                val execTier = when {
+                    tier == PerceptionTier.RECOVERY -> ExecutionTier.TIER_3_RECOVERY
+                    obs.screenshotBase64 == null -> ExecutionTier.TIER_1_TEXT
+                    else -> ExecutionTier.TIER_2_VISION
+                }
+                val sample = TurnLatencySample(
+                    turn = turn,
+                    tier = execTier,
+                    observeMs = obs.observeMs,
+                    a11yMs = obs.a11yMs,
+                    captureMs = obs.captureMs,
+                    promptMs = promptMs,
+                    ttftMs = plan.ttftMs,
+                    decodeMs = plan.decodeMs,
+                    execMs = turnExecMs,
+                    settleMs = turnSettleMs,
+                    totalMs = ((System.nanoTime() - turnStartNs) / 1_000_000L).coerceAtLeast(0L),
+                    cacheHitTokens = plan.cacheHitTokens.takeIf { it > 0 } ?: (plan.tokenUsage?.cachedPromptTokens ?: 0),
+                    promptTokens = plan.promptTokens.takeIf { it > 0 } ?: (plan.tokenUsage?.promptTokens ?: 0),
+                    completionTokens = plan.completionTokens.takeIf { it > 0 } ?: (plan.tokenUsage?.completionTokens ?: 0),
+                    speculativeStep0Used = turnSpeculativeUsed,
+                    actionCount = turnActionCount
+                )
+                latencyTelemetry.record(sample)
+                app.opensky.android.agent.SoraLog.info("LATENCY", latencyTelemetry.formatTurnLog(sample))
                 if (outcome is PlanOutcome.Completed ||
                     outcome is PlanOutcome.InterruptedByHumanTakeover ||
                     outcome is PlanOutcome.Cancelled
@@ -1886,6 +1948,9 @@ class AgentOrchestrator(
                 turn++
             }
         } finally {
+            if (latencyTelemetry.samples().isNotEmpty()) {
+                app.opensky.android.agent.SoraLog.info("LATENCY", latencyTelemetry.summarize().formatCompactLog())
+            }
             observationManager.reset()
             if (humanPriorityArbiter.state == ArbiterState.AGENT_ACTIVE) {
                 humanPriorityArbiter.forceIdle()

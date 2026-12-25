@@ -28,7 +28,10 @@ data class TurnObservation(
     val captureChannel: CaptureChannel,
     val requiresHumanYield: Boolean = false,
     val yieldReason: String? = null,
-    val takeoverReason: TakeoverReason? = null
+    val takeoverReason: TakeoverReason? = null,
+    val observeMs: Long = 0L,
+    val a11yMs: Long = 0L,
+    val captureMs: Long = 0L
 )
 
 /**
@@ -237,6 +240,8 @@ class TurnObservationManager(
         goalHint: String = "",
         isStepFailed: Boolean = false
     ): TurnObservation {
+        val observeStartNs = System.nanoTime()
+        var captureMs = 0L
         val profile = tuneProfileForCapture(
             when (tier) {
                 PerceptionTier.FAST -> PerceptionProfile.FAST
@@ -272,11 +277,13 @@ class TurnObservationManager(
                 captureChannel = CaptureChannel.TREE_ONLY_API26_29,
                 requiresHumanYield = true,
                 yieldReason = "已让权给人工操作",
-                takeoverReason = actualReason
+                takeoverReason = actualReason,
+                observeMs = ((System.nanoTime() - observeStartNs) / 1_000_000L).coerceAtLeast(0L)
             )
         }
 
         // 3. A11y control extraction + TreeHealthScorer (reuse post-action afterControls only on FAST tier so DETAILED/RECOVERY never truncate)
+        val a11yStartNs = System.nanoTime()
         val canReuseSettledControls = recentlySettled &&
             tier == PerceptionTier.FAST &&
             lastSettledControls.isNotEmpty()
@@ -298,6 +305,7 @@ class TurnObservationManager(
         var fp = if (recentlySettled && lastSettledFp != 0L) lastSettledFp else svc.fastUiFingerprint()
         arbiter.updateObservationContext(pkg = pkg, treeHash = fp.toString())
         val health = svc.scoreTreeHealth(controls)
+        val a11yMs = ((System.nanoTime() - a11yStartNs) / 1_000_000L).coerceAtLeast(0L)
 
         // 4. RiskDegradationPolicy check on real focused password / sensitive A11y signals
         val preDecision = RiskDegradationPolicy.evaluate(
@@ -345,6 +353,7 @@ class TurnObservationManager(
         var channel = CaptureChannel.TREE_ONLY_API26_29
 
         if (needScreenshot) {
+            val captureStartNs = System.nanoTime()
             val somList = if (prefs.somVisualEnabled && zoomRegion == null) controls else emptyList()
             val reqEdge = if (somList.isNotEmpty()) profile.maxEdgePx else profile.maxEdgeNoSomPx
             val preHit = if (!mustCaptureFresh) {
@@ -547,6 +556,7 @@ class TurnObservationManager(
                     lastSentMaxEdgePx = reqEdge
                 }
             }
+            captureMs = ((System.nanoTime() - captureStartNs) / 1_000_000L).coerceAtLeast(0L)
         }
 
         visualMemory.record(
@@ -570,7 +580,10 @@ class TurnObservationManager(
             treeHealth = health,
             screenshotBase64 = shotB64,
             frameHash = frameHash,
-            captureChannel = channel
+            captureChannel = channel,
+            observeMs = ((System.nanoTime() - observeStartNs) / 1_000_000L).coerceAtLeast(0L),
+            a11yMs = a11yMs,
+            captureMs = captureMs
         )
     }
 }

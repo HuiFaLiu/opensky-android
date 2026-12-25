@@ -24,7 +24,9 @@ data class StepExecResult(
     val yieldReason: String? = null,
     val stalled: Boolean = false,
     val afterControls: List<NormalizedControl>? = null,
-    val afterFrameHash: Long = 0L
+    val afterFrameHash: Long = 0L,
+    val execMs: Long = 0L,
+    val settleMs: Long = 0L
 )
 
 /**
@@ -87,6 +89,7 @@ class StepExecutionPipeline(
         priorResult: StepExecResult
     ): StepExecResult {
         if (!priorResult.ok || priorResult.afterControls != null) return priorResult
+        val settleStartNs = System.nanoTime()
         val quietMs = if (step.action == MobileAction.TYPE) 70L else 90L
         svc.waitForUiQuiet(quietMs = quietMs, maxWaitMs = 260L)
         val afterPkg = svc.currentPackageName()
@@ -99,7 +102,8 @@ class StepExecutionPipeline(
         sessionState.lastSettledFp = afterFp
         sessionState.lastSettledAtMs = System.currentTimeMillis()
         sessionState.lastSettledControls = afterControls
-        return priorResult.copy(afterControls = afterControls)
+        val extraSettleMs = ((System.nanoTime() - settleStartNs) / 1_000_000L).coerceAtLeast(0L)
+        return priorResult.copy(afterControls = afterControls, settleMs = priorResult.settleMs + extraSettleMs)
     }
 
     suspend fun executeStep(
@@ -211,6 +215,7 @@ class StepExecutionPipeline(
             targetPkg = resolvedTargetPkg
         )
 
+        val execStartNs = System.nanoTime()
         val ok = try {
             if (!isEpochValid()) {
                 return StepExecResult(false, "已跳过过期步骤（用户已插话转向）", abortedByUser = true)
@@ -222,6 +227,7 @@ class StepExecutionPipeline(
                 arbiter.shortenTouchLeaseAfterGestureComplete(lease.leaseId)
             }
         }
+        val execMs = ((System.nanoTime() - execStartNs) / 1_000_000L).coerceAtLeast(0L)
 
         if (!ok) {
             val failSummary = "执行失败：${StepDescriber.describe(step, controls)}"
@@ -235,7 +241,7 @@ class StepExecutionPipeline(
                 note = failSummary
             )
             TaskTraceRecorder.recordAnomaly(TraceAnomalyKind.STEP_FAILED, failSummary, severity = "WARNING")
-            return StepExecResult(false, failSummary)
+            return StepExecResult(false, failSummary, execMs = execMs)
         }
 
         if (step.action == MobileAction.SYSTEM_ACTION) {
@@ -252,7 +258,7 @@ class StepExecutionPipeline(
                     durationMs = System.currentTimeMillis() - stepStartMs,
                     ok = true
                 )
-                return StepExecResult(true, "已截屏并保存至相册（无需重复截屏）")
+                return StepExecResult(true, "已截屏并保存至相册（无需重复截屏）", execMs = execMs)
             }
             if (sysCmd.startsWith("clipboard_copy:", ignoreCase = true)) {
                 val copiedVal = sysCmd.substringAfter(':').trim()
@@ -262,6 +268,7 @@ class StepExecutionPipeline(
             }
         }
 
+        val settleStartNs = System.nanoTime()
         val settle = UiSettlePolicy.forAction(
             action = step.action,
             isDeepLinkOrNav = step.action == MobileAction.OPEN_APP || step.action == MobileAction.SYSTEM_ACTION,
@@ -301,7 +308,13 @@ class StepExecutionPipeline(
                     ok = true,
                     note = if (treeStatic && rawTextStatic) "batch_mid;ui_static" else "batch_mid"
                 )
-                return StepExecResult(true, StepDescriber.describe(step, controls), afterControls = null)
+                return StepExecResult(
+                    true,
+                    StepDescriber.describe(step, controls),
+                    afterControls = null,
+                    execMs = execMs,
+                    settleMs = ((System.nanoTime() - settleStartNs) / 1_000_000L).coerceAtLeast(0L)
+                )
             }
             val afterControls = svc.captureControls(maxNodesOverride = 120)
             var capturedAfterFrameHash = 0L
@@ -336,7 +349,9 @@ class StepExecutionPipeline(
                             summary = "页面连续点击无变化，已暂停待重试",
                             yieldedToHuman = true,
                             yieldReason = "页面无响应",
-                            stalled = true
+                            stalled = true,
+                            execMs = execMs,
+                            settleMs = ((System.nanoTime() - settleStartNs) / 1_000_000L).coerceAtLeast(0L)
                         )
                     }
                 }
@@ -363,7 +378,9 @@ class StepExecutionPipeline(
                 true,
                 StepDescriber.describe(step, controls),
                 afterControls = afterControls,
-                afterFrameHash = capturedAfterFrameHash
+                afterFrameHash = capturedAfterFrameHash,
+                execMs = execMs,
+                settleMs = ((System.nanoTime() - settleStartNs) / 1_000_000L).coerceAtLeast(0L)
             )
         }
 
@@ -395,7 +412,9 @@ class StepExecutionPipeline(
                 return StepExecResult(
                     ok = false,
                     summary = "已尝试打开 ${step.text.orEmpty()}，但前台应用未切换（当前：$afterPkg）",
-                    afterControls = afterControls
+                    afterControls = afterControls,
+                    execMs = execMs,
+                    settleMs = ((System.nanoTime() - settleStartNs) / 1_000_000L).coerceAtLeast(0L)
                 )
             }
             sessionState.consecutiveNoOpTaps = 0
@@ -410,7 +429,13 @@ class StepExecutionPipeline(
                 ok = true,
                 note = "switched_to:$afterPkg"
             )
-            return StepExecResult(true, StepDescriber.describe(step, controls), afterControls = afterControls)
+            return StepExecResult(
+                true,
+                StepDescriber.describe(step, controls),
+                afterControls = afterControls,
+                execMs = execMs,
+                settleMs = ((System.nanoTime() - settleStartNs) / 1_000_000L).coerceAtLeast(0L)
+            )
         }
 
         if (step.action == MobileAction.PINCH) {
@@ -436,7 +461,13 @@ class StepExecutionPipeline(
                 durationMs = System.currentTimeMillis() - stepStartMs,
                 ok = true
             )
-            return StepExecResult(true, pinchLabel, afterControls = afterControls)
+            return StepExecResult(
+                true,
+                pinchLabel,
+                afterControls = afterControls,
+                execMs = execMs,
+                settleMs = ((System.nanoTime() - settleStartNs) / 1_000_000L).coerceAtLeast(0L)
+            )
         }
 
         if (step.action == MobileAction.SWIPE || step.action == MobileAction.SCROLL) {
@@ -462,7 +493,13 @@ class StepExecutionPipeline(
                 durationMs = System.currentTimeMillis() - stepStartMs,
                 ok = true
             )
-            return StepExecResult(true, summary, afterControls = afterControls)
+            return StepExecResult(
+                true,
+                summary,
+                afterControls = afterControls,
+                execMs = execMs,
+                settleMs = ((System.nanoTime() - settleStartNs) / 1_000_000L).coerceAtLeast(0L)
+            )
         }
 
         if (step.action == MobileAction.SYSTEM_ACTION && isLastInBatch) {
@@ -504,7 +541,13 @@ class StepExecutionPipeline(
             ok = true,
             note = if (step.action == MobileAction.TYPE && step.submit && svc.lastTypeSubmitFailed) "ime_submit_failed" else ""
         )
-        return StepExecResult(true, summary, afterControls = afterControls)
+        return StepExecResult(
+            true,
+            summary,
+            afterControls = afterControls,
+            execMs = execMs,
+            settleMs = ((System.nanoTime() - settleStartNs) / 1_000_000L).coerceAtLeast(0L)
+        )
     }
 
     private suspend fun dispatchToBackend(
