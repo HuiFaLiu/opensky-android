@@ -17,6 +17,8 @@ import app.opensky.android.voice.CaptureFrame
 import app.opensky.android.voice.CaptureHubListener
 import app.opensky.android.voice.CaptureMode
 import app.opensky.android.voice.StreamingAsrClient
+import app.opensky.android.voice.EdgeOfflineVoiceEngine
+import app.opensky.android.voice.EdgeOfflineVoiceFactory
 import app.opensky.android.voice.VadEngineFactory
 import app.opensky.core.AdaptiveEndpointPolicy
 import app.opensky.core.ConfidenceGatedTurnDetector
@@ -171,6 +173,7 @@ class VoiceInputManager(
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val vadEngine = VadEngineFactory.create(context.applicationContext)
+    private val edgeOfflineEngine: EdgeOfflineVoiceEngine = EdgeOfflineVoiceFactory.create(context.applicationContext)
     private val endpointPolicy = AdaptiveEndpointPolicy
     private val selfRepairLock = Any()
     private val selfRepairBuffer = SelfRepairBuffer()
@@ -424,6 +427,7 @@ class VoiceInputManager(
             asrClient?.abortSession()
             asrClient = null
         }
+        edgeOfflineEngine.release()
         captureHub.destroy()
         ioScope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
@@ -743,8 +747,18 @@ class VoiceInputManager(
         }
 
         if (mode == CaptureMode.STANDBY_WAKE) {
-            // Standby wake uses local VAD (0 tokens) and single-shot HTTP WAV only on valid speech endpoint
-            transcribeSingleShotHttpFallback(mode, uttId, rawPcm)
+            // Standby wake: prefer on-device SenseVoice + CAM++ (0 audio upload) when bundled, else HTTP WAV fallback
+            if (edgeOfflineEngine.isAvailable) {
+                transcribeEdgeOfflineOrFallback(mode, uttId, rawPcm)
+            } else {
+                transcribeSingleShotHttpFallback(mode, uttId, rawPcm)
+            }
+            return
+        }
+
+        if (prefs?.onDemandOfflineAsrPackEnabled == true && edgeOfflineEngine.isAvailable) {
+            asrClient?.abortSession()
+            transcribeEdgeOfflineOrFallback(mode, uttId, rawPcm)
             return
         }
 
@@ -763,8 +777,37 @@ class VoiceInputManager(
                     }
                 }
             }
+        } else if (edgeOfflineEngine.isAvailable) {
+            transcribeEdgeOfflineOrFallback(mode, uttId, rawPcm)
         } else {
             transcribeSingleShotHttpFallback(mode, uttId, rawPcm)
+        }
+    }
+
+    private fun transcribeEdgeOfflineOrFallback(mode: CaptureMode, uttId: Long, pcmBytes: ByteArray) {
+        ioScope.launch {
+            val result = runCatching {
+                edgeOfflineEngine.transcribeAndVerify(
+                    pcm16LeBytes = pcmBytes,
+                    sampleRate = 16_000,
+                    isBargeIn = mode == CaptureMode.TASK_BARGE_IN
+                )
+            }.getOrNull()
+
+            if (result == null) {
+                transcribeSingleShotHttpFallback(mode, uttId, pcmBytes)
+                return@launch
+            }
+            if (result.shouldDrop || result.cleanText.isBlank()) {
+                if (mode == CaptureMode.ACTIVE_DICTATION) {
+                    if (!listening.get() && !bargeInActive.get() && !standbyActive.get()) {
+                        captureHub.switchMode(CaptureMode.IDLE_OFF, null)
+                    }
+                    mainHandler.post { onStatus("未检测到有效语音") }
+                }
+                return@launch
+            }
+            dispatchFinalTranscriptOnce(mode, uttId, result.cleanText)
         }
     }
 

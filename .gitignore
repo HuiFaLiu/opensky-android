@@ -16,3 +16,8 @@ prebuilt/
 
 __pycache__/
 *.pyc
+# Large downloaded edge voice binaries (reproducible via scripts/download_edge_voice_models.py)
+app/libs/sherpa-onnx-*.aar
+app/src/fullNeuralVad/assets/sora_edge_voice/**/*.onnx
+app/src/fullNeuralVad/assets/sora_edge_voice/*.onnx
+app/src/fullNeuralVad/assets/sora_edge_voice/**/tokens.txt

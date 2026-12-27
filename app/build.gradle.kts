@@ -11,8 +11,8 @@ android {
         applicationId = "app.opensky.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 92
-        versionName = "7.8.0"
+        versionCode = 93
+        versionName = "7.9.0"
     }
 
     flavorDimensions += "vad"
@@ -82,6 +82,7 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    "fullNeuralVadImplementation"(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-compose:1.9.0")
