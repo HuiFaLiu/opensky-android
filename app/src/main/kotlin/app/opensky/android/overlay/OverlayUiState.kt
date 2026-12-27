@@ -79,6 +79,75 @@ object CompletionResultPresentationPolicy {
     }
 }
 
+data class CalloutAnnotation(
+    val xNorm: Int,
+    val yNorm: Int,
+    val title: String,
+    val text: String,
+    val circle: Boolean = true,
+    val durationMs: Long = 10_000L
+)
+
+data class CalloutBox(
+    val leftPx: Int,
+    val topPx: Int,
+    val widthPx: Int,
+    val heightPx: Int,
+    val targetXpx: Int,
+    val targetYpx: Int,
+    val placedAboveTarget: Boolean,
+)
+
+object CalloutLayoutPolicy {
+    fun resolveCalloutBox(
+        xNorm: Int,
+        yNorm: Int,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        cardWidthPx: Int,
+        cardHeightPx: Int,
+        marginPx: Int = 24,
+        gapPx: Int = 28,
+    ): CalloutBox {
+        val clampedX = xNorm.coerceIn(0, 1000)
+        val clampedY = yNorm.coerceIn(0, 1000)
+        val safeScreenWidth = screenWidthPx.coerceAtLeast(0)
+        val safeScreenHeight = screenHeightPx.coerceAtLeast(0)
+        val safeCardWidth = cardWidthPx.coerceAtLeast(0)
+        val safeCardHeight = cardHeightPx.coerceAtLeast(0)
+        val safeMargin = marginPx.coerceAtLeast(0)
+        val safeGap = gapPx.coerceAtLeast(0)
+
+        val targetXpx = ((clampedX * safeScreenWidth.toLong()) / 1000L).toInt()
+        val targetYpx = ((clampedY * safeScreenHeight.toLong()) / 1000L).toInt()
+
+        val belowTop = targetYpx + safeGap
+        val fitsBelow = belowTop + safeCardHeight <= safeScreenHeight - safeMargin
+        val placedAboveTarget = !fitsBelow
+        val rawTop = if (placedAboveTarget) {
+            targetYpx - safeGap - safeCardHeight
+        } else {
+            belowTop
+        }
+        val rawLeft = targetXpx - (safeCardWidth / 2)
+
+        val maxLeft = (safeScreenWidth - safeCardWidth - safeMargin).coerceAtLeast(safeMargin)
+        val maxTop = (safeScreenHeight - safeCardHeight - safeMargin).coerceAtLeast(safeMargin)
+        val leftPx = rawLeft.coerceIn(safeMargin, maxLeft)
+        val topPx = rawTop.coerceIn(safeMargin, maxTop)
+
+        return CalloutBox(
+            leftPx = leftPx,
+            topPx = topPx,
+            widthPx = safeCardWidth,
+            heightPx = safeCardHeight,
+            targetXpx = targetXpx,
+            targetYpx = targetYpx,
+            placedAboveTarget = placedAboveTarget,
+        )
+    }
+}
+
 data class OverlayUiSnapshot(
     val mode: OverlayMode = OverlayMode.IDLE,
     val statusText: String = "",
@@ -94,7 +163,8 @@ data class OverlayUiSnapshot(
     val somControls: List<NormalizedControl> = emptyList(),
     val ownAppForeground: Boolean = false,
     val deltaBannerText: String? = null,
-    val deltaBannerEpoch: Long = 0L
+    val deltaBannerEpoch: Long = 0L,
+    val activeCallout: CalloutAnnotation? = null
 ) {
     fun toVoiceOverlayState(): VoiceOverlayState = when (mode) {
         OverlayMode.IDLE -> if (sheet is SheetContent.CompletionToast) {
