@@ -70,11 +70,24 @@ class OverlayService : Service(), OverlayCallbacks {
         fun notifyAccessibilityStateChanged() {
             activeInstance?.let { svc ->
                 svc.mainHandler.post {
-                    OpenskyAccessibilityService.instance?.let { acc ->
+                    val acc = OpenskyAccessibilityService.instance
+                    if (acc != null) {
                         acc.humanPriorityArbiter.listener = svc.orchestrator.yieldListener
                         acc.humanFirstEnabled = svc.prefs.humanFirstEnabled
                         acc.humanPriorityArbiter.touchYieldEnabled = svc.prefs.humanFirstEnabled
                         acc.privacyDenylistPackages = svc.prefs.privacyDenylistPackages
+                    } else if (svc.uiState.value.mode == OverlayMode.THINKING ||
+                        svc.uiState.value.mode == OverlayMode.ACTING
+                    ) {
+                        svc.orchestrator.cancelActiveTask()
+                        svc.showResponseCard(
+                            ResponseCardState(
+                                title = "无障碍服务已断开",
+                                body = "Sora 无障碍服务意外断开，已暂停当前任务。请在系统设置中重新开启后重试。",
+                                routeBadge = "Sora",
+                                isError = true
+                            )
+                        )
                     }
                     svc.renderSnapshot(svc.uiState.value)
                 }

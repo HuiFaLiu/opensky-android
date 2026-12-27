@@ -75,7 +75,12 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
     fun recordVisitedPackage(pkg: String?) {
         val clean = pkg?.trim().orEmpty()
         if (clean.isNotEmpty()) {
+            visitedPackages.remove(clean)
             visitedPackages.add(clean)
+            while (visitedPackages.size > MAX_VISITED_PACKAGES) {
+                val oldest = visitedPackages.firstOrNull() ?: break
+                visitedPackages.remove(oldest)
+            }
         }
     }
 
@@ -272,6 +277,7 @@ class TaskMemory(private val maxLedgerSize: Int = 8, private val maxNotes: Int =
     }
 
     companion object {
+        const val MAX_VISITED_PACKAGES = 32
         private val KV_REGEX = Regex("""^([A-Za-z0-9_.\-\u4e00-\u9fa5]{1,32})\s*=\s*(.+)$""")
         private val CALC_EQUALS_REGEX = Regex("""=\s*(-?\d[\d,]*(?:\.\d+)?)""")
         private val CALC_NUMBER_REGEX = Regex("""-?\d[\d,]*(?:\.\d+)?""")

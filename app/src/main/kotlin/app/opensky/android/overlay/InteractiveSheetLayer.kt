@@ -414,8 +414,10 @@ class InteractiveSheetLayer(
             if (needsKeyboardFocus) {
                 rootContainer.setOnApplyWindowInsetsListener { v, insets ->
                     val imeBottom = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
+                    val navBarBottom = insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+                    val bottomClearance = maxOf(imeBottom, navBarBottom)
                     val basePad = (14 * dp).toInt()
-                    val extra = if (imeBottom > 0) (8 * dp).toInt() else 0
+                    val extra = if (bottomClearance > 0) (8 * dp).toInt() else 0
                     v.setPadding((16 * dp).toInt(), basePad, (16 * dp).toInt(), basePad + extra)
                     insets
                 }

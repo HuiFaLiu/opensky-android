@@ -37,6 +37,7 @@ class ActionJournal {
     private var nextSeq: Long = 1L
 
     companion object {
+        const val MAX_RECORDS = 120
         private val tier2Keywords = listOf(
             "pay", "付款", "支付", "转账", "下单", "提交订单", "发送", "send",
             "delete", "删除", "清空", "submit", "confirm_order"
@@ -88,6 +89,10 @@ class ActionJournal {
                 superseded = false
             )
             records.add(entry)
+        while (records.size > MAX_RECORDS) {
+            val idx = records.indexOfFirst { it.superseded || it.tier != ReversibilityTier.TIER2_IRREVERSIBLE }
+            records.removeAt(if (idx >= 0) idx else 0)
+        }
             return entry
         }
     }

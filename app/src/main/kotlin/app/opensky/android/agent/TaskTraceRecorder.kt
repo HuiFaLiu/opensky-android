@@ -97,6 +97,7 @@ object TaskTraceRecorder {
                 frameHashBefore = frameHashBefore
             )
             session.turns += rec
+            while (session.turns.size > 60) { session.turns.removeAt(0) }
             activeTurn = rec
         }
     }
@@ -151,6 +152,7 @@ object TaskTraceRecorder {
                 severity = severity,
                 detail = TaskTraceRedactor.redact(detail, maxLen = 240)
             )
+            while (session.anomalies.size > 200) { session.anomalies.removeAt(0) }
         }
     }
 

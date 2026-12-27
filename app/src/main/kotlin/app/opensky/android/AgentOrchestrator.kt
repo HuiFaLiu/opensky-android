@@ -15,7 +15,10 @@ import app.opensky.core.ActionJournal
 import app.opensky.core.ActionStep
 import app.opensky.core.ActionValidator
 import app.opensky.core.AntiFakeExplainGuard
+import app.opensky.core.AsrTextPostProcessor
+import app.opensky.core.EpisodicMemoryIndex
 import app.opensky.core.FullDuplexVoiceRouter
+import app.opensky.core.StructuredTaskLedger
 import app.opensky.core.GoalTemplateNormalizer
 import app.opensky.core.MidFlightDecision
 import app.opensky.core.ReplayControlFingerprint
@@ -95,6 +98,8 @@ class AgentOrchestrator(
     private val actionJournal = ActionJournal()
     private val loopCorrectionAdvisor = LoopCorrectionAdvisor()
     private val fullDuplexVoiceRouter = FullDuplexVoiceRouter()
+    private val episodicMemoryIndex = EpisodicMemoryIndex()
+    private val structuredTaskLedger = StructuredTaskLedger()
     private val fallbackArbiter = HumanPriorityArbiter()
     private val observationManager = TurnObservationManager(prefs, callbacks)
     private val memoryRetriever = MemoryRetriever()
@@ -748,6 +753,18 @@ class AgentOrchestrator(
         val pills = mutableListOf<StepPillItem>()
         val canReuseState = isResume && sessionState.goal == goal
         loopCorrectionAdvisor.reset()
+        structuredTaskLedger.reset()
+        val cleanedAsr = AsrTextPostProcessor.process(goal)
+        if (cleanedAsr.homophoneApplied && cleanedAsr.cleanText.isNotBlank()) {
+            app.opensky.android.agent.SoraLog.info("ASR_POST", "normalized=${cleanedAsr.cleanText.take(40)}")
+        }
+        if (EpisodicMemoryIndex.parseRelativeLookbackMs(goal) != null) {
+            val recalled = episodicMemoryIndex.recall(goal, System.currentTimeMillis(), limit = 3)
+            if (recalled.isNotEmpty()) {
+                val summary = recalled.joinToString(" ; ") { "[${it.packageName.substringAfterLast('.')}] ${it.userText.take(30)}->${it.aiReply.take(40)}" }
+                app.opensky.android.agent.SoraLog.info("EPISODIC_RECALL", "hits=${recalled.size} $summary")
+            }
+        }
         if (canReuseState) {
             sessionState.resetRecoverySignals()
             val stableProfileText = refreshStableProfile(svc.applicationContext)

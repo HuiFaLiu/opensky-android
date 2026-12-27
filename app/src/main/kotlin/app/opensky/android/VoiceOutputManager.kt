@@ -2,6 +2,9 @@ package app.opensky.android
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -44,6 +47,12 @@ class VoiceOutputManager(
     }
 ) {
     private val appContext = context.applicationContext
+    private val audioManager: AudioManager? by lazy {
+        runCatching { appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }.getOrNull()
+    }
+    private var activeFocusRequest: AudioFocusRequest? = null
+    @Volatile
+    private var hasAudioFocus = false
     private val mainHandler: Handler? = runCatching { Looper.getMainLooper() }.getOrNull()?.let { Handler(it) }
     private val ttsExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "sora-tts-exec").apply { isDaemon = true }
@@ -117,7 +126,55 @@ class VoiceOutputManager(
         speaking = false
         activeUtteranceId = null
         lastSpeechEndMs = clockMs()
+        abandonTransientDuckFocus()
         notifySpeakingState(false)
+    }
+
+    private fun requestTransientDuckFocus() {
+        runCatching {
+            val am = audioManager ?: return@runCatching
+            if (hasAudioFocus) return@runCatching
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(attrs)
+                    .build()
+                val result = am.requestAudioFocus(req)
+                if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                    activeFocusRequest = req
+                    hasAudioFocus = true
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val result = am.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
+                if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                    hasAudioFocus = true
+                }
+            }
+        }
+    }
+
+    private fun abandonTransientDuckFocus() {
+        runCatching {
+            val am = audioManager ?: return@runCatching
+            val req = activeFocusRequest
+            activeFocusRequest = null
+            if (!hasAudioFocus && req == null) return@runCatching
+            hasAudioFocus = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && req != null) {
+                am.abandonAudioFocusRequest(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        }
     }
 
     private fun audioAttributesFor(profile: AudioRoutingProfile): AudioAttributes {
@@ -289,6 +346,7 @@ class VoiceOutputManager(
                         handleUtteranceEnded(uid)
                         return@execute
                     }
+                    requestTransientDuckFocus()
                     val ret = engine.speak(
                         trimToSentence(clean, 180),
                         TextToSpeech.QUEUE_FLUSH,
@@ -341,6 +399,7 @@ class VoiceOutputManager(
             tts
         }
         notifySpeakingState(false)
+        abandonTransientDuckFocus()
         if (engine != null) {
             runCatching { ttsExecutor.execute { runCatching { engine.stop() } } }
         }
@@ -360,6 +419,7 @@ class VoiceOutputManager(
             e
         }
         notifySpeakingState(false)
+        abandonTransientDuckFocus()
         runCatching {
             ttsExecutor.execute {
                 runCatching {

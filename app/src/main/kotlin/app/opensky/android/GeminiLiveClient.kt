@@ -62,6 +62,7 @@ class GeminiLiveClient(
     private val active = AtomicBoolean(false)
     @Volatile private var webSocket: WebSocket? = null
     @Volatile private var micJob: Job? = null
+    @Volatile private var activeAudioRecord: AudioRecord? = null
     @Volatile private var videoJob: Job? = null
     @Volatile private var playbackJob: Job? = null
     @Volatile private var toolJob: Job? = null
@@ -170,6 +171,7 @@ class GeminiLiveClient(
 
     private fun tearDownMediaLoops() {
         playbackEpoch.incrementAndGet()
+        runCatching { activeAudioRecord?.stop() }
         micJob?.cancel()
         videoJob?.cancel()
         playbackJob?.cancel()
@@ -303,6 +305,7 @@ class GeminiLiveClient(
 
     @SuppressLint("MissingPermission")
     private fun startMicLoop(ws: WebSocket) {
+        runCatching { activeAudioRecord?.stop() }
         micJob?.cancel()
         micJob = scope.launch {
             val sampleRate = 16000
@@ -324,6 +327,7 @@ class GeminiLiveClient(
                 runCatching { rec.release() }
                 return@launch
             }
+            activeAudioRecord = rec
             val aec = runCatching {
                 if (AcousticEchoCanceler.isAvailable()) {
                     AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
@@ -351,6 +355,9 @@ class GeminiLiveClient(
                 runCatching { ns?.release() }
                 runCatching { rec.stop() }
                 runCatching { rec.release() }
+                if (activeAudioRecord === rec) {
+                    activeAudioRecord = null
+                }
             }
         }
     }
