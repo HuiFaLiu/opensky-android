@@ -416,6 +416,10 @@ class VoiceInputManager(
         mainHandler.post { runCatching { recognizer?.cancel() } }
     }
 
+    fun reloadEdgeVoiceProfile() {
+        runCatching { edgeOfflineEngine.reloadOwnerVoiceprint() }
+    }
+
     fun destroy() {
         if (!destroyed.compareAndSet(false, true)) return
         wssFallbackJob?.cancel()
@@ -466,6 +470,9 @@ class VoiceInputManager(
             })
             val uttId = utteranceSeq.incrementAndGet()
             activeUtteranceId.set(uttId)
+            if (edgeOfflineEngine.isAvailable && (mode == CaptureMode.STANDBY_WAKE || prefs?.onDemandOfflineAsrPackEnabled == true)) {
+                ioScope.launch { runCatching { edgeOfflineEngine.warmup() } }
+            }
             val shouldPreWarm = isDictation || mode == CaptureMode.TASK_BARGE_IN
             val stillActive = if (mode == CaptureMode.TASK_BARGE_IN) bargeInActive.get() else listening.get()
             if (shouldPreWarm && !destroyed.get() && stillActive && epoch == captureHub.sessionEpoch) {

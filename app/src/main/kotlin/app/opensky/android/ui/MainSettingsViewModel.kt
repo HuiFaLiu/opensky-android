@@ -6,6 +6,8 @@ import app.opensky.android.OverlayService
 import app.opensky.android.PrefsStore
 import app.opensky.android.VisionAiClient
 import app.opensky.android.memory.MemoryStore
+import app.opensky.android.voice.EdgeOfflineVoiceFactory
+import app.opensky.android.voice.EdgeVoiceProfileStore
 import app.opensky.core.ApprovalMode
 import app.opensky.core.MemoryFact
 import app.opensky.core.ProviderPreset
@@ -33,6 +35,11 @@ data class MainUiState(
     val approvalMode: ApprovalMode = ApprovalMode.FULL_AUTO,
     val voiceReplyMode: VoiceReplyMode = VoiceReplyMode.VOICE_INPUT_ONLY,
     val cloudAsrEnabled: Boolean = true,
+    val edgeOfflineAsrPreferred: Boolean = false,
+    val edgeVoiceModelReady: Boolean = false,
+    val edgeVoiceStatusLabel: String = "",
+    val voiceprintCalibrated: Boolean = false,
+    val voiceprintSampleCount: Int = 0,
     val alwaysReadyVoice: Boolean = false,
     val wakeWord: String = "Sora",
     val ambientGlowEnabled: Boolean = true,
@@ -104,6 +111,11 @@ class MainSettingsViewModel(private val appContext: Context) {
         approvalMode = prefs.approvalMode,
         voiceReplyMode = prefs.voiceReplyMode,
         cloudAsrEnabled = prefs.cloudAsrEnabled,
+        edgeOfflineAsrPreferred = prefs.onDemandOfflineAsrPackEnabled,
+        edgeVoiceModelReady = probeEdgeVoiceDiagnostics().hasSenseVoice,
+        edgeVoiceStatusLabel = probeEdgeVoiceDiagnostics().formatStatusLabelZh(),
+        voiceprintCalibrated = probeEdgeVoiceDiagnostics().voiceprintCalibrated,
+        voiceprintSampleCount = probeEdgeVoiceDiagnostics().voiceprintSampleCount,
         alwaysReadyVoice = prefs.alwaysReadyVoice,
         wakeWord = prefs.wakeWord,
         ambientGlowEnabled = prefs.ambientGlowEnabled,
@@ -147,6 +159,43 @@ class MainSettingsViewModel(private val appContext: Context) {
     fun updateApprovalMode(m: ApprovalMode) = mutate(OverlayService.ACTION_REFRESH_CONFIG) { prefs.approvalMode = m; it.copy(approvalMode = m) }
     fun updateVoiceReplyMode(m: VoiceReplyMode) = mutate(OverlayService.ACTION_REFRESH_VOICE) { prefs.voiceReplyMode = m; it.copy(voiceReplyMode = m) }
     fun updateCloudAsr(v: Boolean) = mutate(OverlayService.ACTION_REFRESH_VOICE) { prefs.cloudAsrEnabled = v; it.copy(cloudAsrEnabled = v) }
+    fun updateEdgeOfflineAsrPreferred(v: Boolean) = mutate(OverlayService.ACTION_REFRESH_VOICE) {
+        prefs.onDemandOfflineAsrPackEnabled = v
+        it.copy(edgeOfflineAsrPreferred = v)
+    }
+
+    fun resetOwnerVoiceprint() {
+        val file = EdgeVoiceProfileStore.defaultProfileFile(appContext.filesDir)
+        EdgeVoiceProfileStore.clear(file)
+        val diag = probeEdgeVoiceDiagnostics()
+        _uiState.update {
+            it.copy(
+                edgeVoiceModelReady = diag.hasSenseVoice,
+                edgeVoiceStatusLabel = diag.formatStatusLabelZh(),
+                voiceprintCalibrated = diag.voiceprintCalibrated,
+                voiceprintSampleCount = diag.voiceprintSampleCount
+            )
+        }
+        syncEvents.tryEmit(OverlayService.ACTION_REFRESH_VOICE)
+    }
+
+    private fun probeEdgeVoiceDiagnostics() = runCatching {
+        val engine = EdgeOfflineVoiceFactory.create(appContext)
+        try {
+            engine.diagnostics()
+        } finally {
+            engine.release()
+        }
+    }.getOrElse {
+        app.opensky.android.voice.EdgeVoiceDiagnostics(
+            sourceType = app.opensky.android.voice.EdgeModelSourceType.UNAVAILABLE,
+            hasSenseVoice = false,
+            hasCampplus = false,
+            hasSileroVad = false,
+            voiceprintCalibrated = false,
+            voiceprintSampleCount = 0
+        )
+    }
     fun updateAlwaysReadyVoice(v: Boolean) = mutate(OverlayService.ACTION_REFRESH_VOICE) { prefs.alwaysReadyVoice = v; it.copy(alwaysReadyVoice = v) }
     fun updateWakeWord(v: String) = mutate(OverlayService.ACTION_REFRESH_VOICE) { prefs.wakeWord = v; it.copy(wakeWord = v) }
     fun updateAmbientGlow(v: Boolean) = mutate(OverlayService.ACTION_REFRESH_CONFIG) { prefs.ambientGlowEnabled = v; it.copy(ambientGlowEnabled = v) }

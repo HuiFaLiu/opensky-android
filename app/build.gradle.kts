@@ -11,8 +11,8 @@ android {
         applicationId = "app.opensky.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 93
-        versionName = "7.9.0"
+        versionCode = 94
+        versionName = "8.0.0"
     }
 
     flavorDimensions += "vad"
@@ -25,6 +25,9 @@ android {
             dimension = "vad"
             isDefault = true
             versionNameSuffix = "-neuralvad"
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
         }
     }
 

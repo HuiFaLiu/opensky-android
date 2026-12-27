@@ -34,6 +34,26 @@ data class EdgeVoiceModelSpec(
             sileroVadPath.isNotBlank()
 }
 
+data class EdgeVoiceDiagnostics(
+    val sourceType: EdgeModelSourceType,
+    val hasSenseVoice: Boolean,
+    val hasCampplus: Boolean,
+    val hasSileroVad: Boolean,
+    val voiceprintCalibrated: Boolean,
+    val voiceprintSampleCount: Int
+) {
+    fun formatStatusLabelZh(): String = when {
+        hasSenseVoice && hasCampplus && hasSileroVad ->
+            "端侧就绪 · SenseVoice int8 + CAM++ + Silero VAD"
+        hasSenseVoice && hasSileroVad ->
+            "端侧就绪 · SenseVoice int8 + Silero VAD"
+        hasSenseVoice ->
+            "端侧就绪 · SenseVoice int8"
+        else ->
+            "仅云端模式（未检测到端侧模型）"
+    }
+}
+
 data class EdgeVoiceTranscriptionResult(
     val rawText: String,
     val cleanText: String,
@@ -77,6 +97,21 @@ interface EdgeOfflineVoiceEngine {
         sampleRate: Int = 16_000
     ): Boolean
 
+    /**
+     * Clears the persisted owner voiceprint file and resets the in-memory voiceprint gate.
+     */
+    fun resetOwnerVoiceprint(): Boolean
+
+    /**
+     * Reloads the in-memory voiceprint gate from disk (e.g. after Settings reset).
+     */
+    fun reloadOwnerVoiceprint()
+
+    /**
+     * Returns a lightweight diagnostics snapshot suitable for Settings UI display.
+     */
+    fun diagnostics(): EdgeVoiceDiagnostics
+
     fun release()
 }
 
@@ -97,9 +132,13 @@ data class PersistedVoiceprintProfile(
  * Pure JVM-safe binary store for the owner's L2-normalized CAM++ speaker embedding profile.
  */
 object EdgeVoiceProfileStore {
+    const val PROFILE_FILENAME = "sora_owner_voiceprint.bin"
     private const val MAGIC = 0x534F5256 // "SORV"
     private const val VERSION = 1
     private const val MAX_DIM = 4096
+
+    fun defaultProfileFile(filesDir: File?): File? =
+        filesDir?.let { File(it, PROFILE_FILENAME) }
 
     fun save(file: File, sampleCount: Int, embedding: FloatArray): Boolean {
         if (sampleCount <= 0 || embedding.isEmpty() || embedding.size > MAX_DIM) return false
@@ -135,6 +174,13 @@ object EdgeVoiceProfileStore {
                 PersistedVoiceprintProfile(sampleCount = sampleCount, embedding = vec)
             }
         }.getOrNull()
+    }
+
+    fun clear(file: File?): Boolean {
+        if (file == null) return false
+        return runCatching {
+            if (!file.exists()) true else file.delete()
+        }.getOrDefault(false)
     }
 }
 

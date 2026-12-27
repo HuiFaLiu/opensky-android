@@ -20,9 +20,23 @@ class NoOpEdgeOfflineVoiceEngine : EdgeOfflineVoiceEngine {
 
     override fun enrollOwnerVoice(pcm16LeBytes: ByteArray, sampleRate: Int): Boolean = false
 
+    override fun resetOwnerVoiceprint(): Boolean = true
+
+    override fun reloadOwnerVoiceprint() = Unit
+
+    override fun diagnostics(): EdgeVoiceDiagnostics = EdgeVoiceDiagnostics(
+        sourceType = EdgeModelSourceType.UNAVAILABLE,
+        hasSenseVoice = false,
+        hasCampplus = false,
+        hasSileroVad = false,
+        voiceprintCalibrated = false,
+        voiceprintSampleCount = 0
+    )
+
     override fun release() = Unit
 }
 
 object EdgeOfflineVoiceFactory {
+    @Suppress("UNUSED_PARAMETER")
     fun create(context: Context? = null): EdgeOfflineVoiceEngine = NoOpEdgeOfflineVoiceEngine()
 }

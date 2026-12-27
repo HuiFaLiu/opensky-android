@@ -149,6 +149,48 @@ fun SettingsTabScreen(
                 onCheckedChange = { vm.updateCloudAsr(it) }
             )
             GlassToggleRow(
+                title = "优先端侧离线识别",
+                checked = state.edgeOfflineAsrPreferred,
+                onCheckedChange = { vm.updateEdgeOfflineAsrPreferred(it) }
+            )
+            if (state.edgeVoiceStatusLabel.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = state.edgeVoiceStatusLabel,
+                            color = if (state.edgeVoiceModelReady) LocalSoraPalette.current.ok else LocalSoraPalette.current.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        val vpLabel = when {
+                            state.voiceprintCalibrated -> "主人声纹已校准（${state.voiceprintSampleCount} 样本 · 防陌生人误触发）"
+                            state.voiceprintSampleCount > 0 -> "主人声纹学习中（${state.voiceprintSampleCount}/2 样本）"
+                            state.edgeVoiceModelReady -> "主人声纹自动学习（前 2 条有效指令自动建立）"
+                            else -> "声纹门控需端侧模型支持"
+                        }
+                        Text(
+                            text = vpLabel,
+                            color = LocalSoraPalette.current.textHint,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    if (state.voiceprintSampleCount > 0 || state.voiceprintCalibrated) {
+                        GlassPillChip(
+                            text = "重置声纹",
+                            selected = false,
+                            onClick = { vm.resetOwnerVoiceprint() }
+                        )
+                    }
+                }
+            }
+            GlassToggleRow(
                 title = "语音唤醒",
                 checked = state.alwaysReadyVoice,
                 onCheckedChange = { vm.updateAlwaysReadyVoice(it) }

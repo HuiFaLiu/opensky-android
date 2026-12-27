@@ -345,8 +345,11 @@ class OverlayService : Service(), OverlayCallbacks {
             ACTION_RUN_COMMAND -> intent.getStringExtra(EXTRA_COMMAND)?.takeIf { it.isNotBlank() }?.let {
                 launchCommand(it, fromVoice = false)
             }
-            ACTION_REFRESH_VOICE -> if (prefs.alwaysReadyVoice) promoteToMicrophoneFgsAndRun { voiceManager.startAlwaysReadyStandby() }
+            ACTION_REFRESH_VOICE -> {
+                voiceManager.reloadEdgeVoiceProfile()
+                if (prefs.alwaysReadyVoice) promoteToMicrophoneFgsAndRun { voiceManager.startAlwaysReadyStandby() }
                 else voiceManager.stopAlwaysReadyStandby()
+            }
             ACTION_REFRESH_CONFIG -> {
                 orchestrator.humanPriorityArbiter.touchYieldEnabled = prefs.humanFirstEnabled
                 OpenskyAccessibilityService.instance?.let { svc ->

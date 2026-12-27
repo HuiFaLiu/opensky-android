@@ -39,7 +39,7 @@ class SherpaEdgeOfflineVoiceEngine(
 
     private val released = AtomicBoolean(false)
     private val initAttempted = AtomicBoolean(false)
-    private val profileFile: File? = context?.filesDir?.let { File(it, PROFILE_FILENAME) }
+    private val profileFile: File? = EdgeVoiceProfileStore.defaultProfileFile(context?.filesDir)
 
     @Volatile private var recognizer: OfflineRecognizer? = null
     @Volatile private var speakerExtractor: SpeakerEmbeddingExtractor? = null
@@ -218,6 +218,34 @@ class SherpaEdgeOfflineVoiceEngine(
         val ok = voiceprintGate.enrollVerifiedCommand(embedding)
         if (ok) persistVoiceprintSnapshot()
         return ok
+    }
+
+    @Synchronized
+    override fun resetOwnerVoiceprint(): Boolean {
+        voiceprintGate.reset()
+        return if (profileFile != null) EdgeVoiceProfileStore.clear(profileFile) else true
+    }
+
+    @Synchronized
+    override fun reloadOwnerVoiceprint() {
+        voiceprintGate.reset()
+        restorePersistedVoiceprint()
+    }
+
+    @Synchronized
+    override fun diagnostics(): EdgeVoiceDiagnostics {
+        val persisted = profileFile?.let { EdgeVoiceProfileStore.load(it) }
+        val calibrated = voiceprintGate.isCalibrated() ||
+            (persisted != null && persisted.sampleCount >= AdaptiveVoiceprintGate.MIN_CALIBRATION_SAMPLES)
+        val samples = persisted?.sampleCount ?: if (voiceprintGate.isCalibrated()) AdaptiveVoiceprintGate.MIN_CALIBRATION_SAMPLES else 0
+        return EdgeVoiceDiagnostics(
+            sourceType = modelSpec.sourceType,
+            hasSenseVoice = modelSpec.hasAsr,
+            hasCampplus = modelSpec.hasSpeakerEmbedding,
+            hasSileroVad = modelSpec.hasSileroVad,
+            voiceprintCalibrated = calibrated,
+            voiceprintSampleCount = samples
+        )
     }
 
     @Synchronized
