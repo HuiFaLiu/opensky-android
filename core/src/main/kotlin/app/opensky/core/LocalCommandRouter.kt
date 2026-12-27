@@ -11,6 +11,18 @@ enum class FastVerbKind {
     STOP_AGENT
 }
 
+enum class SystemShortcutKind {
+    VOLUME_UP,
+    VOLUME_DOWN,
+    VOLUME_MUTE,
+    MEDIA_PLAY_PAUSE,
+    MEDIA_NEXT,
+    MEDIA_PREV,
+    TAKE_SCREENSHOT,
+    OPEN_QUICK_SETTINGS,
+    OPEN_NOTIFICATIONS,
+}
+
 class LocalCommandRouter(private val clockMs: () -> Long = { System.currentTimeMillis() }) {
     private var lastScrollAtMs: Long = 0L
     private var lastScrollDirection: Int = 0
@@ -441,9 +453,56 @@ class LocalCommandRouter(private val clockMs: () -> Long = { System.currentTimeM
         }
     }
 
+    /**
+     * Deterministic 0-LLM (< 20ms) everyday OS shortcut matcher (Sora v7.6.0, absorbed from
+     * QwenDive's client/local_shortcuts.py). Rejects compound multi-step utterances so they
+     * are routed to the AI Agent.
+     */
+    fun routeSystemShortcut(rawInput: String): SystemShortcutKind? {
+        val text = stripGreeting(rawInput)
+        if (text.isEmpty()) return null
+        if (COMPOUND_CONNECTOR_REGEX.containsMatchIn(text)) return null
+
+        val normalized = text.replace(Regex("""\s+"""), " ").trim().lowercase()
+        return when (normalized) {
+            "音量大一点", "调大音量", "声音大一点", "加大音量",
+            "volume up", "louder" -> SystemShortcutKind.VOLUME_UP
+
+            "音量小一点", "调小音量", "声音小一点", "减小音量",
+            "volume down", "quieter" -> SystemShortcutKind.VOLUME_DOWN
+
+            "静音", "关掉声音", "关闭声音",
+            "mute" -> SystemShortcutKind.VOLUME_MUTE
+
+            "暂停播放", "继续播放", "播放暂停",
+            "play pause", "pause music", "resume music" -> SystemShortcutKind.MEDIA_PLAY_PAUSE
+
+            "下一首", "切歌",
+            "next song", "next track" -> SystemShortcutKind.MEDIA_NEXT
+
+            "上一首",
+            "previous song", "prev track" -> SystemShortcutKind.MEDIA_PREV
+
+            "截个屏", "截一下屏", "截屏", "截图",
+            "take screenshot", "screenshot" -> SystemShortcutKind.TAKE_SCREENSHOT
+
+            "打开控制中心", "下拉控制中心", "快捷设置",
+            "quick settings" -> SystemShortcutKind.OPEN_QUICK_SETTINGS
+
+            "打开通知栏", "下拉通知栏", "看下通知",
+            "open notifications" -> SystemShortcutKind.OPEN_NOTIFICATIONS
+
+            else -> null
+        }
+    }
+
     companion object {
         private val FAST_VERB_COMPOUND_GUARD = Regex(
             """(并|然后|再|打开|搜索|点赞|\d+\s*[个次下条页步])"""
+        )
+        private val COMPOUND_CONNECTOR_REGEX = Regex(
+            """(然后|并且|再去|，|；|,|;|\band\s+|\bthen\s+)""",
+            RegexOption.IGNORE_CASE
         )
     }
 }
