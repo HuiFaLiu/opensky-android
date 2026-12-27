@@ -7,6 +7,7 @@
 **A native Android GUI agent written in pure Kotlin. No PC bridge, no root, no GMS.**
 
 [![Release](https://img.shields.io/github/v/release/HuiFaLiu/opensky-android?style=flat-square&color=3B82F6&label=release)](https://github.com/HuiFaLiu/opensky-android/releases/latest)
+[![License](https://img.shields.io/badge/License-Apache_2.0-1F2937?style=flat-square)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-1F2937?style=flat-square)](#build-flavors)
 [![Kotlin](https://img.shields.io/badge/Kotlin-100%25-1F2937?style=flat-square)](#build-from-source)
 [![Tests](https://img.shields.io/badge/Unit_Tests-669_passing-059669?style=flat-square)](#testing)
@@ -147,3 +148,7 @@ On-device evaluation tools and `SoraLog` analyzers live in [`tools/realeval20/`]
 ## Status & Feedback
 
 Sora is actively developed. On-device CPU warmup time, per-utterance latency, and speaker-verification thresholds for the newly bundled `v8.0` edge models are still being benchmarked across ROMs. When filing a bug report, please include your device model, Android/ROM version, flavor, and redacted `SoraLog` output.
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).

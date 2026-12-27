@@ -7,6 +7,7 @@
 **纯 Kotlin 原生安卓 GUI 智能体。免电脑、免 Root、免 GMS。**
 
 [![Release](https://img.shields.io/github/v/release/HuiFaLiu/opensky-android?style=flat-square&color=3B82F6&label=release)](https://github.com/HuiFaLiu/opensky-android/releases/latest)
+[![License](https://img.shields.io/badge/License-Apache_2.0-1F2937?style=flat-square)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-1F2937?style=flat-square)](#构建风味)
 [![Kotlin](https://img.shields.io/badge/Kotlin-100%25-1F2937?style=flat-square)](#从源码构建)
 [![Tests](https://img.shields.io/badge/Unit_Tests-669_passing-059669?style=flat-square)](#运行测试)
@@ -147,3 +148,7 @@ python3 scripts/download_edge_voice_models.py
 ## 当前状态与反馈
 
 项目仍在持续迭代中。`v8.0` 新内嵌的端侧模型在真实手机 CPU 上的预热耗时、单句延迟与声纹阈值体验仍在多机型实测校准阶段。提交 Issue 时请附上设备型号、系统/ROM 版本、构建风味及脱敏后的 `SoraLog`。
+
+## 开源协议
+
+基于 [Apache License 2.0](LICENSE) 开源。
