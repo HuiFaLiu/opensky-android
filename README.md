@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/sora-v5-hero.jpg" alt="Sora Android" width="100%" />
+<img src="docs/assets/sora-v8-hero.jpg" alt="Sora Android" width="100%" />
 
 <br />
 
@@ -35,7 +35,7 @@
 支持浅色 / 深色系统主题自动跟随，悬浮交互采用不遮挡正文的状态栏单行灵动岛、可拖拽侧边条与防输入法遮挡的底部输入抽屉：
 
 <div align="center">
-  <img src="docs/assets/sora-v5-overlay.svg" alt="Sora v5.0 Overlay and Dynamic Island Anatomy" width="100%" />
+  <img src="docs/assets/sora-v8-overlay.svg" alt="Sora v8.0 Overlay and Edge Voice UI Anatomy" width="100%" />
 </div>
 
 ---
@@ -97,7 +97,7 @@ Sora 采用 `:core`（纯 JVM 领域引擎，无 Android SDK 依赖）与 `:app`
 ### 1. 分层架构总览
 
 <div align="center">
-  <img src="docs/assets/sora-v5-architecture.svg" alt="Sora v5.0 Layered Architecture" width="100%" />
+  <img src="docs/assets/sora-v8-architecture.svg" alt="Sora v8.0 Layered Architecture" width="100%" />
 </div>
 
 ### 2. 端到端执行与全双工回滚管线
@@ -105,7 +105,7 @@ Sora 采用 `:core`（纯 JVM 领域引擎，无 Android SDK 依赖）与 `:app`
 结合 T0 应用预启、四级协议优先路由、API 34+ 零闪烁截屏（含空白过渡帧自动重抓）、SSE Step-0 投机早发以及运行时守卫，在低延迟与稳定性之间取得平衡：
 
 <div align="center">
-  <img src="docs/assets/sora-v5-sequence.svg" alt="Sora v5.0 End-to-End Execution and Rollback Flow" width="100%" />
+  <img src="docs/assets/sora-v8-sequence.svg" alt="Sora v8.0 End-to-End Execution and Full-Duplex Voice Pipeline" width="100%" />
 </div>
 
 #### 自适应感知档位（`AdaptiveTiering`）
@@ -119,7 +119,7 @@ Sora 采用 `:core`（纯 JVM 领域引擎，无 Android SDK 依赖）与 `:app`
 ### 3. 端侧个人记忆安全架构
 
 <div align="center">
-  <img src="docs/assets/sora-v5-memory.svg" alt="Sora v5.0 On-Device Personal Memory Architecture" width="100%" />
+  <img src="docs/assets/sora-v8-memory.svg" alt="Sora v8.0 On-Device Memory, Replay and Privacy Architecture" width="100%" />
 </div>
 
 ---

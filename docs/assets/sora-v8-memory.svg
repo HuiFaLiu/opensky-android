@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 470" width="1120" height="470" role="img" aria-label="Sora v8.0 On-Device Memory, Replay and Privacy Architecture">
+  <defs>
+    <marker id="mG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1.5 2 L8 5 L1.5 8 z" fill="#34D399"/>
+    </marker>
+    <marker id="mB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1.5 2 L8 5 L1.5 8 z" fill="#60A5FA"/>
+    </marker>
+    <style>
+      .f { font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .title { font-size: 20px; font-weight: 600; fill: #F1F5F9; letter-spacing: -0.2px; }
+      .subtitle { font-size: 12.5px; fill: #94A3B8; }
+      .colTitle { font-size: 14px; font-weight: 600; fill: #F1F5F9; }
+      .colTag { font-size: 10.5px; font-weight: 600; fill: #6EE7B7; }
+      .colTagB { font-size: 10.5px; font-weight: 600; fill: #93C5FD; }
+      .ct { font-size: 12.5px; font-weight: 600; fill: #E2E8F0; }
+      .cs { font-size: 11px; fill: #94A3B8; }
+    </style>
+  </defs>
+
+  <rect width="1120" height="470" rx="16" fill="#0C0F16"/>
+  <rect x="0.5" y="0.5" width="1119" height="469" rx="16" fill="none" stroke="#1E2534"/>
+
+  <text x="40" y="44" class="f title">端侧记忆、状态转移回放与隐私防线</text>
+  <text x="40" y="66" class="f subtitle">三条独立存储与检索链路，默认本机 Keystore AES-256-GCM 加密，隐私与高危动作严格隔离</text>
+  <line x1="40" y1="86" x2="1080" y2="86" stroke="#1B2230"/>
+
+  <!-- Column 1: Personal Memory -->
+  <rect x="40" y="110" width="330" height="302" rx="12" fill="#111622" stroke="#1F2737"/>
+  <text x="60" y="138" class="f colTitle">个人长期记忆</text>
+  <text x="350" y="138" text-anchor="end" class="mono colTag">MemoryStore</text>
+  <line x1="60" y1="152" x2="350" y2="152" stroke="#1E2635"/>
+
+  <rect x="60" y="168" width="290" height="58" rx="8" fill="#161C2A" stroke="#253046"/>
+  <text x="76" y="191" class="f ct">写入前隐私门禁</text>
+  <text x="76" y="210" class="mono cs">PiiScrubber · 黑名单包名过滤</text>
+
+  <line x1="205" y1="226" x2="205" y2="246" stroke="#34D399" stroke-width="1.4" marker-end="url(#mG)"/>
+
+  <rect x="60" y="250" width="290" height="58" rx="8" fill="#10221D" stroke="#214C3E"/>
+  <text x="76" y="273" class="f ct">单例加密存储</text>
+  <text x="76" y="292" class="mono cs">AndroidKeystore · AES-256-GCM</text>
+
+  <line x1="205" y1="308" x2="205" y2="328" stroke="#34D399" stroke-width="1.4" marker-end="url(#mG)"/>
+
+  <rect x="60" y="332" width="290" height="58" rx="8" fill="#161C2A" stroke="#253046"/>
+  <text x="76" y="355" class="f ct">CJK 双字混合检索 &amp; Inspector</text>
+  <text x="76" y="374" class="mono cs">Segment 4 无截断注入 · 一键遗忘</text>
+
+  <!-- Column 2: DeltaReplay Transition Cache -->
+  <rect x="395" y="110" width="330" height="302" rx="12" fill="#111622" stroke="#1F2737"/>
+  <text x="415" y="138" class="f colTitle">状态转移回放缓存</text>
+  <text x="705" y="138" text-anchor="end" class="mono colTagB">DeltaReplay</text>
+  <line x1="415" y1="152" x2="705" y2="152" stroke="#1E2635"/>
+
+  <rect x="415" y="168" width="290" height="58" rx="8" fill="#161C2A" stroke="#253046"/>
+  <text x="431" y="191" class="f ct">双重安全硬门禁</text>
+  <text x="431" y="210" class="mono cs">ReplaySafetyGate · 双 NONE 校验</text>
+
+  <line x1="560" y1="226" x2="560" y2="246" stroke="#60A5FA" stroke-width="1.4" marker-end="url(#mB)"/>
+
+  <rect x="415" y="250" width="290" height="58" rx="8" fill="#122130" stroke="#284768"/>
+  <text x="431" y="273" class="f ct">Route A / B / C 三路分流</text>
+  <text x="431" y="292" class="mono cs">精确匹配 · 安全参数化 · 回云端</text>
+
+  <line x1="560" y1="308" x2="560" y2="328" stroke="#60A5FA" stroke-width="1.4" marker-end="url(#mB)"/>
+
+  <rect x="415" y="332" width="290" height="58" rx="8" fill="#10221D" stroke="#214C3E"/>
+  <text x="431" y="355" class="f ct">Keystore 加密 + 自动失效</text>
+  <text x="431" y="374" class="mono cs">AES-256-GCM · 聊天正文拒落盘</text>
+
+  <!-- Column 3: Task Ledger & Episodic Memory -->
+  <rect x="750" y="110" width="330" height="302" rx="12" fill="#111622" stroke="#1F2737"/>
+  <text x="770" y="138" class="f colTitle">任务账本与情景记忆</text>
+  <text x="1060" y="138" text-anchor="end" class="mono colTagB">v7.7+</text>
+  <line x1="770" y1="152" x2="1060" y2="152" stroke="#1E2635"/>
+
+  <rect x="770" y="168" width="290" height="58" rx="8" fill="#161C2A" stroke="#253046"/>
+  <text x="786" y="191" class="f ct">StructuredTaskLedger</text>
+  <text x="786" y="210" class="mono cs">目标 · 子项 · 已验证事实 · 防失忆</text>
+
+  <line x1="915" y1="226" x2="915" y2="246" stroke="#60A5FA" stroke-width="1.4" marker-end="url(#mB)"/>
+
+  <rect x="770" y="250" width="290" height="58" rx="8" fill="#161C2A" stroke="#253046"/>
+  <text x="786" y="273" class="f ct">EpisodicMemoryIndex</text>
+  <text x="786" y="292" class="mono cs">滑动窗口轨迹索引 · 相似任务召回</text>
+
+  <line x1="915" y1="308" x2="915" y2="328" stroke="#60A5FA" stroke-width="1.4" marker-end="url(#mB)"/>
+
+  <rect x="770" y="332" width="290" height="58" rx="8" fill="#161C2A" stroke="#253046"/>
+  <text x="786" y="355" class="f ct">有界容量防 OOM（v7.8）</text>
+  <text x="786" y="374" class="mono cs">Trace 60/200 · Journal 120 · Mem 32</text>
+
+  <!-- Subtle bottom bar -->
+  <text x="40" y="443" class="f cs">密钥失效自动隔离并重置 Keystore 别名 · 本地声纹向量独立存于 EdgeVoiceProfileStore（设置页一键清除）</text>
+  <text x="1080" y="443" text-anchor="end" class="mono cs">Zero Cloud Audio · Zero Key Leak</text>
+</svg>

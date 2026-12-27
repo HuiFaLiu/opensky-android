@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620" role="img" aria-label="Sora v8.0 End-to-End Execution and Full-Duplex Voice Pipeline">
+  <defs>
+    <marker id="aN" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1.5 2 L8 5 L1.5 8 z" fill="#475569"/>
+    </marker>
+    <marker id="aB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1.5 2 L8 5 L1.5 8 z" fill="#60A5FA"/>
+    </marker>
+    <marker id="aG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1.5 2 L8 5 L1.5 8 z" fill="#34D399"/>
+    </marker>
+    <marker id="aA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1.5 2 L8 5 L1.5 8 z" fill="#FBBF24"/>
+    </marker>
+    <style>
+      .f { font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .title { font-size: 20px; font-weight: 600; fill: #F1F5F9; letter-spacing: -0.2px; }
+      .subtitle { font-size: 12.5px; fill: #94A3B8; }
+      .lane { font-size: 11px; font-weight: 600; fill: #64748B; letter-spacing: 0.8px; }
+      .ct { font-size: 12.5px; font-weight: 600; fill: #E2E8F0; }
+      .cs { font-size: 10.5px; fill: #94A3B8; }
+      .el { font-size: 10px; font-weight: 500; fill: #94A3B8; }
+      .elB { font-size: 10px; font-weight: 600; fill: #93C5FD; }
+      .elG { font-size: 10px; font-weight: 600; fill: #6EE7B7; }
+      .elA { font-size: 10px; font-weight: 600; fill: #FCD34D; }
+    </style>
+  </defs>
+
+  <rect width="1120" height="620" rx="16" fill="#0C0F16"/>
+  <rect x="0.5" y="0.5" width="1119" height="619" rx="16" fill="none" stroke="#1E2534"/>
+
+  <text x="40" y="44" class="f title">端到端执行与全双工语音管线</text>
+  <text x="40" y="66" class="f subtitle">从端侧离线语音/声纹门控到多层路由、真零截图快车道与安全回滚闭环</text>
+  <line x1="40" y1="86" x2="1080" y2="86" stroke="#1B2230"/>
+
+  <!-- Swimlane 1: Edge Voice Input & Gate -->
+  <text x="40" y="116" class="f lane">A · 端侧语音输入与三区声纹门控（ZERO AUDIO UPLOAD）</text>
+  <rect x="40" y="126" width="1040" height="94" rx="12" fill="#111622" stroke="#1F2737"/>
+
+  <rect x="58" y="144" width="180" height="58" rx="8" fill="#161C2A" stroke="#253046"/>
+  <text x="148" y="169" text-anchor="middle" class="f ct">AudioCaptureHub</text>
+  <text x="148" y="187" text-anchor="middle" class="mono cs">AEC/NS · Silero VAD v5</text>
+
+  <line x1="238" y1="173" x2="268" y2="173" stroke="#60A5FA" stroke-width="1.5" marker-end="url(#aB)"/>
+
+  <rect x="272" y="144" width="194" height="58" rx="8" fill="#122130" stroke="#284768"/>
+  <text x="369" y="169" text-anchor="middle" class="f ct">SenseVoice-Small int8</text>
+  <text x="369" y="187" text-anchor="middle" class="mono cs">离线中文+ITN · 标签清洗</text>
+
+  <line x1="466" y1="173" x2="496" y2="173" stroke="#34D399" stroke-width="1.5" marker-end="url(#aG)"/>
+
+  <rect x="500" y="144" width="212" height="58" rx="8" fill="#10221D" stroke="#214C3E"/>
+  <text x="606" y="169" text-anchor="middle" class="f ct">CAM++ 三区声纹门控</text>
+  <text x="606" y="187" text-anchor="middle" class="mono cs">OWNER / UNCERTAIN / 拦截</text>
+
+  <line x1="712" y1="173" x2="742" y2="173" stroke="#475569" stroke-width="1.5" marker-end="url(#aN)"/>
+
+  <rect x="746" y="144" width="316" height="58" rx="8" fill="#161C2A" stroke="#253046"/>
+  <text x="904" y="169" text-anchor="middle" class="f ct">FullDuplexVoiceRouter</text>
+  <text x="904" y="187" text-anchor="middle" class="mono cs">急停 · 中途改口 · 排队续接 · 过滤杂音</text>
+
+  <!-- Connector Lane A -> Lane B -->
+  <path d="M904 202 L904 236 L148 236 L148 268" fill="none" stroke="#60A5FA" stroke-width="1.4" marker-end="url(#aB)"/>
+  <text x="526" y="230" text-anchor="middle" class="mono elB">有效指令 / 尾静默触发连接与预抓帧预热</text>
+
+  <!-- Swimlane 2: Multi-Tier Routing & Observation -->
+  <text x="40" y="262" class="f lane">B · 四级低延迟分流与两段式感知</text>
+  <rect x="40" y="272" width="1040" height="148" rx="12" fill="#111622" stroke="#1F2737"/>
+
+  <!-- Tier 0 -->
+  <rect x="58" y="294" width="180" height="62" rx="8" fill="#10221D" stroke="#214C3E"/>
+  <text x="148" y="320" text-anchor="middle" class="f ct">Tier-0 安全直达</text>
+  <text x="148" y="338" text-anchor="middle" class="mono cs">Intent 白名单 · 短指令</text>
+
+  <line x1="238" y1="325" x2="268" y2="325" stroke="#475569" stroke-width="1.5" marker-end="url(#aN)"/>
+
+  <!-- Stage A A11y -->
+  <rect x="272" y="294" width="194" height="62" rx="8" fill="#161C2A" stroke="#253046"/>
+  <text x="369" y="320" text-anchor="middle" class="f ct">Stage A · 单遍 A11y</text>
+  <text x="369" y="338" text-anchor="middle" class="mono cs">DFS + 树健康评分</text>
+
+  <line x1="466" y1="325" x2="496" y2="325" stroke="#34D399" stroke-width="1.5" marker-end="url(#aG)"/>
+
+  <!-- DeltaReplay -->
+  <rect x="500" y="294" width="174" height="62" rx="8" fill="#10221D" stroke="#214C3E"/>
+  <text x="587" y="320" text-anchor="middle" class="f ct">DeltaReplay 回放</text>
+  <text x="587" y="338" text-anchor="middle" class="mono cs">Route A / B · 双 NONE</text>
+
+  <line x1="674" y1="325" x2="704" y2="325" stroke="#60A5FA" stroke-width="1.5" marker-end="url(#aB)"/>
+
+  <!-- VisionSkipPolicy -->
+  <rect x="708" y="294" width="166" height="62" rx="8" fill="#122130" stroke="#284768"/>
+  <text x="791" y="320" text-anchor="middle" class="f ct">VisionSkipPolicy</text>
+  <text x="791" y="338" text-anchor="middle" class="mono cs">前置门控（抓图前）</text>
+
+  <!-- Tier 1 & Tier 2 split -->
+  <path d="M874 311 L906 311" fill="none" stroke="#34D399" stroke-width="1.5" marker-end="url(#aG)"/>
+  <rect x="910" y="286" width="152" height="46" rx="8" fill="#10221D" stroke="#214C3E"/>
+  <text x="986" y="307" text-anchor="middle" class="f ct">Tier-1 纯文本</text>
+  <text x="986" y="322" text-anchor="middle" class="mono elG">真零截图 capture=0</text>
+
+  <path d="M874 342 L906 368" fill="none" stroke="#60A5FA" stroke-width="1.5" marker-end="url(#aB)"/>
+  <rect x="910" y="346" width="152" height="58" rx="8" fill="#122130" stroke="#284768"/>
+  <text x="986" y="370" text-anchor="middle" class="f ct">Tier-2 视觉规划</text>
+  <text x="986" y="388" text-anchor="middle" class="mono elB">32×32 · 按需 SoM</text>
+
+  <!-- Tier 0 bypass label -->
+  <text x="148" y="384" text-anchor="middle" class="mono elG">命中：0-LLM 直接执行</text>
+  <text x="587" y="384" text-anchor="middle" class="mono elG">命中：0-LLM 本地执行</text>
+
+  <!-- Connector Lane B -> Lane C -->
+  <path d="M986 404 L986 438 L148 438 L148 468" fill="none" stroke="#475569" stroke-width="1.4" marker-end="url(#aN)"/>
+  <text x="567" y="432" text-anchor="middle" class="mono el">KV-Cache 稳定前缀（≥1,046 tok · DashScope ephemeral / Gemini 会话锁定 thinking）· 16 轮批量淘汰</text>
+
+  <!-- Swimlane 3: Guarded Execution, Recovery & Ledger -->
+  <text x="40" y="462" class="f lane">C · 守卫执行、回滚自愈与任务账本闭环</text>
+  <rect x="40" y="472" width="1040" height="104" rx="12" fill="#111622" stroke="#1F2737"/>
+
+  <rect x="58" y="492" width="212" height="64" rx="8" fill="#161C2A" stroke="#253046"/>
+  <text x="164" y="518" text-anchor="middle" class="f ct">StreamGuard / DSL</text>
+  <text x="164" y="537" text-anchor="middle" class="mono cs">完整闭合校验 · 短编码 A/B</text>
+
+  <line x1="270" y1="524" x2="300" y2="524" stroke="#475569" stroke-width="1.5" marker-end="url(#aN)"/>
+
+  <rect x="304" y="492" width="222" height="64" rx="8" fill="#161C2A" stroke="#253046"/>
+  <text x="415" y="518" text-anchor="middle" class="f ct">零副作用预检与执行</text>
+  <text x="415" y="537" text-anchor="middle" class="mono cs">StaleGuard 动画抑制 · PINCH</text>
+
+  <line x1="526" y1="524" x2="556" y2="524" stroke="#475569" stroke-width="1.5" marker-end="url(#aN)"/>
+
+  <rect x="560" y="492" width="232" height="64" rx="8" fill="#231D12" stroke="#5A451E"/>
+  <text x="676" y="518" text-anchor="middle" class="f ct">失配回滚 / 人工接管</text>
+  <text x="676" y="537" text-anchor="middle" class="mono elA">ActionJournal · LoopAdvisor</text>
+
+  <line x1="792" y1="524" x2="822" y2="524" stroke="#34D399" stroke-width="1.5" marker-end="url(#aG)"/>
+
+  <rect x="826" y="492" width="236" height="64" rx="8" fill="#10221D" stroke="#214C3E"/>
+  <text x="944" y="518" text-anchor="middle" class="f ct">自适应 Settle &amp; 记账</text>
+  <text x="944" y="537" text-anchor="middle" class="mono cs">TaskLedger · 写入安全回放边</text>
+
+  <!-- Subtle footer -->
+  <text x="40" y="601" class="f cs">高危动作（支付 / 删除 / 发送）强制人工确认 · 隐私页与密码框 0ms 隐藏浮窗并禁止截屏</text>
+  <text x="1080" y="601" text-anchor="end" class="mono cs">SoraLog · RealEval-20</text>
+</svg>
