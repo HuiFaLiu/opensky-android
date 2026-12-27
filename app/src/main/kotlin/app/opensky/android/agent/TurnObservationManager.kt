@@ -84,10 +84,18 @@ class TurnObservationManager(
     @Volatile
     private var preCapturedTree: PreCapturedTreeObservation? = null
 
+    @Volatile
+    private var lastActionCompletedAtMs: Long = 0L
+
+    fun markActionCompleted(nowMs: Long = System.currentTimeMillis()) {
+        lastActionCompletedAtMs = nowMs
+    }
+
     fun reset() {
         visualMemory.reset()
         preCaptureBuffer.invalidate()
         preCapturedTree = null
+        lastActionCompletedAtMs = 0L
         lastSentPkg = ""
         lastSentUiFp = 0L
         lastSentFrameHash = 0L
@@ -310,6 +318,24 @@ class TurnObservationManager(
             sdkInt >= 34 && isSingleWindow && !imeVisible -> PreCaptureStrategy.FULL_FRAME_AND_TREE
             else -> PreCaptureStrategy.TREE_ONLY_FALLBACK
         }
+
+        fun isPreCapturedFrameFresh(
+            stepIndex: Int,
+            frameCapturedAtMs: Long,
+            lastActionCompletedAtMs: Long,
+            nowMs: Long,
+            maxAgeMs: Long = 1_500L,
+        ): Boolean {
+            if (frameCapturedAtMs <= 0L) return false
+            val ageMs = nowMs - frameCapturedAtMs
+            if (ageMs !in 0L..maxAgeMs) return false
+            // Step 1 reuses hot pre-captured canvas with 0ms wait;
+            // Step >= 2 strictly requires a frame captured AFTER lastActionCompletedAtMs.
+            if (stepIndex >= 2 && lastActionCompletedAtMs > 0L && frameCapturedAtMs < lastActionCompletedAtMs) {
+                return false
+            }
+            return true
+        }
     }
 
     /**
@@ -450,7 +476,20 @@ class TurnObservationManager(
             lastSettledFp != 0L &&
             svc.currentPackageName() == lastSettledPkg &&
             svc.fastUiFingerprint() == lastSettledFp
-        if (!recentlySettled) {
+        val hasHotStep1Tree = turnIndex == 1 &&
+            !isStepFailed &&
+            !forceScreenshot &&
+            tier == PerceptionTier.FAST &&
+            preCapturedTree?.let {
+                arbiter.isEpochCurrent(it.epochId) &&
+                    isPreCapturedFrameFresh(
+                        stepIndex = turnIndex,
+                        frameCapturedAtMs = it.capturedAtMs,
+                        lastActionCompletedAtMs = lastActionCompletedAtMs,
+                        nowMs = System.currentTimeMillis()
+                    )
+            } == true
+        if (!recentlySettled && !hasHotStep1Tree) {
             svc.waitForUiQuiet(quietMs = OBSERVE_QUIET_MS, maxWaitMs = OBSERVE_MAX_WAIT_MS)
         }
 
@@ -480,6 +519,7 @@ class TurnObservationManager(
             lastSettledControls.isNotEmpty()
         val cachedTree = preCapturedTree
         preCapturedTree = null
+        val treeNowMs = System.currentTimeMillis()
         val livePkgForTree = if (cachedTree != null && !canReuseSettledControls) svc.currentPackageName() else ""
         val liveFpForTree = if (cachedTree != null && !canReuseSettledControls) svc.fastUiFingerprint() else 0L
         val canReusePreCapturedTree = cachedTree != null &&
@@ -488,7 +528,12 @@ class TurnObservationManager(
             !forceScreenshot &&
             tier == PerceptionTier.FAST &&
             arbiter.isEpochCurrent(cachedTree.epochId) &&
-            (System.currentTimeMillis() - cachedTree.capturedAtMs) in 0L..1_500L &&
+            isPreCapturedFrameFresh(
+                stepIndex = turnIndex,
+                frameCapturedAtMs = cachedTree.capturedAtMs,
+                lastActionCompletedAtMs = lastActionCompletedAtMs,
+                nowMs = treeNowMs
+            ) &&
             livePkgForTree == cachedTree.packageName &&
             liveFpForTree == cachedTree.uiFingerprint &&
             cachedTree.controls.isNotEmpty()
@@ -634,13 +679,30 @@ class TurnObservationManager(
             val somList = if (prefs.somVisualEnabled && zoomRegion == null) controls else emptyList()
             val reqEdge = if (somList.isNotEmpty()) profile.maxEdgePx else profile.maxEdgeNoSomPx
             val preHit = if (!mustCaptureFresh) {
-                preCaptureBuffer.consumeIfValid(
+                val candidate = preCaptureBuffer.consumeIfValid(
                     arbiter = arbiter,
                     packageName = pkg,
                     uiFingerprint = fp,
                     requiredMaxEdgePx = reqEdge,
                     requiredSomCount = somList.size
                 )
+                if (candidate != null && isPreCapturedFrameFresh(
+                        stepIndex = turnIndex,
+                        frameCapturedAtMs = candidate.capturedAtMs,
+                        lastActionCompletedAtMs = lastActionCompletedAtMs,
+                        nowMs = System.currentTimeMillis()
+                    )
+                ) {
+                    candidate
+                } else {
+                    if (candidate != null) {
+                        SoraLog.info(
+                            "PRE_CAPTURE",
+                            "stale_pre_action_rejected step=$turnIndex capturedAt=${candidate.capturedAtMs} lastActionAt=$lastActionCompletedAtMs"
+                        )
+                    }
+                    null
+                }
             } else null
 
             if (preHit != null) {

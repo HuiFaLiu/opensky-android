@@ -14,7 +14,10 @@ import app.opensky.android.memory.ReplayCachePersistence
 import app.opensky.core.ActionJournal
 import app.opensky.core.ActionStep
 import app.opensky.core.ActionValidator
+import app.opensky.core.AntiFakeExplainGuard
+import app.opensky.core.FullDuplexVoiceRouter
 import app.opensky.core.GoalTemplateNormalizer
+import app.opensky.core.MidFlightDecision
 import app.opensky.core.ReplayControlFingerprint
 import app.opensky.core.ReplayRoute
 import app.opensky.core.ReplaySafetyGate
@@ -91,6 +94,7 @@ class AgentOrchestrator(
     private val sessionGuard = SessionGuard()
     private val actionJournal = ActionJournal()
     private val loopCorrectionAdvisor = LoopCorrectionAdvisor()
+    private val fullDuplexVoiceRouter = FullDuplexVoiceRouter()
     private val fallbackArbiter = HumanPriorityArbiter()
     private val observationManager = TurnObservationManager(prefs, callbacks)
     private val memoryRetriever = MemoryRetriever()
@@ -270,6 +274,9 @@ class AgentOrchestrator(
     fun isTaskRunning(): Boolean = running
     fun currentSessionToken(): Long = sessionGuard.currentToken()
     fun currentGoal(): String = sessionState.goal
+
+    fun submitMidFlightVoice(utterance: String): MidFlightDecision = fullDuplexVoiceRouter.submitMidFlight(utterance)
+    fun pollNextChainedTask(): String? = fullDuplexVoiceRouter.pollNextChainedTask()
 
     /** Cancels in-flight VLM / speculative jobs immediately on physical human takeover (<100ms). */
     fun abortInFlightForHumanYield() {
@@ -835,6 +842,7 @@ class AgentOrchestrator(
         var consecutiveStaleAborts = 0
         var consecutiveBargeRetries = 0
         var anrWaitCount = 0
+        var explainRetryCount = 0
         var lastGuardHint: String? = null
 
         var preCaptureJob: Job? = null
@@ -1274,9 +1282,14 @@ class AgentOrchestrator(
                         break
                     }
                 }
+                val liveSteeringPromptBlock = fullDuplexVoiceRouter.drainLiveSteering()
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n") { "[LIVE_STEERING] $it" }
+                    .takeIf { it.isNotBlank() }
                 val effectiveGuardHintForPlan = listOfNotNull(
                     effectiveGuardHint,
-                    loopCorrectionPromptBlock
+                    loopCorrectionPromptBlock,
+                    liveSteeringPromptBlock
                 ).joinToString("\n").takeIf { it.isNotBlank() }
                 val effectiveTextOnlyForPlan = useTier1TextOnly && !loopForceVisionThisTurn
                 val effectiveTierForPlan = if (loopForceVisionThisTurn && currentTurnTier == ExecutionTier.TIER_1_TEXT) {
@@ -1706,6 +1719,20 @@ class AgentOrchestrator(
                         sessionState.forceDetailedVerifyNextTurn = true
                         lastGuardHint = compDecision.verificationPrompt
                         stepHistory.add("[完成核验] 拦截疑似提前结束（${compDecision.reason.labelZh}），强制核对屏幕")
+                        continue
+                    }
+                    val doneText = plan.spokenReply.ifBlank { plan.doneEvidence }
+                    val explainVerdict = AntiFakeExplainGuard.evaluate(currentGoal, doneText, explainRetryCount)
+                    if (explainVerdict.shouldRejectDone) {
+                        explainRetryCount++
+                        forceScreenshotNextTurn = true
+                        sessionState.guardHint = explainVerdict.promptBlock
+                        lastGuardHint = explainVerdict.promptBlock
+                        app.opensky.android.agent.SoraLog.info(
+                            "ANTI_FAKE_EXPLAIN",
+                            "ANTI_FAKE_EXPLAIN_RETRY turn=$turn retry=$explainRetryCount reason=${explainVerdict.reason}"
+                        )
+                        stepHistory.add("[防敷衍讲解] 拦截空洞完成回复，强制基于屏幕真实内容重讲")
                         continue
                     }
                     outcome = PlanOutcome.Completed(plan, executedInStream)
@@ -2304,6 +2331,7 @@ class AgentOrchestrator(
                             }
                         }
                     }
+                    observationManager.markActionCompleted()
                     loopCorrectionAdvisor.recordTurn(actionSignature, obs.packageName, obs.uiFingerprint)
                     val afterPkg = svc.currentPackageName()
                     val afterFp = svc.fastUiFingerprint()
@@ -2496,6 +2524,20 @@ class AgentOrchestrator(
                         sessionState.forceDetailedVerifyNextTurn = true
                         lastGuardHint = compDecision.verificationPrompt
                         stepHistory.add("[完成核验] 拦截提前结束（${compDecision.reason.labelZh}），强制核对屏幕")
+                        continue
+                    }
+                    val doneText = plan.spokenReply.ifBlank { plan.doneEvidence }
+                    val explainVerdict = AntiFakeExplainGuard.evaluate(currentGoal, doneText, explainRetryCount)
+                    if (explainVerdict.shouldRejectDone) {
+                        explainRetryCount++
+                        forceScreenshotNextTurn = true
+                        sessionState.guardHint = explainVerdict.promptBlock
+                        lastGuardHint = explainVerdict.promptBlock
+                        app.opensky.android.agent.SoraLog.info(
+                            "ANTI_FAKE_EXPLAIN",
+                            "ANTI_FAKE_EXPLAIN_RETRY turn=$turn retry=$explainRetryCount reason=${explainVerdict.reason}"
+                        )
+                        stepHistory.add("[防敷衍讲解] 拦截空洞完成回复，强制基于屏幕真实内容重讲")
                         continue
                     }
                     outcome = PlanOutcome.Completed(plan, executedInStream)

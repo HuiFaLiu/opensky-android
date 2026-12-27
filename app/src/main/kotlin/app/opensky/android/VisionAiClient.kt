@@ -804,18 +804,21 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 val err = r.body?.string().orEmpty()
                 val hasNamedToolChoice = payload.opt("tool_choice") is JSONObject
                 val hasPromptCacheKey = payload.has("prompt_cache_key")
-                val hasVendorExt = hasNamedToolChoice || hasPromptCacheKey || payload.has("enable_thinking") || payload.has("vl_high_resolution_images") || payload.has("parallel_tool_calls") || payload.has("stream_options")
+                val hasResponseFormat = payload.has("response_format")
+                val hasVendorExt = hasNamedToolChoice || hasPromptCacheKey || hasResponseFormat || payload.has("enable_thinking") || payload.has("vl_high_resolution_images") || payload.has("parallel_tool_calls") || payload.has("stream_options")
                 val lowerErr = err.lowercase()
-                val isParamErr = listOf("tool_choice", "prompt_cache_key", "cache_control", "enable_thinking", "vl_high_resolution_images", "parallel_tool_calls", "max_pixels", "stream_options", "unknown parameter", "unrecognized", "extra_forbidden", "unsupported parameter").any { lowerErr.contains(it) }
+                val isParamErr = listOf("tool_choice", "prompt_cache_key", "response_format", "cache_control", "enable_thinking", "vl_high_resolution_images", "parallel_tool_calls", "max_pixels", "stream_options", "unknown parameter", "unrecognized", "extra_forbidden", "unsupported parameter").any { lowerErr.contains(it) }
                 if (r.code == 400 && hasVendorExt && isParamErr) {
                     val cacheKey = "${baseUrl.trimEnd('/')}|$model"
                     val stripToolChoice = hasNamedToolChoice && lowerErr.contains("tool_choice")
                     val stripStreamOpts = lowerErr.contains("stream_options") || lowerErr.contains("include_usage")
                     val stripPromptCacheKey = hasPromptCacheKey && lowerErr.contains("prompt_cache_key")
+                    val stripResponseFormat = hasResponseFormat && lowerErr.contains("response_format")
                     when {
                         stripToolChoice -> strippedParamModels.add("$cacheKey|named_tool_choice")
                         stripStreamOpts -> strippedParamModels.add("$cacheKey|stream_options")
                         stripPromptCacheKey -> strippedParamModels.add("$cacheKey|prompt_cache_key")
+                        stripResponseFormat -> strippedParamModels.add("$cacheKey|response_format")
                         else -> strippedParamModels.add(cacheKey)
                     }
                     val stripped = JSONObject(payload.toString()).apply {
@@ -825,11 +828,14 @@ class VisionAiClient(private val prefs: PrefsStore) {
                             remove("stream_options")
                         } else if (stripPromptCacheKey) {
                             remove("prompt_cache_key")
+                        } else if (stripResponseFormat) {
+                            remove("response_format")
                         } else {
                             remove("enable_thinking")
                             remove("vl_high_resolution_images")
                             remove("parallel_tool_calls")
                             remove("prompt_cache_key")
+                            remove("response_format")
                             val msgs = optJSONArray("messages")
                             if (msgs != null) {
                                 for (i in 0 until msgs.length()) {
@@ -2069,6 +2075,20 @@ class VisionAiClient(private val prefs: PrefsStore) {
                 .put("type", "object")
                 .put("properties", rootProperties)
                 .put("required", JSONArray().put("steps"))
+        }
+
+        fun buildStrictJsonResponseFormat(slimFastSchema: Boolean = false): JSONObject {
+            val paramsSchema = buildParamsSchema(slimFastSchema = slimFastSchema)
+            paramsSchema.put("additionalProperties", false)
+            return JSONObject()
+                .put("type", "json_schema")
+                .put(
+                    "json_schema",
+                    JSONObject()
+                        .put("name", "sora_step")
+                        .put("strict", true)
+                        .put("schema", paramsSchema)
+                )
         }
     }
 }
