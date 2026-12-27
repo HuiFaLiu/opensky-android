@@ -1,0 +1,43 @@
+name: Bug Report
+description: Report a crash, overlay issue, voice issue, or task failure on Android.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened
+      description: Concise description of the issue and the instruction given to Sora.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Sora Version & Flavor
+      placeholder: e.g. v8.0.0 / fullNeuralVad-arm64
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device, Android & ROM Version
+      placeholder: e.g. Xiaomi 14 / Android 15 / HyperOS 2.0
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model Provider / Endpoint Type
+      placeholder: e.g. DashScope qwen3-vl-plus / Gemini / OpenAI-compatible
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted SoraLog Output
+      description: Please remove any API keys, tokens, or personal information before pasting.
+      render: shell
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy Check
+      options:
+        - label: I removed all API keys, tokens, and personal data from logs/screenshots.
+          required: true

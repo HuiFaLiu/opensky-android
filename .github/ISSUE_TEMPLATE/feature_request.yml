@@ -1,0 +1,23 @@
+name: Feature Request
+description: Propose a general capability, ROM adaptation, or architecture improvement.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What limitation or workflow problem does this solve across apps?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Keep solutions compatible with pure Kotlin single-APK, zero-GMS constraints.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: Relevant devices, ROM versions, papers, or references.
