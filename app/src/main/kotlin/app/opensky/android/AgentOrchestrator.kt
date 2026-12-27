@@ -32,6 +32,8 @@ import app.opensky.core.GuardSeverity
 import app.opensky.core.HumanPriorityArbiter
 import app.opensky.core.HumanYieldListener
 import app.opensky.core.LocalCommandRouter
+import app.opensky.core.LoopCorrectionAdvisor
+import app.opensky.core.LoopIntervention
 import app.opensky.core.MemoryFormatter
 import app.opensky.core.MemoryRetriever
 import app.opensky.core.MemorySource
@@ -88,6 +90,7 @@ class AgentOrchestrator(
     private val conversationMemory = ConversationMemory(maxTurns = 12)
     private val sessionGuard = SessionGuard()
     private val actionJournal = ActionJournal()
+    private val loopCorrectionAdvisor = LoopCorrectionAdvisor()
     private val fallbackArbiter = HumanPriorityArbiter()
     private val observationManager = TurnObservationManager(prefs, callbacks)
     private val memoryRetriever = MemoryRetriever()
@@ -737,6 +740,7 @@ class AgentOrchestrator(
         val maxTurns = prefs.maxAgentTurns.coerceIn(5, 100)
         val pills = mutableListOf<StepPillItem>()
         val canReuseState = isResume && sessionState.goal == goal
+        loopCorrectionAdvisor.reset()
         if (canReuseState) {
             sessionState.resetRecoverySignals()
             val stableProfileText = refreshStableProfile(svc.applicationContext)
@@ -1233,6 +1237,54 @@ class AgentOrchestrator(
                 } else {
                     recalledMemoryTail
                 }
+                var loopCorrectionPromptBlock: String? = null
+                var loopForceVisionThisTurn = false
+                when (val intervention = loopCorrectionAdvisor.evaluate()) {
+                    LoopIntervention.None -> Unit
+                    is LoopIntervention.LlmSelfCorrect -> {
+                        loopCorrectionPromptBlock = intervention.promptBlock
+                        if (intervention.forceVisionTier2) {
+                            forceScreenshotNextTurn = true
+                            loopForceVisionThisTurn = true
+                        }
+                        app.opensky.android.agent.SoraLog.info(
+                            "LOOP_CORRECTION",
+                            "LOOP_CORRECTION_INJECTED pattern=${intervention.pattern.name} attempt=${intervention.correctionAttempt} blocked=${intervention.blockedActionSignatures.joinToString(",")}"
+                        )
+                        stepHistory.add("[循环自纠 #${intervention.correctionAttempt}] ${intervention.pattern.name}")
+                        while (stepHistory.size > 32) stepHistory.removeAt(0)
+                    }
+                    is LoopIntervention.AskUserTakeover -> {
+                        app.opensky.android.agent.SoraLog.info(
+                            "LOOP_CORRECTION",
+                            "LOOP_CORRECTION_TAKEOVER pattern=${intervention.pattern.name}"
+                        )
+                        stepHistory.add("[循环接管] ${intervention.reason}")
+                        while (stepHistory.size > 32) stepHistory.removeAt(0)
+                        preCaptureJob?.cancel()
+                        preCaptureJob = null
+                        callbacks.showResponseCard(
+                            ResponseCardState(
+                                title = "需要人工协助",
+                                body = intervention.reason,
+                                routeBadge = "循环保护"
+                            )
+                        )
+                        outcome = PlanOutcome.InterruptedByHumanTakeover(TakeoverReason.NO_OP_STALL)
+                        break
+                    }
+                }
+                val effectiveGuardHintForPlan = listOfNotNull(
+                    effectiveGuardHint,
+                    loopCorrectionPromptBlock
+                ).joinToString("\n").takeIf { it.isNotBlank() }
+                val effectiveTextOnlyForPlan = useTier1TextOnly && !loopForceVisionThisTurn
+                val effectiveTierForPlan = if (loopForceVisionThisTurn && currentTurnTier == ExecutionTier.TIER_1_TEXT) {
+                    ExecutionTier.TIER_2_VISION
+                } else {
+                    currentTurnTier
+                }
+                val effectiveShotForPlan = if (effectiveTextOnlyForPlan) null else obs.screenshotBase64
                 val promptMs = ((System.nanoTime() - promptStartNs) / 1_000_000L).coerceAtLeast(0L)
                 val turnUserProbe = "T$turn pkg=${obs.packageName} controls=${obs.controls.size}"
                 val conversationHistoryForTurn = sessionState.prefixCache.buildMessagesWithEphemeralUser(turnUserProbe)
@@ -1245,7 +1297,7 @@ class AgentOrchestrator(
                             aiClient.planStep(
                                 userGoal = currentGoal,
                                 controls = obs.controls,
-                                screenshotBase64 = effectiveScreenshotForPlan,
+                                screenshotBase64 = effectiveShotForPlan,
                                 stepHistory = compactHistoryForPrompt(stepHistory),
                                 // Strictly append-only task prefix + ephemeral probe (committed only for substantive turns)
                                 conversationHistory = conversationHistoryForTurn,
@@ -1255,16 +1307,16 @@ class AgentOrchestrator(
                                 installedApps = if (turn == 1 || obs.controls.size <= 3 || sessionState.appNotFoundLastTurn) installedApps else emptyList(),
                                 closeUpMode = activeZoomForTurn != null,
                                 returnedFromZoom = returnedFromZoomForTurn,
-                                guardHint = effectiveGuardHint,
+                                guardHint = effectiveGuardHintForPlan,
                                 memoryContext = sessionState.taskMemory.formatForPrompt(),
                                 recalledMemoryTail = effectiveRecalledMemoryTail,
                                 visiblePageText = obs.visibleText,
                                 softKeyboardVisible = svc.isSoftKeyboardVisible(),
                                 profile = tierDecision.profile,
                                 forceActionRecovery = sessionState.consecutiveEmptyPlans > 0,
-                                textOnlyMode = useTier1TextOnly,
+                                textOnlyMode = effectiveTextOnlyForPlan,
                                 sessionId = taskSessionId,
-                                executionTier = currentTurnTier,
+                                executionTier = effectiveTierForPlan,
                                 decodeMode = effectiveDecodeMode,
                                 onStreamText = { partial ->
                                     if (sessionGuard.isActive(token) && partial.isNotBlank()) {
@@ -2242,6 +2294,17 @@ class AgentOrchestrator(
                     outcome !is PlanOutcome.Cancelled &&
                     outcome !is PlanOutcome.Completed
                 ) {
+                    val actionSignature = executedInStream.joinToString("|") { step ->
+                        buildString {
+                            append(step.action.name)
+                            step.number?.let { append('#').append(it) }
+                            step.text?.takeIf { it.isNotBlank() }?.let { append(':').append(it.take(40)) }
+                            if (step.x != null && step.y != null) {
+                                append('@').append(step.x).append(',').append(step.y)
+                            }
+                        }
+                    }
+                    loopCorrectionAdvisor.recordTurn(actionSignature, obs.packageName, obs.uiFingerprint)
                     val afterPkg = svc.currentPackageName()
                     val afterFp = svc.fastUiFingerprint()
                     if (plan.steps.size == 1 &&

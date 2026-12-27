@@ -1,5 +1,7 @@
 package app.opensky.android.overlay
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.PixelFormat
@@ -10,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.Spannable
 import android.text.SpannableStringBuilder
+import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.KeyEvent
@@ -55,7 +58,8 @@ class InteractiveSheetLayer(
     private val onClarifySubmit: (String?) -> Unit,
     private val onApprovalDecide: (Boolean) -> Unit,
     private val onUndoSpeculative: () -> Unit = {},
-    private val onFollowUpVoice: () -> Unit = {}
+    private val onFollowUpVoice: () -> Unit = {},
+    private val onToggleCompletionExpand: () -> Unit = {}
 ) {
     private val dp = context.resources.displayMetrics.density
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -244,6 +248,8 @@ class InteractiveSheetLayer(
             cancelPendingIme()
             rootContainer.animate().cancel()
             rootContainer.setOnTouchListener(null)
+            rootContainer.setOnClickListener(null)
+            rootContainer.isClickable = false
             hideImeSafely(keyboardEditText)
             isKeyboardFocusActive = false
             waveView.stopWave()
@@ -278,6 +284,8 @@ class InteractiveSheetLayer(
         }
 
         rootContainer.setOnTouchListener(null)
+        rootContainer.setOnClickListener(null)
+        rootContainer.isClickable = false
         rootContainer.removeAllViews()
         clearVoiceCapsuleRefs()
         var needsKeyboardFocus = false
@@ -319,7 +327,8 @@ class InteractiveSheetLayer(
 
         isKeyboardFocusActive = needsKeyboardFocus
         val isToast = sheet is SheetContent.CompletionToast
-        updateWindowParamsAndIme(needsKeyboardFocus, isToast)
+        val isToastExpanded = (sheet as? SheetContent.CompletionToast)?.expanded == true
+        updateWindowParamsAndIme(needsKeyboardFocus, isToast, isToastExpanded)
         if (!wasAttached && !OverlayMotion.isReducedMotion(context)) {
             rootContainer.animate().cancel()
             rootContainer.alpha = if (isToast) 0f else 1f
@@ -343,7 +352,11 @@ class InteractiveSheetLayer(
         }
     }
 
-    private fun updateWindowParamsAndIme(needsKeyboardFocus: Boolean, isCompletionToast: Boolean = false) {
+    private fun updateWindowParamsAndIme(
+        needsKeyboardFocus: Boolean,
+        isCompletionToast: Boolean = false,
+        isCompletionExpanded: Boolean = false
+    ) {
         if (!needsKeyboardFocus) {
             hideImeSafely(keyboardEditText)
         }
@@ -359,7 +372,8 @@ class InteractiveSheetLayer(
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
             if (isCompletionToast) {
-                baseFlags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                (baseFlags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH) and
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             } else {
                 baseFlags
             }
@@ -367,7 +381,7 @@ class InteractiveSheetLayer(
 
         val geom = currentWindowGeometry()
         val usableW = (geom.width - geom.insetLeft - geom.insetRight).coerceAtLeast((280 * dp).toInt())
-        val sheetW = if (isCompletionToast) {
+        val sheetW = if (isCompletionToast && !isCompletionExpanded) {
             minOf(usableW - (32 * dp).toInt(), (380 * dp).toInt())
         } else {
             minOf(usableW - (24 * dp).toInt(), (440 * dp).toInt())
@@ -824,9 +838,18 @@ class InteractiveSheetLayer(
         ))
     }
 
+    private fun copyTextToClipboard(label: String, text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+
     private fun renderCompletionSheet(sheet: SheetContent.CompletionToast, p: OverlayPalette) {
         val card = sheet.card
         val accent = if (card.isError) p.stop else p.ok
+        val fullText = card.body.ifBlank { card.title }
+        val hasDistinctBody = card.body.isNotBlank() && card.body != card.title
+        val canExpand = CompletionResultPresentationPolicy.shouldShowExpandAffordance(card.body)
+        val epoch = lifecycleEpoch.get()
         rootContainer.minimumHeight = 0
 
         val header = LinearLayout(context).apply {
@@ -846,7 +869,7 @@ class InteractiveSheetLayer(
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
+            ellipsize = TextUtils.TruncateAt.END
         }
         val micBtn = makeVectorIconPill(
             iconRes = R.drawable.ic_sora_mic,
@@ -861,7 +884,7 @@ class InteractiveSheetLayer(
             iconRes = R.drawable.ic_sora_close,
             tintColor = p.textSecondary,
             bgColor = p.chipBg,
-            contentDesc = "收起"
+            contentDesc = "关闭"
         ) {
             cancelToastAutoDismiss()
             onDismissSheet()
@@ -873,27 +896,160 @@ class InteractiveSheetLayer(
         header.addView(closeBtn, LinearLayout.LayoutParams((48 * dp).toInt(), (48 * dp).toInt()))
         rootContainer.addView(header)
 
-        if (card.body.isNotBlank() && card.body != card.title) {
+        if (sheet.expanded) {
+            cancelToastAutoDismiss()
+            rootContainer.setOnClickListener(null)
+            rootContainer.isClickable = false
+
+            val geom = currentWindowGeometry()
+            val maxBodyH = (geom.height * 0.55f).toInt().coerceAtLeast((160 * dp).toInt())
             val bodyTv = TextView(context).apply {
-                text = card.body
+                text = fullText
                 setTextColor(p.textPrimary)
-                textSize = 13.5f
-                maxLines = 3
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                setLineSpacing(2f * dp, 1f)
-                setPadding(0, (6 * dp).toInt(), 0, 0)
+                textSize = 14f
+                setLineSpacing(3.5f * dp, 1f)
+                setTextIsSelectable(true)
+                setPadding(0, (6 * dp).toInt(), 0, (4 * dp).toInt())
+                setOnTouchListener { v, ev ->
+                    if (v.canScrollVertically(-1) || v.canScrollVertically(1)) {
+                        v.parent?.requestDisallowInterceptTouchEvent(
+                            ev.actionMasked != MotionEvent.ACTION_UP && ev.actionMasked != MotionEvent.ACTION_CANCEL
+                        )
+                    }
+                    false
+                }
             }
-            rootContainer.addView(bodyTv)
+            val scroller = MaxHeightScrollView(context, maxBodyH).apply {
+                isVerticalScrollBarEnabled = true
+                isFillViewport = false
+                addView(bodyTv, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                ))
+            }
+            rootContainer.addView(scroller, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+
+            val actionRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            lateinit var copyAllBtn: TextView
+            copyAllBtn = makeActionPill("复制全文", primary = true, danger = false, p = p) {
+                cancelToastAutoDismiss()
+                copyTextToClipboard(card.title, fullText)
+                copyAllBtn.text = "已复制"
+                copyAllBtn.postDelayed({
+                    if (epoch == lifecycleEpoch.get() && lastRenderedSheetType == "COMPLETION") {
+                        copyAllBtn.text = "复制全文"
+                    }
+                }, 1_500L)
+            }
+            val collapseBtn = makeActionPill("收起", primary = false, danger = false, p = p) {
+                onToggleCompletionExpand()
+            }
+            val dismissBtn = makeActionPill("关闭", primary = false, danger = false, p = p) {
+                cancelToastAutoDismiss()
+                onDismissSheet()
+            }
+            actionRow.addView(copyAllBtn, LinearLayout.LayoutParams(0, (44 * dp).toInt(), 1.2f).apply {
+                marginEnd = (8 * dp).toInt()
+            })
+            actionRow.addView(collapseBtn, LinearLayout.LayoutParams(0, (44 * dp).toInt(), 1f).apply {
+                marginEnd = (8 * dp).toInt()
+            })
+            actionRow.addView(dismissBtn, LinearLayout.LayoutParams(0, (44 * dp).toInt(), 1f))
+            rootContainer.addView(actionRow, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (12 * dp).toInt() })
+        } else {
+            if (hasDistinctBody) {
+                val bodyTv = TextView(context).apply {
+                    text = card.body
+                    setTextColor(p.textPrimary)
+                    textSize = 13.5f
+                    maxLines = 3
+                    ellipsize = TextUtils.TruncateAt.END
+                    setLineSpacing(2f * dp, 1f)
+                    setPadding(0, (6 * dp).toInt(), 0, 0)
+                }
+                rootContainer.addView(bodyTv)
+            }
+
+            val actionRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            if (canExpand) {
+                val expandChip = makeChip(
+                    text = "展开全文",
+                    textColor = p.accent,
+                    bgColor = p.accentSoftBg,
+                    strokeColor = p.chipStroke
+                ) {
+                    cancelToastAutoDismiss()
+                    onToggleCompletionExpand()
+                }
+                actionRow.addView(expandChip, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = (8 * dp).toInt() })
+            }
+            lateinit var copyChip: TextView
+            copyChip = makeChip(
+                text = "复制",
+                textColor = p.textPrimary,
+                bgColor = p.chipBg,
+                strokeColor = p.chipStroke
+            ) {
+                cancelToastAutoDismiss()
+                copyTextToClipboard(card.title, fullText)
+                copyChip.text = "已复制"
+                copyChip.postDelayed({
+                    if (epoch == lifecycleEpoch.get() && lastRenderedSheetType == "COMPLETION") {
+                        copyChip.text = "复制"
+                    }
+                }, 1_500L)
+            }
+            val closeChip = makeChip(
+                text = "关闭",
+                textColor = p.textSecondary,
+                bgColor = p.chipBg,
+                strokeColor = p.chipStroke
+            ) {
+                cancelToastAutoDismiss()
+                onDismissSheet()
+            }
+            actionRow.addView(copyChip, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = (8 * dp).toInt() })
+            actionRow.addView(closeChip, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+            rootContainer.addView(actionRow, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (10 * dp).toInt() })
+
+            rootContainer.setOnClickListener {
+                cancelToastAutoDismiss()
+                onToggleCompletionExpand()
+            }
         }
 
         rootContainer.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
-                android.view.MotionEvent.ACTION_OUTSIDE -> {
+                MotionEvent.ACTION_OUTSIDE -> {
                     cancelToastAutoDismiss()
                     onDismissSheet()
                     true
                 }
-                android.view.MotionEvent.ACTION_DOWN -> {
+                MotionEvent.ACTION_DOWN -> {
                     cancelToastAutoDismiss()
                     false
                 }
@@ -902,15 +1058,16 @@ class InteractiveSheetLayer(
         }
 
         cancelToastAutoDismiss()
-        val dismissMs = sheet.autoDismissMs.coerceAtLeast(1_500L)
-        val epoch = lifecycleEpoch.get()
-        val r = Runnable {
-            if (epoch == lifecycleEpoch.get() && lastRenderedSheetType == "COMPLETION") {
-                onDismissSheet()
+        if (!sheet.expanded && sheet.autoDismissMs > 0L) {
+            val dismissMs = sheet.autoDismissMs.coerceAtLeast(1_500L)
+            val r = Runnable {
+                if (epoch == lifecycleEpoch.get() && lastRenderedSheetType == "COMPLETION") {
+                    onDismissSheet()
+                }
             }
+            toastDismissRunnable = r
+            mainHandler.postDelayed(r, dismissMs)
         }
-        toastDismissRunnable = r
-        mainHandler.postDelayed(r, dismissMs)
     }
 
     private fun makeBadge(text: String, textColor: Int, bgColor: Int): TextView = TextView(context).apply {

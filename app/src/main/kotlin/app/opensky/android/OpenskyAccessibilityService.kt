@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.first
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -25,6 +26,7 @@ import android.view.KeyEvent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.util.Base64
 import android.view.Display
@@ -40,9 +42,11 @@ import app.opensky.core.PerceptionProfile
 import app.opensky.core.PopupSafetyClassifier
 import app.opensky.core.RawControl
 import app.opensky.core.ZoomRegion
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -510,12 +514,16 @@ class OpenskyAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    /**
+     * Reads live display/window bounds on every call so rotation, split-screen resizing,
+     * and foldable state transitions never cause coordinate drift.
+     */
     @Suppress("DEPRECATION")
-    fun screenSize(): Pair<Int, Int> {
+    private fun currentDisplayBounds(): Pair<Int, Int> {
         val wm = runCatching { getSystemService(Context.WINDOW_SERVICE) as WindowManager }.getOrNull()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
             runCatching {
-                val b = wm.maximumWindowMetrics.bounds
+                val b = wm.currentWindowMetrics.bounds
                 if (b.width() > 0 && b.height() > 0) return b.width() to b.height()
             }
         } else if (wm != null) {
@@ -528,6 +536,8 @@ class OpenskyAccessibilityService : AccessibilityService() {
         val dm = resources.displayMetrics
         return dm.widthPixels to dm.heightPixels
     }
+
+    fun screenSize(): Pair<Int, Int> = currentDisplayBounds()
 
     /**
      * Returns interactive app/system window roots sorted topmost-layer first, deduplicated by windowId,
@@ -1465,39 +1475,50 @@ class OpenskyAccessibilityService : AccessibilityService() {
                     if (!append && !clearedOrSelected) {
                         return false
                     }
+                    val tempClip = ClipData.newPlainText("sora", textToSet).apply {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            description.extras = PersistableBundle().apply {
+                                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                            }
+                        }
+                    }
                     val clipOk = runCatching {
-                        cm.setPrimaryClip(ClipData.newPlainText("opensky", textToSet))
+                        cm.setPrimaryClip(tempClip)
                         true
                     }.getOrDefault(false)
                     if (!clipOk) return false
-                    kotlinx.coroutines.delay(50L)
-                    ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                    if (ok && targetNorm.isNotEmpty()) {
-                        kotlinx.coroutines.delay(140L)
-                        runCatching { target.refresh() }
-                        if (!matchesTargetText(readEffectiveText())) {
-                            ok = false
+                    try {
+                        kotlinx.coroutines.delay(50L)
+                        ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                        if (ok && targetNorm.isNotEmpty()) {
+                            kotlinx.coroutines.delay(140L)
+                            runCatching { target.refresh() }
+                            if (!matchesTargetText(readEffectiveText())) {
+                                ok = false
+                            }
                         }
-                    }
-                    mainHandler.postDelayed({
-                        if (clipboardGen.get() == gen) {
-                            runCatching {
-                                val current = cm.primaryClip
-                                val isStillOurs = current?.description?.label?.toString() == "opensky" &&
-                                    current.itemCount > 0 &&
-                                    current.getItemAt(0)?.text?.toString() == textToSet
-                                if (isStillOurs) {
-                                    if (previous != null) {
-                                        cm.setPrimaryClip(previous)
-                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                                        cm.clearPrimaryClip()
-                                    } else {
-                                        cm.setPrimaryClip(ClipData.newPlainText("opensky", ""))
+                    } finally {
+                        withContext(NonCancellable) {
+                            kotlinx.coroutines.delay(120L)
+                            if (clipboardGen.get() == gen) {
+                                runCatching {
+                                    val current = cm.primaryClip
+                                    val isStillOurs = current?.description?.label?.toString() == "sora" &&
+                                        current.itemCount > 0 &&
+                                        current.getItemAt(0)?.text?.toString() == textToSet
+                                    if (isStillOurs) {
+                                        if (previous != null) {
+                                            cm.setPrimaryClip(previous)
+                                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                            cm.clearPrimaryClip()
+                                        } else {
+                                            cm.setPrimaryClip(ClipData.newPlainText("", ""))
+                                        }
                                     }
                                 }
                             }
                         }
-                    }, 550L)
+                    }
                 }
             }
         }

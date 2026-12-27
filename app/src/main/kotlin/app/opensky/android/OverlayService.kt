@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.view.WindowManager
 import app.opensky.android.agent.AgentTelemetryBus
 import app.opensky.android.overlay.AmbientCanvasLayer
+import app.opensky.android.overlay.CompletionResultPresentationPolicy
 import app.opensky.android.overlay.ControlAnchorLayer
 import app.opensky.android.overlay.GlowMood
 import app.opensky.android.overlay.InteractiveSheetLayer
@@ -253,7 +254,8 @@ class OverlayService : Service(), OverlayCallbacks {
             onDismissSheet = { voiceManager.stop(); clearResponseCard() },
             onClarifySubmit = { activeClarifySubmit?.invoke(it) },
             onApprovalDecide = { activeApprovalDecide?.invoke(it) },
-            onFollowUpVoice = { startVoiceDictation() }
+            onFollowUpVoice = { startVoiceDictation() },
+            onToggleCompletionExpand = { toggleCompletionToastExpanded() }
         )
         voiceManager = VoiceInputManager(
             context = this,
@@ -681,12 +683,17 @@ class OverlayService : Service(), OverlayCallbacks {
     override fun showResponseCard(card: ResponseCardState) {
         lastIslandStep = 0
         lastIslandTotal = 0
+        val autoDismissMs = CompletionResultPresentationPolicy.resolveAutoDismissMs(card.body, expanded = false)
         uiState.update { cur ->
             val showToast = !cur.ownAppForeground
             cur.copy(
                 mode = OverlayMode.IDLE,
                 statusText = card.title,
-                sheet = if (showToast) SheetContent.CompletionToast(card, 5_000L) else SheetContent.None
+                sheet = if (showToast) {
+                    SheetContent.CompletionToast(card = card, autoDismissMs = autoDismissMs, expanded = false)
+                } else {
+                    SheetContent.None
+                }
             )
         }
         if (prefs.hyperIslandEnabled && !uiState.value.ownAppForeground) {
@@ -694,6 +701,23 @@ class OverlayService : Service(), OverlayCallbacks {
             val summary = card.body.ifBlank { card.title }.take(64)
             // CompletionToast is already shown on-screen; suppress floating heads-up to prevent double banners
             hyperIsland.showCompleted(summary, suppressFloat = true)
+        }
+    }
+
+    private fun toggleCompletionToastExpanded() {
+        uiState.update { cur ->
+            val toast = cur.sheet as? SheetContent.CompletionToast ?: return@update cur
+            val nextExpanded = !toast.expanded
+            val nextAutoDismissMs = CompletionResultPresentationPolicy.resolveAutoDismissMs(
+                toast.card.body,
+                expanded = nextExpanded
+            )
+            cur.copy(
+                sheet = toast.copy(
+                    expanded = nextExpanded,
+                    autoDismissMs = nextAutoDismissMs
+                )
+            )
         }
     }
 

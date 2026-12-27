@@ -58,8 +58,25 @@ sealed interface SheetContent {
 
     data class CompletionToast(
         val card: ResponseCardState,
-        val autoDismissMs: Long
+        val autoDismissMs: Long,
+        val expanded: Boolean = false
     ) : SheetContent
+}
+
+object CompletionResultPresentationPolicy {
+    const val SHORT_AUTO_DISMISS_MS = 5_000L
+    const val LONG_AUTO_DISMISS_MS = 8_000L
+    const val EXPAND_CHAR_THRESHOLD = 60
+
+    fun shouldShowExpandAffordance(body: String): Boolean {
+        val trimmed = body.trim()
+        return trimmed.length > EXPAND_CHAR_THRESHOLD || trimmed.contains('\n')
+    }
+
+    fun resolveAutoDismissMs(body: String, expanded: Boolean): Long {
+        if (expanded) return 0L
+        return if (shouldShowExpandAffordance(body)) LONG_AUTO_DISMISS_MS else SHORT_AUTO_DISMISS_MS
+    }
 }
 
 data class OverlayUiSnapshot(
